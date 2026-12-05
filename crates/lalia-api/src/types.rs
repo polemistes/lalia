@@ -61,6 +61,11 @@ pub enum Command {
         #[serde(default = "default_limit")]
         #[ts(type = "number", optional)]
         limit: u64,
+        /// Count the total and the groups (default). Later pages of the same
+        /// search can leave it out, which is much faster on a lot of mail.
+        #[serde(default = "default_true")]
+        #[ts(type = "boolean", optional)]
+        counts: bool,
     },
     /// All views, built-in ones first.
     ListViews,
@@ -386,6 +391,10 @@ pub struct SyncOutcome {
 
 fn default_limit() -> u64 {
     200
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// A successful result. Wire format: `{"type": "<name>", "data": ...}`.

@@ -266,6 +266,7 @@ impl Core {
                 limit,
                 default_group: v.grouping,
                 default_sort: v.sort,
+                counts: true,
             },
         )
     }

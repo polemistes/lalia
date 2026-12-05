@@ -290,9 +290,11 @@ impl Core {
         let id = {
             let mut conn = self.db().conn();
             let tx = conn.transaction()?;
+            let mut pending = crate::store::PendingSync::default();
             let added = add_message(
                 &tx,
                 self.store(),
+                &mut pending,
                 NewMessage {
                     raw: &built.raw,
                     flags: Flags {
@@ -334,6 +336,7 @@ impl Core {
                     queue_flags(&tx, &[parent], &["\\Answered"], &[])?;
                 }
             }
+            pending.sync()?;
             tx.commit()?;
             id
         };

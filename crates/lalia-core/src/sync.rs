@@ -746,6 +746,7 @@ impl Core {
         let mut conn = self.db().conn();
         let tx = conn.transaction()?;
         let mut batch_new = Vec::new();
+        let mut pending = crate::store::PendingSync::default();
         for f in &fetched {
             let (Some(uid), Some(body)) = (f.uid, f.body()) else {
                 continue;
@@ -755,6 +756,7 @@ impl Core {
             let added = add_message(
                 &tx,
                 self.store(),
+                &mut pending,
                 NewMessage {
                     raw: &raw,
                     flags: sf.flags,
@@ -787,8 +789,12 @@ impl Core {
         if !batch_new.is_empty() {
             crate::categories::apply_rules(&tx, None, Some(&batch_new))?;
         }
+        pending.sync()?;
         tx.commit()?;
+        drop(conn);
         new_ids.extend(batch_new);
+        // See Db::optimize: a first sync can bring in a lot of mail.
+        self.db().optimize()?;
         Ok(())
     }
 

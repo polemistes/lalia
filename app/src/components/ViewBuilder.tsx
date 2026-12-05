@@ -94,7 +94,7 @@ export function ViewBuilder({ id, query }: { id?: string; query?: string }) {
         const ast = await ask({ cmd: "parse_query", args: { text } }, "query");
         setFlat(flatten(ast.filter));
         const r = await ask({ cmd: "search", args: { query: `${text} ${grouping !== "none" ? `group:${grouping}` : ""} sort:${sort}`, target, limit: 0 } }, "search");
-        setCount(`${plural(r.total, target === "attachments" ? "attachment" : "message")}${r.groups.length ? ` in ${plural(r.groups.length, "group")}` : ""}`);
+        setCount(`${plural(r.total, target === "attachments" ? "attachment" : "message")}${r.group_total ? ` in ${plural(r.group_total, "group")}` : ""}`);
       } catch (e) {
         setCount(e instanceof Error ? e.message : String(e));
       }

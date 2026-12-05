@@ -159,11 +159,13 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
             target,
             offset,
             limit,
+            counts,
         } => {
             let opts = lalia_core::query::SearchOptions {
                 target: target.into(),
                 offset,
                 limit,
+                counts,
                 ..Default::default()
             };
             let r = blocking(core, move |c| c.search(&query, &opts)).await?;

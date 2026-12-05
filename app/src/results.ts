@@ -53,7 +53,9 @@ export function useResults<R extends MessageRow | AttachmentRow>(query: string |
       if (query === null || fresh.current.has(page) || pending.current.has(page)) return;
       pending.current.add(page);
       try {
-        const r = await ask({ cmd: "search", args: { query, target, offset: page * PAGE, limit: PAGE } }, "search");
+        // Only the first page counts the total and the groups: on a lot of
+        // mail, counting is most of the cost of a page.
+        const r = await ask({ cmd: "search", args: { query, target, offset: page * PAGE, limit: PAGE, counts: page === 0 } }, "search");
         if (gen !== generation.current) return;
         pages.current.set(page, (target === "attachments" ? r.attachments : r.messages) as R[]);
         fresh.current.add(page);
@@ -65,6 +67,12 @@ export function useResults<R extends MessageRow | AttachmentRow>(query: string |
           totalRef.current = r.total;
           setTotal(r.total);
           setGroups(r.groups);
+        } else if (r.groups.length > 0) {
+          // Grouped by thread, each page brings the counts of its threads.
+          setGroups((old) => {
+            const keys = new Set(r.groups.map((g) => g.key));
+            return [...old.filter((g) => !keys.has(g.key)), ...r.groups];
+          });
         }
         setError(null);
       } catch (e) {

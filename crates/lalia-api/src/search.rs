@@ -182,9 +182,15 @@ pub struct GroupCount {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct SearchResult {
+    /// 0 when the search was made without counts.
     #[ts(type = "number")]
     pub total: u64,
+    /// Grouped by thread, the threads on this page; otherwise all groups.
+    /// Empty without counts.
     pub groups: Vec<GroupCount>,
+    /// How many groups there are in all.
+    #[ts(type = "number")]
+    pub group_total: u64,
     pub messages: Vec<MessageRow>,
     pub attachments: Vec<AttachmentRow>,
 }
@@ -201,6 +207,7 @@ impl From<q::SearchResult> for SearchResult {
                     count: g.count,
                 })
                 .collect(),
+            group_total: r.group_total,
             messages: r.messages.into_iter().map(Into::into).collect(),
             attachments: r.attachments.into_iter().map(Into::into).collect(),
         }

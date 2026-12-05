@@ -401,6 +401,7 @@ impl Core {
         }
         let tx = conn.transaction()?;
         let mut new_ids = Vec::new();
+        let mut pending = crate::store::PendingSync::default();
         for m in batch {
             let raw = canonicalize(&m.raw);
             report.messages += 1;
@@ -408,6 +409,7 @@ impl Core {
             let added = add_message(
                 &tx,
                 self.store(),
+                &mut pending,
                 NewMessage {
                     raw: &raw,
                     flags: m.flags,
@@ -447,7 +449,14 @@ impl Core {
         // New mail goes through the category rules, after its import folder
         // is recorded so that folder: rules see it.
         crate::categories::apply_rules(&tx, None, Some(&new_ids))?;
+        // The stored files are durable before the rows that point at them.
+        pending.sync()?;
         tx.commit()?;
+        drop(conn);
+        // Statistics from when there was little mail make SQLite scan the
+        // whole table for lookups as the mail grows; this redoes them when
+        // the tables have grown a lot, and costs next to nothing otherwise.
+        self.db().optimize()?;
         Ok(())
     }
 }

@@ -115,6 +115,15 @@ pub enum DevCmd {
         #[arg(long)]
         user: Option<String>,
     },
+    /// Time what the UI asks of the core (searches, views, the reader,
+    /// duplicates) on the mail in the data directory.
+    Bench {
+        /// Runs of each case; the median is reported.
+        #[arg(long, default_value_t = 5)]
+        runs: usize,
+        #[arg(long)]
+        json: bool,
+    },
     /// Serve the UI and the API over HTTP on 127.0.0.1, for running the UI
     /// in a browser during development and in UI tests. Prints the URL and
     /// the access token.
@@ -271,6 +280,7 @@ pub async fn run(cmd: DevCmd) -> Result<()> {
                 shown = all.len();
             }
         }
+        DevCmd::Bench { .. } => unreachable!("the bench needs the data directory; main runs it"),
         #[cfg(feature = "dev-bridge")]
         DevCmd::Bridge { .. } => unreachable!("the bridge needs the data directory; main runs it"),
     }

@@ -95,7 +95,11 @@ pub struct SearchResult {
     /// Rows matching (with grouping by category, a message in two
     /// categories counts twice).
     pub total: u64,
+    /// Group counts. Grouped by thread, only for the threads on this page;
+    /// otherwise for all groups. Empty without `counts`.
     pub groups: Vec<GroupCount>,
+    /// How many groups there are in all.
+    pub group_total: u64,
     pub messages: Vec<MessageRow>,
     pub attachments: Vec<AttachmentRow>,
 }
@@ -108,6 +112,9 @@ pub struct SearchOptions {
     /// Grouping and sort to use when the query has no directive.
     pub default_group: Option<String>,
     pub default_sort: Option<String>,
+    /// Count the total and the groups. Pages after the first can leave
+    /// this out: counting is most of the cost of a page in a large result.
+    pub counts: bool,
 }
 
 impl Default for SearchOptions {
@@ -118,6 +125,7 @@ impl Default for SearchOptions {
             limit: 200,
             default_group: None,
             default_sort: None,
+            counts: true,
         }
     }
 }
@@ -141,11 +149,12 @@ fn group_expr(group: &str, target: Target) -> Result<(String, bool, &'static str
         ),
         "list" => ("coalesce(m.list_id, '')".into(), false, ""),
         // Threads with the newest message first: the key starts with the
-        // date of the thread's latest message.
+        // date of the thread's latest message (see thread_dates in the
+        // schema; search_query sorts on its index rather than on the key).
         "thread" => (
-            "printf('%012d:%d', (SELECT coalesce(max(t.date), 0) FROM messages t WHERE t.thread_id = m.thread_id AND t.trashed_at IS NULL), m.thread_id)".into(),
+            "printf('%012d:%d', gt.latest, m.thread_id)".into(),
             true,
-            "",
+            " JOIN thread_dates gt ON gt.thread_id = m.thread_id",
         ),
         "category" => (
             "coalesce(gc.name, '')".into(),
@@ -269,24 +278,60 @@ impl Core {
                 format!("attachments a JOIN messages m ON m.id = a.message_id{gjoin}")
             }
         };
+        let by_thread = group.as_deref() == Some("thread");
         let gsel = gexpr.clone().unwrap_or_else(|| "NULL".into());
         let gorder = match &gexpr {
+            // The same order as the key, on the index of thread_dates.
+            Some(_) if by_thread => "gt.latest DESC, gt.thread_id DESC, ".into(),
             Some(e) => format!("{e} {}, ", if gdesc { "DESC" } else { "ASC" }),
             None => String::new(),
+        };
+        // A row per message (or attachment) unless grouped by category,
+        // where a message in two categories is two rows.
+        let count_from = if group.as_deref() == Some("category") {
+            from.clone()
+        } else {
+            match target {
+                Target::Messages => "messages m".into(),
+                Target::Attachments => {
+                    "attachments a JOIN messages m ON m.id = a.message_id".into()
+                }
+            }
         };
         let conn = self.db().conn();
         let params: Vec<Value> = sql.params.clone();
 
-        let total: i64 = conn.query_row(
-            &format!("SELECT count(*) FROM {from} WHERE {}", sql.condition),
-            params_from_iter(params.iter()),
-            |r| r.get(0),
-        )?;
+        let total: i64 = if opts.counts {
+            conn.query_row(
+                &format!("SELECT count(*) FROM {count_from} WHERE {}", sql.condition),
+                params_from_iter(params.iter()),
+                |r| r.get(0),
+            )?
+        } else {
+            0
+        };
 
+        // Thread counts come from the page, below.
+        let page_threads = by_thread && target == Target::Messages;
         let mut groups = Vec::new();
-        if let Some(e) = &gexpr {
+        let mut group_total = 0;
+        if page_threads && opts.counts {
+            group_total = conn.query_row(
+                &format!(
+                    "SELECT count(DISTINCT m.thread_id) FROM messages m WHERE {}",
+                    sql.condition
+                ),
+                params_from_iter(params.iter()),
+                |r| r.get::<_, i64>(0),
+            )? as u64;
+        }
+        if let Some(e) = gexpr.as_ref().filter(|_| opts.counts && !page_threads) {
+            // The unary + keeps SQLite from grouping along an index on the
+            // key (the sender, say): that visits every row in random order
+            // to check the condition, and on 200,000 messages was 2.5 times
+            // slower than reading the table and sorting the keys.
             let mut st = conn.prepare(&format!(
-                "SELECT {e} AS g, count(*) FROM {from} WHERE {} GROUP BY g ORDER BY g {}",
+                "SELECT +({e}) AS g, count(*) FROM {from} WHERE {} GROUP BY g ORDER BY g {}",
                 sql.condition,
                 if gdesc { "DESC" } else { "ASC" }
             ))?;
@@ -299,6 +344,7 @@ impl Core {
             for g in rows {
                 groups.push(g?);
             }
+            group_total = groups.len() as u64;
         }
 
         let mut page_params = params.clone();
@@ -307,6 +353,7 @@ impl Core {
         let mut result = SearchResult {
             total: total as u64,
             groups,
+            group_total,
             ..SearchResult::default()
         };
         match target {
@@ -340,13 +387,39 @@ impl Core {
                 for row in rows {
                     result.messages.push(row?);
                 }
+                if page_threads && !result.messages.is_empty() {
+                    let mut keys: Vec<(i64, String)> = Vec::new();
+                    for m in &result.messages {
+                        if keys.last().map(|k| k.0) != Some(m.thread_id) {
+                            keys.push((m.thread_id, m.group.clone().unwrap_or_default()));
+                        }
+                    }
+                    keys.dedup_by_key(|k| k.0);
+                    let marks = vec!["?"; keys.len()].join(",");
+                    let mut args = params.clone();
+                    args.extend(keys.iter().map(|k| Value::from(k.0)));
+                    let mut st = conn.prepare(&format!(
+                        "SELECT m.thread_id, count(*) FROM messages m WHERE ({}) AND m.thread_id IN ({marks}) GROUP BY m.thread_id",
+                        sql.condition
+                    ))?;
+                    let counts: std::collections::HashMap<i64, u64> = st
+                        .query_map(params_from_iter(args.iter()), |r| {
+                            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? as u64))
+                        })?
+                        .collect::<rusqlite::Result<_>>()?;
+                    result.groups = keys
+                        .into_iter()
+                        .map(|(t, key)| GroupCount {
+                            key,
+                            count: counts.get(&t).copied().unwrap_or(0),
+                        })
+                        .collect();
+                }
             }
             Target::Attachments => {
                 let mut st = conn.prepare(&format!(
                     "SELECT a.id, a.message_id, a.filename, a.mime_type, a.size, a.content_hash, a.is_inline, nullif(a.thumbnail, ''),
-                            m.date, m.from_name, m.from_addr, m.subject, {gsel},
-                            (SELECT count(*) FROM attachments c JOIN messages cm ON cm.id = c.message_id
-                              WHERE c.content_hash = a.content_hash AND cm.trashed_at IS NULL)
+                            m.date, m.from_name, m.from_addr, m.subject, {gsel}
                      FROM {from} WHERE {} ORDER BY {gorder}{order} LIMIT ? OFFSET ?",
                     sql.condition
                 ))?;
@@ -365,11 +438,44 @@ impl Core {
                         from_addr: r.get(10)?,
                         subject: r.get(11)?,
                         group: r.get(12)?,
-                        copies: r.get::<_, i64>(13)? as u64,
+                        copies: 0,
                     })
                 })?;
                 for row in rows {
                     result.attachments.push(row?);
+                }
+                // Copies are counted for the rows on the page only, after
+                // sorting: a common file (a logo in every newsletter) has
+                // thousands, and counting them for every match was slow.
+                let hashes: Vec<&str> = {
+                    let mut h: Vec<&str> = result
+                        .attachments
+                        .iter()
+                        .filter_map(|a| a.content_hash.as_deref())
+                        .collect();
+                    h.sort_unstable();
+                    h.dedup();
+                    h
+                };
+                let mut copies = std::collections::HashMap::new();
+                if !hashes.is_empty() {
+                    let marks = vec!["?"; hashes.len()].join(",");
+                    let mut st = conn.prepare(&format!(
+                        "SELECT c.content_hash, count(*) FROM attachments c JOIN messages cm ON cm.id = c.message_id
+                         WHERE c.content_hash IN ({marks}) AND cm.trashed_at IS NULL GROUP BY c.content_hash"
+                    ))?;
+                    let rows = st.query_map(params_from_iter(hashes.iter()), |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+                    })?;
+                    for row in rows {
+                        let (h, n) = row?;
+                        copies.insert(h, n);
+                    }
+                }
+                for a in &mut result.attachments {
+                    if let Some(h) = &a.content_hash {
+                        a.copies = copies.get(h).copied().unwrap_or(0);
+                    }
                 }
             }
         }

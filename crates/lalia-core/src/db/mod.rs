@@ -19,6 +19,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0002_query_indexes.sql"),
     include_str!("migrations/0003_duplicates.sql"),
     include_str!("migrations/0004_sync.sql"),
+    include_str!("migrations/0005_scale.sql"),
 ];
 
 /// The schema version a fresh database ends up at.
@@ -52,6 +53,18 @@ impl Db {
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    /// Bring the query planner's statistics up to date while mail is added
+    /// (after each batch of an import or a sync). Missing statistics make
+    /// SQLite pick an index that sorts all the mail for a page of results;
+    /// statistics from when there was little mail make it scan the table
+    /// for lookups. SQLite redoes them only when a table has grown or shrunk
+    /// a lot, so calling this often costs next to nothing.
+    pub fn optimize(&self) -> Result<()> {
+        self.conn()
+            .execute_batch("PRAGMA analysis_limit = 1000; PRAGMA optimize;")?;
+        Ok(())
     }
 
     pub fn conn(&self) -> MutexGuard<'_, Connection> {

@@ -4,6 +4,7 @@
 //! `lalia`: the command-line interface to the Lalia core. Every feature is
 //! reachable from here, through the same dispatch function the UI uses.
 
+mod bench;
 #[cfg(feature = "dev-bridge")]
 mod bridge;
 mod dev;
@@ -904,6 +905,7 @@ async fn run(cli: Cli) -> Result<()> {
                 },
                 offset: page.offset,
                 limit: page.limit,
+                counts: true,
             };
             match dispatch(&core, cmd).await? {
                 Response::Search(r) => print_result(&r, page.json)?,
@@ -1392,6 +1394,15 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Dev(dev::DevCmd::Bridge { port, static_dir }) => {
             let core = open_core(cli.data_dir)?;
             bridge::serve(core, port, static_dir).await?;
+        }
+        Cmd::Dev(dev::DevCmd::Bench { runs, json }) => {
+            let core = open_core(cli.data_dir)?;
+            let timings = bench::run(core, runs).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&timings)?);
+            } else {
+                bench::print(&timings);
+            }
         }
         Cmd::Dev(cmd) => dev::run(cmd).await?,
     }

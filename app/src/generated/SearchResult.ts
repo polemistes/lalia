@@ -6,4 +6,17 @@ import type { MessageRow } from "./MessageRow";
 /**
  * One page of results. `groups` covers all matching rows, not only the page.
  */
-export type SearchResult = { total: number, groups: Array<GroupCount>, messages: Array<MessageRow>, attachments: Array<AttachmentRow>, };
+export type SearchResult = { 
+/**
+ * 0 when the search was made without counts.
+ */
+total: number, 
+/**
+ * Grouped by thread, the threads on this page; otherwise all groups.
+ * Empty without counts.
+ */
+groups: Array<GroupCount>, 
+/**
+ * How many groups there are in all.
+ */
+group_total: number, messages: Array<MessageRow>, attachments: Array<AttachmentRow>, };

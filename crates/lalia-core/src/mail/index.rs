@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, Transaction, params, params_from_iter};
 
 use super::parse::{Parsed, parse};
 use crate::Result;
-use crate::store::{Store, hash_bytes};
+use crate::store::{PendingSync, Store, hash_bytes};
 
 /// IMAP-style system flags.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -55,18 +55,24 @@ pub fn find_by_hash(tx: &rusqlite::Connection, hash: &str) -> Result<Option<i64>
 
 /// Write the message to the store (verified) and index it. A message that
 /// is already indexed is not changed, except that a missing stored file is
-/// written again and a kept copy stays kept.
-pub fn add_message(tx: &Transaction, store: &Store, m: NewMessage) -> Result<Added> {
+/// written again and a kept copy stays kept. The file is added to `pending`,
+/// which the caller syncs before committing `tx`.
+pub fn add_message(
+    tx: &Transaction,
+    store: &Store,
+    pending: &mut PendingSync,
+    m: NewMessage,
+) -> Result<Added> {
     let hash = hash_bytes(m.raw);
     if let Some(id) = find_by_hash(tx, &hash)? {
         if !store.contains(&hash) {
-            store.put(m.raw)?;
+            store.put_deferred(m.raw, pending)?;
         }
         tx.prepare_cached("UPDATE messages SET stored = 1, kept = max(kept, ?2) WHERE id = ?1")?
             .execute(params![id, m.kept])?;
         return Ok(Added::Existing(id));
     }
-    store.put(m.raw)?;
+    store.put_deferred(m.raw, pending)?;
     let p = parse(m.raw);
     let id = insert_parsed(tx, &hash, m.raw.len(), &p, &m)?;
     Ok(Added::New(id))

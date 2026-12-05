@@ -1112,6 +1112,107 @@ fn grouping_sorting_and_paging() {
         threads.iter().any(|t| t.len() > 1),
         "the fixture has threads"
     );
+    // One count per thread, in page order, and the number of threads.
+    assert_eq!(
+        r.groups
+            .iter()
+            .map(|g| (g.key.as_str(), g.count))
+            .collect::<Vec<_>>(),
+        threads
+            .iter()
+            .map(|t| (t[0].group.as_deref().unwrap(), t.len() as u64))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(r.group_total, threads.len() as u64);
+    let thread_size: HashMap<i64, u64> = threads
+        .iter()
+        .map(|t| (t[0].thread_id, t.len() as u64))
+        .collect();
+
+    // A page has the counts of its own threads, whole even where the page
+    // ends inside a thread; later pages can skip counting.
+    let conversations = |offset: u64, counts: bool| {
+        core.search(
+            "group:thread sort:date",
+            &SearchOptions {
+                offset,
+                limit: 50,
+                counts,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let p = conversations(100, false);
+    assert_eq!(p.total, 0, "no counting asked for");
+    let page_threads: Vec<i64> = p
+        .messages
+        .chunk_by(|a, b| a.thread_id == b.thread_id)
+        .map(|t| t[0].thread_id)
+        .collect();
+    assert_eq!(p.groups.len(), page_threads.len());
+    for (g, t) in p.groups.iter().zip(&page_threads) {
+        assert_eq!(g.count, thread_size[t]);
+    }
+    assert_eq!(
+        p.messages.iter().map(|m| m.id).collect::<Vec<_>>(),
+        r.messages[100..150]
+            .iter()
+            .map(|m| m.id)
+            .collect::<Vec<_>>(),
+        "pages line up with the whole list"
+    );
+    let unc = core
+        .search(
+            "group:year",
+            &SearchOptions {
+                counts: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!((unc.total, unc.groups.len()), (0, 0));
+    assert_eq!(unc.messages.len(), 200);
+
+    // The thread order follows trash and undo (kept by triggers): trash the
+    // newest message of the newest thread with more than one message.
+    let t = threads.iter().find(|t| t.len() > 1).unwrap();
+    let newest = t.iter().max_by_key(|m| (m.date, m.id)).unwrap();
+    let action = |q: &str| {
+        core.bulk(&lalia_core::bulk::BulkRequest {
+            action: lalia_core::bulk::BulkAction::Trash,
+            query: q.into(),
+            dry_run: false,
+        })
+        .unwrap()
+    };
+    let done = action(&format!("id:{}", newest.id));
+    let check_order = |what: &str| {
+        let r = core
+            .search(
+                "group:thread sort:date",
+                &SearchOptions {
+                    limit: 10_000,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let latest: Vec<i64> = r
+            .messages
+            .chunk_by(|a, b| a.group == b.group)
+            .map(|t| t.iter().map(|m| m.date).max().unwrap())
+            .collect();
+        assert!(latest.windows(2).all(|p| p[0] >= p[1]), "{what}");
+        r
+    };
+    let after = check_order("newest thread first after trashing");
+    assert!(after.messages.iter().all(|m| m.id != newest.id));
+    core.undo_bulk(done.action_id.unwrap()).unwrap();
+    let back = check_order("newest thread first after undo");
+    assert_eq!(
+        back.messages.iter().map(|m| m.id).collect::<Vec<_>>(),
+        r.messages.iter().map(|m| m.id).collect::<Vec<_>>()
+    );
 
     // Group by year: groups newest first, counts add up, rows ordered by group.
     let r = core
