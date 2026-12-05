@@ -1,0 +1,48 @@
+# Lalia
+
+Lalia is an email client for organizing, sorting and filtering mail, with a good address book. Rust core, Tauri 2 shell, TypeScript and React UI. Licence GPL-3.0-or-later.
+
+## Start here
+
+- [PLAN.md](PLAN.md) is the source of truth: architecture, data model, milestones and the status checklist in its last section.
+- To resume work, read the status checklist and `git log`, then continue with the first unfinished milestone.
+- Tick the checklist in PLAN.md in the same commit that completes a milestone. If the plan has to change, change PLAN.md first, then the code.
+
+## How to work
+
+The owner wants the program built in one continuous run, verified by automated tests, not by asking them to test between steps.
+
+- Keep going from milestone to milestone. Each milestone is done when the checks listed for it in PLAN.md pass.
+- Stop and ask only for things the owner alone can do or decide: commands that need sudo, access to real mail accounts, registering OAuth2 client IDs, publishing releases, and anything destructive.
+- Do not write OAuth2 code for Gmail or Microsoft until the owner asks for it. The design is in PLAN.md section 5, and the auth interface must keep room for it.
+
+## Rules that must not be broken
+
+**This repository is public.** Everything pushed is visible to anyone, at once.
+
+- Commits use GitHub's no-reply address. Before the first commit of a session, check that `git config user.email` ends in `users.noreply.github.com`. Do not change the commit name or email.
+- No personal information about the owner in code, documentation, licence headers, package metadata, test fixtures or CI logs. Copyright lines say "The Lalia authors".
+- Never send email to a real address. Sending is tested only against the test SMTP sink on localhost.
+- Never connect to a real mail account. IMAP is tested only against the local Dovecot test server.
+- The owner's local mail may be used for import testing, read-only. Never change, move or delete anything in it. Copies and indexes go in `.devdata/`, which is git-ignored. No real mail content, address or subject may reach the repository, CI, kept logs or the output of commands: report counts, timings and error categories only. If a real message breaks something, write a synthetic test case that reproduces the fault.
+- Do not read or touch anything outside this project folder except that local mail. If its location is not known in the session, ask the owner.
+
+## Architecture rules
+
+- All logic lives in `crates/lalia-core`. The UI displays data and sends commands, nothing more.
+- Every feature is reachable from the CLI and covered by tests before UI is built for it.
+- The UI talks to the core only through the dispatch function in `crates/lalia-api`. TypeScript types are generated from the Rust types, never written by hand.
+- The data-safety rules in PLAN.md section 4 apply to every code path: verify the local copy before deleting from the server, purge to trash, never modify import sources, dry run for every bulk action.
+- Passwords and tokens go in the OS keyring, never in the database, logs or error messages.
+- Every source file starts with `SPDX-License-Identifier: GPL-3.0-or-later`. New dependencies must pass `cargo deny check`.
+
+## Commits and CI
+
+- Commit after every finished unit of work. Push after every milestone and whenever a CI result is needed.
+- Subagents commit their work regularly, so nothing is lost if one is interrupted.
+- The `check` workflow runs on every push. The `build` workflow (deb, rpm, AppImage, Windows, macOS, Android) is started by hand or by a version tag: run it at milestones, not on every push.
+- The Arch package is built locally from `packaging/arch/PKGBUILD`.
+
+## Commands
+
+Not set up yet. Milestone M0 adds the build, test and run commands here.

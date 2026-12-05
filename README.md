@@ -10,7 +10,7 @@ An email client built for organizing, sorting and filtering large amounts of mai
 - Duplicate detection, bulk archive and purge with preview and undo
 - Import from mbox and Maildir
 
-**Status:** planning is done, the build has not started. See [PLAN.md](PLAN.md).
+**Status:** planning is done, the build has not started. There is nothing to install yet. See [PLAN.md](PLAN.md).
 
 ## Licence
 

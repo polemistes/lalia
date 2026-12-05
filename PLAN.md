@@ -3,7 +3,8 @@
 Lalia is a desktop and mobile email client whose strength is organizing, sorting and filtering mail, with a good address book. This plan is written so that the whole program can be built in one continuous run, with automated checks instead of manual test points.
 
 - Licence: GPL-3.0-or-later
-- Repository: `github.com/polemistes/lalia` (private until the owner decides otherwise)
+- Repository: `github.com/polemistes/lalia` (public)
+- Instructions for coding sessions: [CLAUDE.md](CLAUDE.md)
 - Platforms: Linux (Arch, deb, rpm, AppImage), Windows, macOS, Android. iOS may come later.
 
 ## 1. Principles that make the build efficient
@@ -112,12 +113,13 @@ Login is pluggable from the start. Each account has an auth method behind one in
 - CI has two workflows:
   - **check**: formatting, lints, licence check, core tests on Linux. Runs on push.
   - **build**: packages for deb, rpm, AppImage, Windows, macOS and Android, with tests on each platform and an Android emulator smoke test. Runs on manual trigger and on version tags.
-- The repository is private, and private repositories have a monthly quota of CI minutes in which Windows and macOS minutes count extra. The **build** workflow is therefore run at milestones, not on every push. If the repository is made public, the quota no longer applies.
+- The repository is public, so CI minutes are not limited. The **build** workflow is still run at milestones and not on every push, because a full run on all platforms is slow.
+- Because the repository is public, everything pushed is visible at once. Copyright lines say "The Lalia authors".
 - The Arch package is built locally with `makepkg` from `packaging/arch/PKGBUILD`.
 
 ## 7. Testing on real mail
 
-The owner has given permission to test on the local mail on the development machine. Where it is and how large it is are recorded outside the repository.
+The owner has given permission to test on the local mail on the development machine, read-only. Where it is and how large it is are recorded outside the repository.
 
 Rules:
 
