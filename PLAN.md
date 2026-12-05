@@ -114,7 +114,7 @@ Login is pluggable from the start. Each account has an auth method behind one in
   - **check**: formatting, lints, licence check, core tests on Linux. Runs on push.
   - **build**: packages for deb, rpm, AppImage, Windows, macOS and Android, with tests on each platform and an Android emulator smoke test. Runs on manual trigger and on version tags.
 - The repository is public, so CI minutes are not limited. The **build** workflow is still run at milestones and not on every push, because a full run on all platforms is slow.
-- Because the repository is public, everything pushed is visible at once. Copyright lines say "The Lalia authors".
+- Because the repository is public, everything pushed is visible at once. Copyright lines say `Copyright (C) 2026 Robert Emil Berge`.
 - The Arch package is built locally with `makepkg` from `packaging/arch/PKGBUILD`.
 
 ## 7. Testing on real mail

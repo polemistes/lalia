@@ -21,7 +21,7 @@ The owner wants the program built in one continuous run, verified by automated t
 **This repository is public.** Everything pushed is visible to anyone, at once.
 
 - Commits use GitHub's no-reply address. Before the first commit of a session, check that `git config user.email` ends in `users.noreply.github.com`. Do not change the commit name or email.
-- No personal information about the owner in code, documentation, licence headers, package metadata, test fixtures or CI logs. Copyright lines say "The Lalia authors".
+- Copyright lines say `Copyright (C) 2026 Robert Emil Berge`. That name is the only personal information about the owner allowed in the repository: no email address or anything else in code, documentation, licence headers, package metadata, test fixtures or CI logs.
 - Never send email to a real address. Sending is tested only against the test SMTP sink on localhost.
 - Never connect to a real mail account. IMAP is tested only against the local Dovecot test server.
 - The owner's local mail may be used for import testing, read-only. Never change, move or delete anything in it. Copies and indexes go in `.devdata/`, which is git-ignored. No real mail content, address or subject may reach the repository, CI, kept logs or the output of commands: report counts, timings and error categories only. If a real message breaks something, write a synthetic test case that reproduces the fault.
@@ -34,7 +34,7 @@ The owner wants the program built in one continuous run, verified by automated t
 - The UI talks to the core only through the dispatch function in `crates/lalia-api`. TypeScript types are generated from the Rust types, never written by hand.
 - The data-safety rules in PLAN.md section 4 apply to every code path: verify the local copy before deleting from the server, purge to trash, never modify import sources, dry run for every bulk action.
 - Passwords and tokens go in the OS keyring, never in the database, logs or error messages.
-- Every source file starts with `SPDX-License-Identifier: GPL-3.0-or-later`. New dependencies must pass `cargo deny check`.
+- Every source file starts with `SPDX-License-Identifier: GPL-3.0-or-later` and the copyright line above. New dependencies must pass `cargo deny check`.
 
 ## Commits and CI
 

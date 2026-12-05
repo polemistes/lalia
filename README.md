@@ -14,4 +14,6 @@ An email client built for organizing, sorting and filtering large amounts of mai
 
 ## Licence
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+Copyright (C) 2026 Robert Emil Berge
+
+Lalia is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed without any warranty. See [LICENSE](LICENSE).
