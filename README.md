@@ -10,7 +10,7 @@ An email client built for organizing, sorting and filtering large amounts of mai
 - Duplicate detection, bulk archive and purge with preview and undo
 - Import from mbox and Maildir
 
-**Status:** the core is built and tested (milestone M1): import, search and views, categories and rules, duplicates, bulk actions with undo, attachments, the address book, two-way IMAP sync and sending all work from the command line (`lalia --help`). The desktop app is built too (M2), with every one of the fifteen workflows in [PLAN.md](PLAN.md) tested in a browser by Playwright. It stays fast with 200,000 messages (M3): they import in about two minutes, and every list and search answers in under a quarter of a second. Linux packages (M4) come next; there are no packages to install yet.
+**Status:** the core is built and tested (milestone M1): import, search and views, categories and rules, duplicates, bulk actions with undo, attachments, the address book, two-way IMAP sync and sending all work from the command line (`lalia --help`). The desktop app is built too (M2), with every one of the fifteen workflows in [PLAN.md](PLAN.md) tested in a browser by Playwright. It stays fast with 200,000 messages (M3): they import in about two minutes, and every list and search answers in under a quarter of a second. Linux packages are built too (M4): an Arch package from this repository, and deb, rpm and AppImage from the `build` workflow on GitHub. Nothing is published as a release yet.
 
 ## Running from source
 
@@ -23,6 +23,21 @@ cargo run --release -p lalia-cli -- --help   # the command line
 ```
 
 Both keep their data in the platform data directory, or in `$LALIA_DATA_DIR` if it is set.
+
+## Packages
+
+Every package installs the desktop app as `lalia-app` and the command line as `lalia`.
+
+- **Arch Linux:** `cd packaging/arch && makepkg -si` builds and installs the commit that is checked out.
+- **deb, rpm, AppImage:** built by the `build` workflow (Actions, "build", "Run workflow"), which keeps them as artifacts of the run. To build them yourself on Debian or Ubuntu:
+
+  ```sh
+  (cd app && pnpm install)
+  cargo build --release -p lalia-cli --no-default-features   # the packages carry the command line
+  (cd app && pnpm tauri build --bundles deb,rpm,appimage)    # result in target/release/bundle/
+  ```
+
+Account passwords are kept in the desktop's keyring, so a Secret Service provider (GNOME Keyring, KWallet, KeePassXC) must be running.
 
 ## Licence
 

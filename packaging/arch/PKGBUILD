@@ -25,8 +25,9 @@ makedepends=('cargo' 'git' 'nodejs' 'pnpm')
 optdepends=('gnome-keyring: keep account passwords (any Secret Service provider will do)'
             'kwallet: keep account passwords on KDE'
             'keepassxc: keep account passwords in a KeePass database')
-# ring and the bundled SQLite are C code that does not link with makepkg's LTO flags.
-options=('!lto')
+# ring and the bundled SQLite are C code that does not link with makepkg's LTO
+# flags. The release profile has no debug information to split off.
+options=('!lto' '!debug')
 source=()
 sha256sums=()
 
@@ -56,6 +57,9 @@ build() {
   cd "$srcdir/lalia"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
+  # Keep the build machine's directory names out of the binaries (they end
+  # up in panic messages otherwise).
+  export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$srcdir/lalia=/lalia"
 
   # The UI first: the app embeds app/dist.
   (cd app && pnpm build)
