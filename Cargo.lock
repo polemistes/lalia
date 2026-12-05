@@ -2249,6 +2249,7 @@ dependencies = [
  "anyhow",
  "lalia-api",
  "lalia-core",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

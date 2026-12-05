@@ -23,6 +23,7 @@ tauri-build.workspace = true
 lalia-core.workspace = true
 lalia-api.workspace = true
 anyhow.workspace = true
+serde_json.workspace = true
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
 

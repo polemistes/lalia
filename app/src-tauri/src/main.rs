@@ -8,6 +8,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod smoke;
+
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -17,12 +19,28 @@ use tauri::{WebviewUrl, WebviewWindowBuilder};
 
 struct AppState {
     core: Arc<Core>,
+    /// Set only when the app was started for a self-check (see `smoke`).
+    smoke: Option<smoke::Smoke>,
 }
 
 /// The one command: a JSON [`lalia_api::Command`] in, a JSON reply out.
 #[tauri::command]
 async fn dispatch(state: tauri::State<'_, AppState>, json: String) -> Result<String, String> {
     Ok(lalia_api::dispatch_json(&state.core, &json).await)
+}
+
+/// The end of a start-up self-check: keep the page's report and quit. Does
+/// nothing unless the app was started for a self-check.
+#[tauri::command]
+fn smoke_report(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    report: String,
+) -> Result<(), String> {
+    let smoke = state.smoke.as_ref().ok_or("not a self-check run")?;
+    let written = smoke.write(&report);
+    app.exit(i32::from(written.is_err()));
+    written.map_err(|e| e.to_string())
 }
 
 /// Open a web or mail link from a message in the system's handler. Only
@@ -61,9 +79,11 @@ fn open_core() -> anyhow::Result<Arc<Core>> {
 fn main() -> anyhow::Result<()> {
     let core = open_core()?;
     let assets = core.clone();
+    let smoke = smoke::Smoke::from_env();
+    let smoke_script = smoke.as_ref().map(smoke::Smoke::script);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState { core })
+        .manage(AppState { core, smoke })
         .register_asynchronous_uri_scheme_protocol("lalia", move |_ctx, request, responder| {
             let core = assets.clone();
             let path = request.uri().path().to_owned();
@@ -82,9 +102,14 @@ fn main() -> anyhow::Result<()> {
                 responder.respond(response.expect("valid response"));
             });
         })
-        .invoke_handler(tauri::generate_handler![dispatch])
-        .setup(|app| {
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .invoke_handler(tauri::generate_handler![dispatch, smoke_report])
+        .setup(move |app| {
+            let mut window =
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
+            if let Some(script) = smoke_script {
+                window = window.initialization_script(script);
+            }
+            window
                 .title("Lalia")
                 .inner_size(1400.0, 900.0)
                 .min_inner_size(800.0, 500.0)

@@ -185,6 +185,11 @@ Check, on the 200,000-mail fixture with a release build (`cargo test --release -
 - Malformed mail: `lalia dev gen-malformed` writes mail broken in known ways (truncated messages and headers, broken MIME boundaries and encodings, deep nesting, huge header lines, NUL bytes, unknown charsets, bad dates, broken pictures and PDFs), and a seeded test damages fixture mail at random. Import, the reader, attachment extraction and thumbnails get through all of it without a crash, and every message is either imported or counted as an error.
 
 **M4. Linux packages.** Arch package built locally; deb, rpm and AppImage built by the **build** workflow. Check: the built app starts and passes a smoke test through WebDriver, locally and in CI.
+- Every package installs the desktop app as `lalia-app` and the command line as `lalia`, the latter built without the development bridge. They share one desktop file, `packaging/linux/lalia.desktop`.
+- The smoke test is `packaging/smoke/webdriver-smoke.mjs`: it imports 50 generated messages with the packaged command line, starts the packaged app under WebKitWebDriver on a virtual display, and checks the window title, the sidebar, the message count and that a message opens.
+- Arch: `makepkg` in `packaging/arch` builds the checked-out commit (from `git archive`, so nothing uncommitted or ignored gets in) and keeps the build machine's paths out of the binaries. `packaging/smoke/arch-package.sh` runs the smoke test on the package file without installing it.
+- deb, rpm and AppImage are built on Ubuntu 22.04, the oldest system GitHub offers, so that they also run on older systems. The deb is then installed and tested on Ubuntu 22.04, 24.04 and 26.04, the rpm on the current Fedora, and the AppImage on Ubuntu 22.04 and 26.04.
+- Tauri's bundler puts its own small GStreamer plugin (`libgsttauriasset.so`, Apache-2.0, downloaded as a binary from the Tauri project) into the deb and rpm. Lalia does not use it and Tauri has no switch for it. The Arch package does not contain it.
 
 **M5. Windows and macOS.** Built and tested by the **build** workflow. Check: core tests and an app start-up smoke test pass on both.
 
@@ -213,6 +218,6 @@ Checklist:
 - [x] M1 Real-mail pass
 - [x] M2 Desktop UI
 - [x] M3 Scale and robustness
-- [ ] M4 Linux packages
+- [x] M4 Linux packages
 - [ ] M5 Windows and macOS
 - [ ] M6 Android
