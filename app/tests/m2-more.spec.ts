@@ -166,3 +166,19 @@ test("HTML mail: no scripts, remote pictures blocked until allowed", async ({ pa
   await expect(frame.locator("img[src^=http]")).toHaveCount(1);
   await expect(banner).toHaveCount(0);
 });
+
+test("a narrow window (the smallest the app allows): every toolbar button is on screen", async ({ page, lalia }) => {
+  await page.setViewportSize({ width: 800, height: 500 });
+  await openApp(page, lalia);
+  for (const [name, el] of [
+    ["Write", page.getByRole("button", { name: "Write", exact: true })],
+    ["Sync", page.getByRole("button", { name: "Sync", exact: true })],
+    ["More", page.locator(".toolbar summary", { hasText: "More" })],
+  ] as const) {
+    const box = await el.boundingBox();
+    expect(box, name).not.toBeNull();
+    expect(box!.x + box!.width, name).toBeLessThanOrEqual(800);
+  }
+  await expect(rows(page).first()).toBeVisible();
+  await shot(page, "m2-narrow");
+});

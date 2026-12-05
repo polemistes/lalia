@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Robert Emil Berge
+
+// Smoke test of a built Lalia app through WebDriver (PLAN.md section 8,
+// M4): the app starts, shows its window, and lists the mail of a data
+// directory filled from a generated mailbox.
+//
+//   node packaging/smoke/webdriver-smoke.mjs APP [LALIA_CLI] [SCREENSHOT.png]
+//
+// APP is the desktop app's executable (an installed /usr/bin/lalia-app, an
+// AppImage, or target/release/lalia-app). With LALIA_CLI, 50 generated
+// messages are imported first. Needs WebKitWebDriver (webkit2gtk-driver on
+// Debian and Ubuntu) and a display; run it under xvfb-run on a server.
+// Nothing outside a temporary directory is touched.
+
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const [app, cli, shot] = process.argv.slice(2);
+if (!app) {
+  console.error("usage: webdriver-smoke.mjs APP [LALIA_CLI] [SCREENSHOT.png]");
+  process.exit(2);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function freePort() {
+  return new Promise((res) => {
+    const s = createServer();
+    s.listen(0, "127.0.0.1", () => {
+      const { port } = s.address();
+      s.close(() => res(port));
+    });
+  });
+}
+
+const dir = mkdtempSync(join(tmpdir(), "lalia-smoke-"));
+const data = join(dir, "data");
+let expected = 0;
+if (cli) {
+  const run = (args) => {
+    const r = spawnSync(resolve(cli), args, { encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`lalia ${args.join(" ")}: ${r.stderr}`);
+    return r.stdout;
+  };
+  run(["dev", "gen-mbox", "--count", "50", "--seed", "3", "--large-every", "0", "--out", join(dir, "m.mbox")]);
+  expected = JSON.parse(run(["--data-dir", data, "import", join(dir, "m.mbox")])).imported;
+}
+
+const port = await freePort();
+// TAURI_WEBVIEW_AUTOMATION lets WebKitWebDriver take over the app's web view.
+// The app must not open on the user's desktop: no Wayland, only the X
+// display it is given (xvfb-run's virtual one). Without a display, stop.
+if (!process.env.DISPLAY) {
+  console.error("no DISPLAY: run this under xvfb-run");
+  process.exit(2);
+}
+const env = { ...process.env, TAURI_WEBVIEW_AUTOMATION: "true", LALIA_DATA_DIR: data, GDK_BACKEND: "x11" };
+delete env.WAYLAND_DISPLAY;
+const driver = spawn("WebKitWebDriver", [`--port=${port}`], {
+  env,
+  stdio: ["ignore", "inherit", "inherit"],
+});
+const base = `http://127.0.0.1:${port}`;
+
+async function wd(method, path, body) {
+  const r = await fetch(base + path, {
+    method,
+    headers: { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(60_000),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(`${method} ${path}: ${JSON.stringify(j.value ?? j)}`);
+  return j.value;
+}
+
+async function until(what, f, ms = 30_000) {
+  const end = Date.now() + ms;
+  let last;
+  while (Date.now() < end) {
+    try {
+      const v = await f();
+      if (v) return v;
+    } catch (e) {
+      last = e;
+    }
+    await sleep(250);
+  }
+  throw new Error(`timed out waiting for ${what}${last ? `: ${last.message}` : ""}`);
+}
+
+let session;
+let failed = false;
+try {
+  await until("WebKitWebDriver", async () => (await wd("GET", "/status")).ready !== false);
+  const s = await wd("POST", "/session", {
+    capabilities: { alwaysMatch: { "webkitgtk:browserOptions": { binary: resolve(app), args: [] } } },
+  });
+  session = s.sessionId;
+  const find = async (css) => Object.values(await wd("POST", `/session/${session}/element`, { using: "css selector", value: css }))[0];
+  const text = async (el) => wd("GET", `/session/${session}/element/${el}/text`);
+
+  const inbox = await until("the sidebar", () => find(".sidebar [data-view=inbox]"));
+  const title = await wd("GET", `/session/${session}/title`);
+  if (title !== "Lalia") throw new Error(`window title is "${title}"`);
+  if (!(await text(inbox)).includes("Inbox")) throw new Error("no Inbox in the sidebar");
+
+  await wd("POST", `/session/${session}/element/${await find(".sidebar [data-view=all]")}/click`, {});
+  const want = `${expected} message${expected === 1 ? "" : "s"}`;
+  await until(`"${want}" in the list`, async () => (await text(await find("[data-testid=message-list] .list-status"))) === want);
+  if (expected > 0) {
+    await wd("POST", `/session/${session}/element/${await find("[data-testid=message-list] .msg")}/click`, {});
+    await until("the reader", async () => (await text(await find("[data-testid=reader] h1, [data-testid=reader] h2"))).length > 0);
+  }
+  if (shot) writeFileSync(shot, Buffer.from(await wd("GET", `/session/${session}/screenshot`), "base64"));
+  console.log(`smoke test passed: the app started, showed its window and ${want}`);
+} catch (e) {
+  failed = true;
+  console.error(`smoke test failed: ${e.message}`);
+} finally {
+  if (session) await wd("DELETE", `/session/${session}`).catch(() => {});
+  driver.kill();
+  rmSync(dir, { recursive: true, force: true });
+}
+process.exit(failed ? 1 : 0);

@@ -26,5 +26,12 @@ anyhow.workspace = true
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
 
+[features]
+# The built UI is embedded and served from the app (not the dev server).
+# `tauri build` turns this on by itself; as a default, a plain
+# `cargo build --release -p lalia-app` (the Arch package) gets it too.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [lints]
 workspace = true
