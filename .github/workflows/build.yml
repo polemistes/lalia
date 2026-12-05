@@ -117,7 +117,9 @@ jobs:
       - name: Install the package
         run: |
           sudo apt-get update
-          sudo apt-get install -y ./packages/*.deb webkit2gtk-driver xvfb
+          sudo apt-get install -y ./packages/*.deb xvfb
+          # WebKitWebDriver: the package was renamed in Ubuntu 26.04.
+          sudo apt-get install -y webkitgtk-webdriver || sudo apt-get install -y webkit2gtk-driver
           dpkg -L lalia
           desktop-file-validate /usr/share/applications/Lalia.desktop || true
       - name: Smoke test
@@ -178,7 +180,9 @@ jobs:
       - name: Prepare
         run: |
           sudo apt-get update
-          sudo apt-get install -y webkit2gtk-driver xvfb
+          sudo apt-get install -y xvfb
+          # WebKitWebDriver: the package was renamed in Ubuntu 26.04.
+          sudo apt-get install -y webkitgtk-webdriver || sudo apt-get install -y webkit2gtk-driver
           chmod +x packages/*.AppImage
           dpkg-deb -x packages/*.deb unpacked
       - name: Smoke test
