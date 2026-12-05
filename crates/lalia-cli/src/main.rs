@@ -13,7 +13,8 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use lalia_api::{
-    Command, ImportKind, Reply, Response, SearchTarget, ViewInput, dispatch, dispatch_json,
+    CategoryInput, Command, ImportKind, InboxPolicy, Reply, Response, RuleInput, SearchTarget,
+    ViewInput, dispatch, dispatch_json,
 };
 use lalia_core::Core;
 
@@ -55,6 +56,9 @@ enum Cmd {
     /// List, show, save, delete and run views.
     #[command(subcommand)]
     Views(ViewsCmd),
+    /// Categories, their rules and manual membership.
+    #[command(subcommand, alias = "cat")]
+    Categories(CategoriesCmd),
     /// Parse query text into a syntax tree, or print a tree as text.
     #[command(subcommand)]
     Query(QueryCmd),
@@ -118,6 +122,92 @@ enum ViewsCmd {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum CategoriesCmd {
+    /// List categories with counts and rules.
+    List,
+    /// Create a category, or change it with --id.
+    Save {
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        name: String,
+        /// until-read, always or never: when the category's mail shows in
+        /// the inbox.
+        #[arg(long, default_value = "until-read", value_parser = parse_policy)]
+        inbox: InboxPolicy,
+        #[arg(long)]
+        color: Option<String>,
+    },
+    /// Delete a category (id or name). The mail stays.
+    Delete { category: String },
+    /// Add a rule to a category. It applies to new mail; use `run` for the
+    /// mail already there.
+    AddRule {
+        category: String,
+        query: String,
+        #[arg(long)]
+        disabled: bool,
+    },
+    /// Delete a rule.
+    DeleteRule {
+        id: String,
+        /// Also take out the messages only this rule put in the category.
+        #[arg(long)]
+        remove_members: bool,
+    },
+    /// Run rules over existing mail (one category, or all). Only adds.
+    Run {
+        category: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Show what a rule would match and add, without saving it.
+    Preview { category: String, query: String },
+    /// Suggest rules from one message's sender, domain, list, subject and
+    /// recipient.
+    Suggest { message_id: i64 },
+    /// Put messages in a category by hand.
+    Assign {
+        category: String,
+        #[arg(required = true)]
+        message_ids: Vec<i64>,
+    },
+    /// Take messages out of a category by hand; rules will not put them back.
+    Unassign {
+        category: String,
+        #[arg(required = true)]
+        message_ids: Vec<i64>,
+    },
+    /// The categories a message is in.
+    Of { message_id: i64 },
+}
+
+fn parse_policy(s: &str) -> Result<InboxPolicy, String> {
+    match s {
+        "until-read" | "until_read" => Ok(InboxPolicy::UntilRead),
+        "always" => Ok(InboxPolicy::Always),
+        "never" => Ok(InboxPolicy::Never),
+        _ => Err("expected until-read, always or never".into()),
+    }
+}
+
+/// Run a command and print its response as JSON.
+async fn dispatch_print(core: &Arc<Core>, cmd: Command) -> Result<()> {
+    match dispatch(core, cmd).await? {
+        Response::Done => Ok(()),
+        Response::Count { count } => {
+            println!("{count}");
+            Ok(())
+        }
+        r => {
+            // Print the response's data without the type tag.
+            let v = serde_json::to_value(&r)?;
+            print_json(&v["data"])
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -343,6 +433,83 @@ async fn run(cli: Cli) -> Result<()> {
                     }
                 }
             }
+        }
+        Cmd::Categories(cmd) => {
+            let core = open_core(cli.data_dir)?;
+            let cmd = match cmd {
+                CategoriesCmd::List => {
+                    match dispatch(&core, Command::ListCategories).await? {
+                        Response::Categories(cs) => {
+                            for c in cs {
+                                println!(
+                                    "{}  {:24} {:>7} {:>7} unread  inbox: {}",
+                                    c.id,
+                                    clip(&c.name, 24),
+                                    c.total,
+                                    c.unread,
+                                    c.inbox_policy.as_str()
+                                );
+                                for r in c.rules {
+                                    println!(
+                                        "    rule {}{}  {}",
+                                        r.id,
+                                        if r.enabled { "" } else { " (off)" },
+                                        r.query
+                                    );
+                                }
+                            }
+                        }
+                        r => bail!("unexpected response {r:?}"),
+                    }
+                    return Ok(());
+                }
+                CategoriesCmd::Save {
+                    id,
+                    name,
+                    inbox,
+                    color,
+                } => Command::SaveCategory(CategoryInput {
+                    id,
+                    name,
+                    color,
+                    inbox_policy: inbox,
+                }),
+                CategoriesCmd::Delete { category } => Command::DeleteCategory { id: category },
+                CategoriesCmd::AddRule {
+                    category,
+                    query,
+                    disabled,
+                } => Command::SaveRule(RuleInput {
+                    id: None,
+                    category_id: category,
+                    query,
+                    enabled: !disabled,
+                }),
+                CategoriesCmd::DeleteRule { id, remove_members } => {
+                    Command::DeleteRule { id, remove_members }
+                }
+                CategoriesCmd::Run { category, dry_run } => Command::RunRules { category, dry_run },
+                CategoriesCmd::Preview { category, query } => {
+                    Command::PreviewRule { category, query }
+                }
+                CategoriesCmd::Suggest { message_id } => Command::SuggestRules { message_id },
+                CategoriesCmd::Assign {
+                    category,
+                    message_ids,
+                } => Command::AssignCategory {
+                    category,
+                    message_ids,
+                },
+                CategoriesCmd::Unassign {
+                    category,
+                    message_ids,
+                } => Command::UnassignCategory {
+                    category,
+                    message_ids,
+                },
+                CategoriesCmd::Of { message_id } => Command::MessageCategories { message_id },
+            };
+            dispatch_print(&core, cmd).await?;
         }
         Cmd::Query(cmd) => {
             let core = open_core(cli.data_dir)?;

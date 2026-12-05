@@ -615,6 +615,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
+ "ts-rs",
  "uuid",
 ]
 

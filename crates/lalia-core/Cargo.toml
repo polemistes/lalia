@@ -21,6 +21,11 @@ sha2.workspace = true
 hex.workspace = true
 mail-parser.workspace = true
 uuid.workspace = true
+ts-rs = { workspace = true, optional = true }
+
+[features]
+# TypeScript bindings for the types the API passes through (used by lalia-api).
+ts = ["dep:ts-rs"]
 
 [dev-dependencies]
 tempfile.workspace = true

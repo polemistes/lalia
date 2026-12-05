@@ -243,3 +243,94 @@ fn search_views_and_query_from_cli() {
     let out = run_ok(base().args(["query", "print", &ast.to_string()]));
     assert_eq!(out.trim(), "from:anna (a OR b) group:year");
 }
+
+#[test]
+fn categories_from_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("data");
+    let mbox = dir.path().join("f.mbox");
+    run_ok(
+        lalia()
+            .args(["dev", "gen-mbox", "--count", "300", "--out"])
+            .arg(&mbox),
+    );
+    run_ok(lalia().arg("--data-dir").arg(&d).arg("import").arg(&mbox));
+    let base = || {
+        let mut c = lalia();
+        c.arg("--data-dir").arg(&d);
+        c
+    };
+    let json = |out: String| serde_json::from_str::<serde_json::Value>(&out).unwrap();
+
+    let v = json(run_ok(base().args([
+        "categories",
+        "save",
+        "--name",
+        "Files",
+        "--inbox",
+        "never",
+    ])));
+    assert_eq!(v["inbox_policy"], "never");
+    let v = json(run_ok(base().args([
+        "categories",
+        "preview",
+        "files",
+        "has:attachment",
+    ])));
+    let n = v["would_add"].as_u64().unwrap();
+    assert!(n > 0);
+    let v = json(run_ok(base().args([
+        "categories",
+        "add-rule",
+        "files",
+        "has:attachment",
+    ])));
+    let rule = v["id"].as_str().unwrap().to_owned();
+    let v = json(run_ok(base().args(["categories", "run", "--dry-run"])));
+    assert_eq!(v["categories"][0]["added"].as_u64(), Some(n));
+    let v = json(run_ok(base().args(["categories", "run", "files"])));
+    assert_eq!(v["categories"][0]["added"].as_u64(), Some(n));
+    let out = run_ok(base().args(["categories", "list"]));
+    assert!(
+        out.contains("Files") && out.contains("has:attachment"),
+        "{out}"
+    );
+
+    let v = json(run_ok(base().args([
+        "search",
+        "category:files",
+        "--limit",
+        "1",
+        "--json",
+    ])));
+    let first = v["messages"][0]["id"].as_i64().unwrap().to_string();
+    assert_eq!(
+        run_ok(base().args(["categories", "unassign", "files", &first])).trim(),
+        "1"
+    );
+    let v = json(run_ok(base().args(["categories", "of", &first])));
+    assert_eq!(v.as_array().unwrap().len(), 0);
+    assert_eq!(
+        run_ok(base().args(["categories", "assign", "files", &first])).trim(),
+        "1"
+    );
+    let v = json(run_ok(base().args(["categories", "of", &first])));
+    assert_eq!(v[0]["source"], "manual");
+
+    let v = json(run_ok(base().args(["categories", "suggest", &first])));
+    assert!(v.as_array().unwrap().iter().any(|s| s["kind"] == "sender"));
+    let v = json(run_ok(base().args([
+        "categories",
+        "delete-rule",
+        &rule,
+        "--remove-members",
+    ])));
+    assert_eq!(v["removed"].as_u64(), Some(n - 1));
+    let out = base()
+        .args(["categories", "add-rule", "files", "category:x"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    run_ok(base().args(["categories", "delete", "files"]));
+    assert_eq!(run_ok(base().args(["categories", "list"])).trim(), "");
+}

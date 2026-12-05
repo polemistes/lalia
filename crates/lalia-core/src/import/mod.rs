@@ -351,6 +351,7 @@ impl Core {
             return Ok(());
         }
         let tx = conn.transaction()?;
+        let mut new_ids = Vec::new();
         for m in batch {
             let raw = canonicalize(&m.raw);
             report.messages += 1;
@@ -378,7 +379,10 @@ impl Core {
                 }
             };
             match added {
-                crate::mail::Added::New(_) => report.imported += 1,
+                crate::mail::Added::New(id) => {
+                    report.imported += 1;
+                    new_ids.push(id);
+                }
                 crate::mail::Added::Existing(_) => report.already_present += 1,
             }
             if let Some(sid) = source_id {
@@ -388,6 +392,9 @@ impl Core {
                 .execute(params![added.id(), sid, m.folder])?;
             }
         }
+        // New mail goes through the category rules, after its import folder
+        // is recorded so that folder: rules see it.
+        crate::categories::apply_rules(&tx, None, Some(&new_ids))?;
         tx.commit()?;
         Ok(())
     }

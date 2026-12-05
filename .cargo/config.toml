@@ -4,3 +4,5 @@
 [env]
 # TypeScript types generated from the API types by ts-rs during `cargo test`.
 TS_RS_EXPORT_DIR = { value = "app/src/generated", relative = true }
+# serde sends 64-bit integers as JSON numbers; ids and sizes stay below 2^53.
+TS_RS_LARGE_INT = "number"

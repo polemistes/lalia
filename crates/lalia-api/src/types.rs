@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::search::{QueryAst, SearchResult, SearchTarget, View, ViewInput};
+use lalia_core::categories::{
+    Category, CategoryChange, CategoryInput, Membership, Rule, RuleInput, RulePreview, RuleRun,
+    RuleSuggestion,
+};
 
 /// A request to the core. Wire format: `{"cmd": "<name>", "args": {...}}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -67,6 +71,47 @@ pub enum Command {
     ParseQuery { text: String },
     /// Turn a syntax tree back into canonical query text.
     PrintQuery { query: QueryAst },
+    /// All categories with their rules and counts.
+    ListCategories,
+    /// Create or change a category.
+    SaveCategory(CategoryInput),
+    /// Delete a category and its rules. The mail stays.
+    DeleteCategory { id: String },
+    /// Set the order of categories.
+    OrderCategories { ids: Vec<String> },
+    /// Create or change a rule. Does not touch existing mail.
+    SaveRule(RuleInput),
+    /// Delete a rule; with `remove_members`, the messages only it put in
+    /// the category leave it.
+    DeleteRule {
+        id: String,
+        #[serde(default)]
+        remove_members: bool,
+    },
+    /// Run rules (of one category, or all) over existing mail. Only adds.
+    RunRules {
+        #[serde(default)]
+        #[ts(optional)]
+        category: Option<String>,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// What a rule with this query would do in a category.
+    PreviewRule { category: String, query: String },
+    /// Rules built from one message's features.
+    SuggestRules { message_id: i64 },
+    /// Put messages in a category by hand.
+    AssignCategory {
+        category: String,
+        message_ids: Vec<i64>,
+    },
+    /// Take messages out of a category by hand; rules will not put them back.
+    UnassignCategory {
+        category: String,
+        message_ids: Vec<i64>,
+    },
+    /// The categories one message is in.
+    MessageCategories { message_id: i64 },
 }
 
 fn default_limit() -> u64 {
@@ -89,6 +134,18 @@ pub enum Response {
     Query(QueryAst),
     QueryText {
         text: String,
+    },
+    Categories(Vec<Category>),
+    Category(Category),
+    Rule(Rule),
+    CategoryChange(CategoryChange),
+    RuleRun(RuleRun),
+    RulePreview(RulePreview),
+    RuleSuggestions(Vec<RuleSuggestion>),
+    Memberships(Vec<Membership>),
+    /// How many items a command changed.
+    Count {
+        count: u64,
     },
     /// The command succeeded and has nothing to return.
     Done,
