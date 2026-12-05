@@ -334,3 +334,86 @@ fn categories_from_cli() {
     run_ok(base().args(["categories", "delete", "files"]));
     assert_eq!(run_ok(base().args(["categories", "list"])).trim(), "");
 }
+
+#[test]
+fn bulk_duplicates_trash_and_settings_from_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("data");
+    let mbox = dir.path().join("f.mbox");
+    run_ok(
+        lalia()
+            .args(["dev", "gen-mbox", "--count", "500", "--out"])
+            .arg(&mbox),
+    );
+    run_ok(lalia().arg("--data-dir").arg(&d).arg("import").arg(&mbox));
+    let base = || {
+        let mut c = lalia();
+        c.arg("--data-dir").arg(&d);
+        c
+    };
+    let json = |out: String| serde_json::from_str::<serde_json::Value>(&out).unwrap();
+
+    let v = json(run_ok(base().args(["duplicates", "find", "--limit", "3"])));
+    let separate = v["message_id"].as_u64().unwrap() + v["content"].as_u64().unwrap();
+    assert!(separate > 0);
+    assert!(v["identical"].as_u64().unwrap() > 0);
+    assert_eq!(v["groups"].as_array().unwrap().len(), 3);
+    let v = json(run_ok(base().args(["duplicates", "trash", "--dry-run"])));
+    assert_eq!(v["changed"].as_u64(), Some(separate));
+    let v = json(run_ok(base().args(["duplicates", "trash"])));
+    let dup_action = v["action_id"].as_i64().unwrap();
+
+    let v = json(run_ok(base().args([
+        "bulk",
+        "run",
+        "flag",
+        "has:attachment",
+        "--dry-run",
+    ])));
+    let n = v["changed"].as_u64().unwrap();
+    assert!(n > 0);
+    let v = json(run_ok(base().args([
+        "bulk",
+        "run",
+        "flag",
+        "has:attachment",
+    ])));
+    assert_eq!(v["changed"].as_u64(), Some(n));
+    let id = v["action_id"].as_i64().unwrap().to_string();
+    let v = json(run_ok(base().args([
+        "search",
+        "is:flagged has:attachment",
+        "--limit",
+        "0",
+        "--json",
+    ])));
+    assert!(v["total"].as_u64().unwrap() >= n);
+    let v = json(run_ok(base().args(["bulk", "undo", &id])));
+    assert_eq!(v["changed"].as_u64(), Some(n));
+    let out = base().args(["bulk", "run", "assign", ""]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--category"));
+    let v = json(run_ok(base().args(["bulk", "log"])));
+    assert_eq!(v.as_array().unwrap().len(), 2);
+    assert_eq!(v[1]["id"].as_i64(), Some(dup_action));
+
+    let v = json(run_ok(base().args(["trash", "empty", "--dry-run"])));
+    assert_eq!(v["messages"], 0);
+    assert_eq!(v["not_yet_due"].as_u64(), Some(separate));
+    let v = json(run_ok(base().args([
+        "trash",
+        "empty",
+        "--older-than-days",
+        "0",
+    ])));
+    assert_eq!(v["messages"].as_u64(), Some(separate));
+    let v = json(run_ok(base().args([
+        "settings",
+        "set",
+        "--trash-retention-days",
+        "14",
+    ])));
+    assert_eq!(v["trash_retention_days"], 14);
+    let v = json(run_ok(base().args(["settings", "show"])));
+    assert_eq!(v["trash_retention_days"], 14);
+}

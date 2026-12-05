@@ -57,6 +57,9 @@ pub struct Parsed {
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
     pub date: Option<i64>,
+    /// The Date header as written (unfolded, spaces collapsed) when `date`
+    /// is None: empty when there is no Date header.
+    pub bad_date: Option<String>,
     pub subject: String,
     pub base_subject: String,
     pub from_name: String,
@@ -68,6 +71,39 @@ pub struct Parsed {
     /// Hash of the whitespace-normalized body text, for duplicate detection.
     pub body_hash: Option<String>,
     pub attachments: Vec<ParsedAttachment>,
+}
+
+/// The first header named `name` (any case) in the header block of `raw`,
+/// unfolded and with runs of whitespace collapsed.
+pub fn raw_header(raw: &[u8], name: &str) -> Option<String> {
+    let mut value: Option<Vec<u8>> = None;
+    for line in raw.split(|&b| b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() {
+            break;
+        }
+        if line[0] == b' ' || line[0] == b'\t' {
+            if let Some(v) = value.as_mut() {
+                v.push(b' ');
+                v.extend_from_slice(line);
+            }
+            continue;
+        }
+        if value.is_some() {
+            break;
+        }
+        if let Some(colon) = line.iter().position(|&b| b == b':')
+            && line[..colon].eq_ignore_ascii_case(name.as_bytes())
+        {
+            value = Some(line[colon + 1..].to_vec());
+        }
+    }
+    value.map(|v| {
+        String::from_utf8_lossy(&v)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
 }
 
 /// Strip reply and forward prefixes (in several languages) and list tags
@@ -139,6 +175,9 @@ pub fn parse(raw: &[u8]) -> Parsed {
         .filter(|d| d.is_valid())
         .map(|d| d.to_timestamp())
         .filter(|&t| t > 0);
+    if p.date.is_none() {
+        p.bad_date = Some(raw_header(raw, "date").unwrap_or_default());
+    }
     p.subject = msg.subject().unwrap_or_default().trim().to_string();
     p.base_subject = base_subject(&p.subject);
 
@@ -254,6 +293,23 @@ mod tests {
         assert_eq!(p.list_id.as_deref(), Some("test.lists.example.org"));
         assert!(p.body_text.contains("Hello there"));
         assert!(p.body_hash.is_some());
+    }
+
+    #[test]
+    fn raw_header_unfolds() {
+        let raw =
+            b"Subject: x\r\nDATE: Mon, 32 Foo\r\n  2026  99:99\r\nTo: y\r\n\r\nDate: body\r\n";
+        assert_eq!(
+            raw_header(raw, "date").as_deref(),
+            Some("Mon, 32 Foo 2026 99:99")
+        );
+        assert_eq!(raw_header(raw, "cc"), None);
+        assert_eq!(raw_header(b"To: y\r\n\r\nDate: in body\r\n", "date"), None);
+        let p = parse(raw);
+        assert_eq!(p.date, None);
+        assert_eq!(p.bad_date.as_deref(), Some("Mon, 32 Foo 2026 99:99"));
+        let p = parse(b"Subject: x\r\n\r\nbody\r\n");
+        assert_eq!(p.bad_date.as_deref(), Some(""));
     }
 
     #[test]

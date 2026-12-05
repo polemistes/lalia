@@ -314,6 +314,72 @@ fn count_rule_additions(conn: &Connection, category: Option<&str>) -> Result<Vec
     Ok(out)
 }
 
+/// The id of a category given by id or by name (ignoring case).
+pub(crate) fn category_id(conn: &Connection, id_or_name: &str) -> Result<String> {
+    conn.query_row(
+        "SELECT id FROM categories WHERE id = ?1 OR ulower(name) = ulower(?1) ORDER BY id = ?1 DESC LIMIT 1",
+        [id_or_name],
+        |r| r.get(0),
+    )
+    .optional()?
+    .ok_or_else(|| Error::not_found(format!("no category '{id_or_name}'")))
+}
+
+/// Put messages in a category by hand (see [`Core::assign_category`]).
+/// Returns the ids that were not in it before.
+pub(crate) fn assign(conn: &Connection, cat: &str, message_ids: &[i64]) -> Result<Vec<i64>> {
+    let mut added = Vec::new();
+    for &id in message_ids {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Err(Error::not_found(format!("no message {id}")));
+        }
+        let member: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM message_categories WHERE message_id = ?1 AND category_id = ?2)",
+            params![id, cat],
+            |r| r.get(0),
+        )?;
+        conn.execute(
+            "DELETE FROM category_exclusions WHERE message_id = ?1 AND category_id = ?2",
+            params![id, cat],
+        )?;
+        conn.execute(
+            "INSERT INTO message_categories (message_id, category_id, source) VALUES (?1, ?2, 'manual')
+             ON CONFLICT (message_id, category_id) DO UPDATE SET source = 'manual', rule_id = NULL",
+            params![id, cat],
+        )?;
+        if !member {
+            added.push(id);
+        }
+    }
+    Ok(added)
+}
+
+/// Take messages out of a category by hand and record the exclusions.
+/// Returns the ids that were in it.
+pub(crate) fn unassign(conn: &Connection, cat: &str, message_ids: &[i64]) -> Result<Vec<i64>> {
+    let mut removed = Vec::new();
+    for &id in message_ids {
+        if conn.execute(
+            "DELETE FROM message_categories WHERE message_id = ?1 AND category_id = ?2",
+            params![id, cat],
+        )? > 0
+        {
+            removed.push(id);
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO category_exclusions (message_id, category_id)
+             SELECT id, ?2 FROM messages WHERE id = ?1",
+            params![id, cat],
+        )?;
+    }
+    Ok(removed)
+}
+
 fn row_to_rule(r: &rusqlite::Row) -> rusqlite::Result<Rule> {
     Ok(Rule {
         id: r.get(0)?,
@@ -365,21 +431,11 @@ impl Core {
 
     /// A category by id, or by name (ignoring case).
     pub fn get_category(&self, id_or_name: &str) -> Result<Category> {
-        let id = Self::category_id(&self.db().conn(), id_or_name)?;
+        let id = category_id(&self.db().conn(), id_or_name)?;
         self.list_categories()?
             .into_iter()
             .find(|c| c.id == id)
             .ok_or_else(|| Error::not_found(format!("no category '{id_or_name}'")))
-    }
-
-    fn category_id(conn: &Connection, id_or_name: &str) -> Result<String> {
-        conn.query_row(
-            "SELECT id FROM categories WHERE id = ?1 OR ulower(name) = ulower(?1) ORDER BY id = ?1 DESC LIMIT 1",
-            [id_or_name],
-            |r| r.get(0),
-        )
-        .optional()?
-        .ok_or_else(|| Error::not_found(format!("no category '{id_or_name}'")))
     }
 
     /// Create or change a category. Names are unique, ignoring case,
@@ -438,7 +494,7 @@ impl Core {
     /// membership goes.
     pub fn delete_category(&self, id_or_name: &str) -> Result<()> {
         let conn = self.db().conn();
-        let id = Self::category_id(&conn, id_or_name)?;
+        let id = category_id(&conn, id_or_name)?;
         conn.execute("DELETE FROM categories WHERE id = ?1", [id])?;
         Ok(())
     }
@@ -469,7 +525,7 @@ impl Core {
         });
         let now = crate::time::now();
         let conn = self.db().conn();
-        let cat = Self::category_id(&conn, &input.category_id)?;
+        let cat = category_id(&conn, &input.category_id)?;
         let id = match &input.id {
             Some(id) => {
                 let n = conn.execute(
@@ -548,7 +604,7 @@ impl Core {
     /// that is not in the trash. Only adds messages. A dry run counts.
     pub fn run_rules(&self, category: Option<&str>, dry_run: bool) -> Result<RuleRun> {
         let mut conn = self.db().conn();
-        let cat = category.map(|c| Self::category_id(&conn, c)).transpose()?;
+        let cat = category.map(|c| category_id(&conn, c)).transpose()?;
         let counts = if dry_run {
             count_rule_additions(&conn, cat.as_deref())?
         } else {
@@ -579,7 +635,7 @@ impl Core {
     pub fn preview_rule(&self, category: &str, query_text: &str) -> Result<RulePreview> {
         let sql = compile_rule(query_text, crate::time::now())?;
         let conn = self.db().conn();
-        let cat = Self::category_id(&conn, category)?;
+        let cat = category_id(&conn, category)?;
         let matches: i64 = conn.query_row(
             &format!("SELECT count(*) FROM messages m WHERE {}", sql.condition),
             params_from_iter(sql.params.iter()),
@@ -608,35 +664,8 @@ impl Core {
     pub fn assign_category(&self, category: &str, message_ids: &[i64]) -> Result<u64> {
         let mut conn = self.db().conn();
         let tx = conn.transaction()?;
-        let cat = Self::category_id(&tx, category)?;
-        let mut added = 0;
-        for id in message_ids {
-            let exists: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM messages WHERE id = ?1)",
-                [id],
-                |r| r.get(0),
-            )?;
-            if !exists {
-                return Err(Error::not_found(format!("no message {id}")));
-            }
-            let member: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM message_categories WHERE message_id = ?1 AND category_id = ?2)",
-                params![id, cat],
-                |r| r.get(0),
-            )?;
-            tx.execute(
-                "DELETE FROM category_exclusions WHERE message_id = ?1 AND category_id = ?2",
-                params![id, cat],
-            )?;
-            tx.execute(
-                "INSERT INTO message_categories (message_id, category_id, source) VALUES (?1, ?2, 'manual')
-                 ON CONFLICT (message_id, category_id) DO UPDATE SET source = 'manual', rule_id = NULL",
-                params![id, cat],
-            )?;
-            if !member {
-                added += 1;
-            }
-        }
+        let cat = category_id(&tx, category)?;
+        let added = assign(&tx, &cat, message_ids)?.len() as u64;
         tx.commit()?;
         Ok(added)
     }
@@ -646,19 +675,8 @@ impl Core {
     pub fn unassign_category(&self, category: &str, message_ids: &[i64]) -> Result<u64> {
         let mut conn = self.db().conn();
         let tx = conn.transaction()?;
-        let cat = Self::category_id(&tx, category)?;
-        let mut removed = 0;
-        for id in message_ids {
-            removed += tx.execute(
-                "DELETE FROM message_categories WHERE message_id = ?1 AND category_id = ?2",
-                params![id, cat],
-            )? as u64;
-            tx.execute(
-                "INSERT OR IGNORE INTO category_exclusions (message_id, category_id)
-                 SELECT id, ?2 FROM messages WHERE id = ?1",
-                params![id, cat],
-            )?;
-        }
+        let cat = category_id(&tx, category)?;
+        let removed = unassign(&tx, &cat, message_ids)?.len() as u64;
         tx.commit()?;
         Ok(removed)
     }

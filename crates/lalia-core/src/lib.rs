@@ -4,13 +4,16 @@
 //! Lalia's core library. All program logic lives here; the UI and the CLI
 //! only call into it through `lalia-api`.
 
+pub mod bulk;
 pub mod categories;
 pub mod db;
+pub mod duplicates;
 pub mod error;
 pub mod import;
 pub mod mail;
 pub mod paths;
 pub mod query;
+pub mod settings;
 pub mod store;
 pub mod time;
 pub mod views;

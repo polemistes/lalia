@@ -84,8 +84,8 @@ fn insert_parsed(
     tx.prepare_cached(
         "INSERT INTO messages (hash, message_id, in_reply_to, date, subject, base_subject,
              from_name, from_addr, list_id, size, body_hash, has_attachments,
-             is_read, is_flagged, is_answered, is_draft, stored, kept, added_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 1, ?17, ?18)",
+             is_read, is_flagged, is_answered, is_draft, stored, kept, added_at, bad_date)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 1, ?17, ?18, ?19)",
     )?
     .execute(params![
         hash,
@@ -106,6 +106,7 @@ fn insert_parsed(
         m.flags.draft,
         m.kept,
         now,
+        p.bad_date,
     ])?;
     let id = tx.last_insert_rowid();
 

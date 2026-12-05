@@ -20,12 +20,14 @@ pub use parse::{parse, print};
 use crate::{Core, Error, Result};
 
 /// A message has a duplicate: another message (not trashed) with the same
-/// Message-ID, or with the same sender, date and body text.
+/// Message-ID, or with the same sender, date and body text (the same
+/// unreadable Date header text when the date could not be read).
 pub const DUPLICATE_SQL: &str = "m.id IN (
     SELECT x.id FROM messages x JOIN messages d ON d.message_id = x.message_id
      WHERE d.id != x.id AND d.trashed_at IS NULL
     UNION
-    SELECT x.id FROM messages x JOIN messages d ON d.body_hash = x.body_hash AND d.from_addr = x.from_addr AND d.date = x.date
+    SELECT x.id FROM messages x JOIN messages d ON d.body_hash = x.body_hash AND d.from_addr = x.from_addr
+      AND ((x.bad_date IS NULL AND d.bad_date IS NULL AND d.date = x.date) OR d.bad_date = x.bad_date)
      WHERE d.id != x.id AND d.trashed_at IS NULL)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

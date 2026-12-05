@@ -12,6 +12,7 @@ pub mod maildir;
 pub mod mbox;
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -191,8 +192,12 @@ impl Core {
             Some(self.import_source_id(kind, &path)?)
         };
         let mut batch: Vec<SourceMessage> = Vec::with_capacity(BATCH);
+        // Copies of each message per folder in this run, so that identical
+        // duplicates within one folder are known, and a second import of the
+        // same source does not count them again.
+        let mut copies: HashMap<(i64, String), i64> = HashMap::new();
         let mut flush = |batch: &mut Vec<SourceMessage>, report: &mut ImportReport| -> Result<()> {
-            self.write_batch(batch, source_id, opts.dry_run, report)?;
+            self.write_batch(batch, source_id, opts.dry_run, report, &mut copies)?;
             batch.clear();
             progress(report);
             Ok(())
@@ -329,6 +334,7 @@ impl Core {
         source_id: Option<i64>,
         dry_run: bool,
         report: &mut ImportReport,
+        copies: &mut HashMap<(i64, String), i64>,
     ) -> Result<()> {
         if batch.is_empty() {
             return Ok(());
@@ -386,10 +392,13 @@ impl Core {
                 crate::mail::Added::Existing(_) => report.already_present += 1,
             }
             if let Some(sid) = source_id {
+                let n = copies.entry((added.id(), m.folder.clone())).or_insert(0);
+                *n += 1;
                 tx.prepare_cached(
-                    "INSERT OR IGNORE INTO message_imports (message_id, source_id, folder) VALUES (?1, ?2, ?3)",
+                    "INSERT INTO message_imports (message_id, source_id, folder, copies) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (message_id, source_id, folder) DO UPDATE SET copies = max(copies, excluded.copies)",
                 )?
-                .execute(params![added.id(), sid, m.folder])?;
+                .execute(params![added.id(), sid, m.folder, *n])?;
             }
         }
         // New mail goes through the category rules, after its import folder

@@ -13,8 +13,8 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use lalia_api::{
-    CategoryInput, Command, ImportKind, InboxPolicy, Reply, Response, RuleInput, SearchTarget,
-    ViewInput, dispatch, dispatch_json,
+    BulkAction, BulkRequest, CategoryInput, Command, DuplicateOptions, ImportKind, InboxPolicy,
+    Reply, Response, RuleInput, SearchTarget, ViewInput, dispatch, dispatch_json,
 };
 use lalia_core::Core;
 
@@ -59,6 +59,19 @@ enum Cmd {
     /// Categories, their rules and manual membership.
     #[command(subcommand, alias = "cat")]
     Categories(CategoriesCmd),
+    /// Find duplicates, and move the extra copies to the trash.
+    #[command(subcommand, alias = "dup")]
+    Duplicates(DuplicatesCmd),
+    /// Act on all messages a query selects: trash, restore, mark read or
+    /// unread, flag, unflag, assign or unassign a category. Undoable.
+    #[command(subcommand)]
+    Bulk(BulkCmd),
+    /// Empty the trash.
+    #[command(subcommand)]
+    Trash(TrashCmd),
+    /// Show or change settings.
+    #[command(subcommand)]
+    Settings(SettingsCmd),
     /// Parse query text into a syntax tree, or print a tree as text.
     #[command(subcommand)]
     Query(QueryCmd),
@@ -208,6 +221,90 @@ async fn dispatch_print(core: &Arc<Core>, cmd: Command) -> Result<()> {
             print_json(&v["data"])
         }
     }
+}
+
+#[derive(Subcommand)]
+enum DuplicatesCmd {
+    /// List duplicate groups as JSON.
+    Find {
+        /// Only groups with a message matching this query.
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+        #[arg(long, default_value_t = 100)]
+        limit: u64,
+    },
+    /// Move separate duplicates to the trash, keeping one of each group.
+    Trash {
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum BulkCmd {
+    /// Run an action: trash, restore, mark-read, mark-unread, flag, unflag,
+    /// assign or unassign (with --category).
+    Run {
+        action: String,
+        query: String,
+        #[arg(long)]
+        category: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Undo an action by its id.
+    Undo { action_id: i64 },
+    /// Recent actions.
+    Log {
+        #[arg(long, default_value_t = 20)]
+        limit: u64,
+    },
+}
+
+#[derive(Subcommand)]
+enum TrashCmd {
+    /// Remove for good what has been in the trash longer than the retention
+    /// period.
+    Empty {
+        #[arg(long)]
+        older_than_days: Option<u32>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SettingsCmd {
+    Show,
+    Set {
+        #[arg(long)]
+        trash_retention_days: Option<u32>,
+    },
+}
+
+fn bulk_action(name: &str, category: Option<String>) -> Result<BulkAction> {
+    let need = |c: Option<String>| c.context("this action needs --category");
+    Ok(match name {
+        "trash" => BulkAction::Trash,
+        "restore" => BulkAction::Restore,
+        "mark-read" | "read" => BulkAction::MarkRead,
+        "mark-unread" | "unread" => BulkAction::MarkUnread,
+        "flag" => BulkAction::Flag,
+        "unflag" => BulkAction::Unflag,
+        "assign" => BulkAction::AssignCategory {
+            category: need(category)?,
+        },
+        "unassign" => BulkAction::UnassignCategory {
+            category: need(category)?,
+        },
+        _ => bail!(
+            "unknown action '{name}': use trash, restore, mark-read, mark-unread, flag, unflag, assign or unassign"
+        ),
+    })
 }
 
 #[derive(Subcommand)]
@@ -510,6 +607,75 @@ async fn run(cli: Cli) -> Result<()> {
                 CategoriesCmd::Of { message_id } => Command::MessageCategories { message_id },
             };
             dispatch_print(&core, cmd).await?;
+        }
+        Cmd::Duplicates(cmd) => {
+            let core = open_core(cli.data_dir)?;
+            let cmd = match cmd {
+                DuplicatesCmd::Find {
+                    query,
+                    offset,
+                    limit,
+                } => Command::FindDuplicates(DuplicateOptions {
+                    query,
+                    offset,
+                    limit,
+                }),
+                DuplicatesCmd::Trash { query, dry_run } => {
+                    Command::TrashDuplicates { query, dry_run }
+                }
+            };
+            dispatch_print(&core, cmd).await?;
+        }
+        Cmd::Bulk(cmd) => {
+            let core = open_core(cli.data_dir)?;
+            let cmd = match cmd {
+                BulkCmd::Run {
+                    action,
+                    query,
+                    category,
+                    dry_run,
+                } => Command::Bulk(BulkRequest {
+                    action: bulk_action(&action, category)?,
+                    query,
+                    dry_run,
+                }),
+                BulkCmd::Undo { action_id } => Command::UndoBulk { action_id },
+                BulkCmd::Log { limit } => Command::ListBulkActions { limit },
+            };
+            dispatch_print(&core, cmd).await?;
+        }
+        Cmd::Trash(TrashCmd::Empty {
+            older_than_days,
+            dry_run,
+        }) => {
+            let core = open_core(cli.data_dir)?;
+            dispatch_print(
+                &core,
+                Command::EmptyTrash {
+                    older_than_days,
+                    dry_run,
+                },
+            )
+            .await?;
+        }
+        Cmd::Settings(cmd) => {
+            let core = open_core(cli.data_dir)?;
+            match cmd {
+                SettingsCmd::Show => dispatch_print(&core, Command::GetSettings).await?,
+                SettingsCmd::Set {
+                    trash_retention_days,
+                } => {
+                    let mut s = match dispatch(&core, Command::GetSettings).await? {
+                        Response::Settings(s) => s,
+                        r => bail!("unexpected response {r:?}"),
+                    };
+                    if let Some(d) = trash_retention_days {
+                        s.trash_retention_days = d;
+                    }
+                    dispatch(&core, Command::SaveSettings(s.clone())).await?;
+                    print_json(&s)?;
+                }
+            }
         }
         Cmd::Query(cmd) => {
             let core = open_core(cli.data_dir)?;

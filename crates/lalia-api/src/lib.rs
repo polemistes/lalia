@@ -11,10 +11,16 @@
 mod search;
 mod types;
 
+pub use lalia_core::bulk::{BulkAction, BulkRecord, BulkRequest, BulkResult, PurgeReport};
 pub use lalia_core::categories::{
     Category, CategoryChange, CategoryInput, InboxPolicy, Membership, MembershipSource, Rule,
     RuleInput, RulePreview, RuleRun, RuleSuggestion, SuggestionKind,
 };
+pub use lalia_core::duplicates::{
+    DuplicateGroup, DuplicateLevel, DuplicateMessage, DuplicateOptions, DuplicateOther,
+    DuplicateReport, Place, PlaceKind,
+};
+pub use lalia_core::settings::Settings;
 pub use search::*;
 pub use types::*;
 
@@ -159,6 +165,30 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
         Command::MessageCategories { message_id } => Ok(Response::Memberships(
             blocking(core, move |c| c.message_categories(message_id)).await?,
         )),
+        Command::FindDuplicates(opts) => Ok(Response::Duplicates(
+            blocking(core, move |c| c.find_duplicates(&opts)).await?,
+        )),
+        Command::TrashDuplicates { query, dry_run } => Ok(Response::Bulk(
+            blocking(core, move |c| c.trash_duplicates(query.as_deref(), dry_run)).await?,
+        )),
+        Command::Bulk(req) => Ok(Response::Bulk(blocking(core, move |c| c.bulk(&req)).await?)),
+        Command::UndoBulk { action_id } => Ok(Response::Bulk(
+            blocking(core, move |c| c.undo_bulk(action_id)).await?,
+        )),
+        Command::ListBulkActions { limit } => Ok(Response::BulkActions(
+            blocking(core, move |c| c.list_bulk_actions(limit)).await?,
+        )),
+        Command::EmptyTrash {
+            older_than_days,
+            dry_run,
+        } => Ok(Response::Purge(
+            blocking(core, move |c| c.empty_trash(older_than_days, dry_run)).await?,
+        )),
+        Command::GetSettings => Ok(Response::Settings(blocking(core, |c| c.settings()).await?)),
+        Command::SaveSettings(s) => {
+            blocking(core, move |c| c.save_settings(&s)).await?;
+            Ok(Response::Done)
+        }
     }
 }
 
@@ -369,6 +399,58 @@ mod tests {
         assert_eq!(v["ok"]["data"]["removed"], 1, "{v}");
         let v = run(serde_json::json!({"cmd": "save_rule", "args": {"category_id": cat, "query": "category:x", "enabled": true}})).await;
         assert_eq!(v["err"]["kind"], "invalid_input");
+    }
+
+    #[tokio::test]
+    async fn bulk_duplicates_and_trash_over_json() {
+        let (d, core) = core();
+        let mbox = d.path().join("x.mbox");
+        let one = "From: A <a@example.org>\nMessage-ID: <m1@example.org>\nDate: Sat, 5 Dec 2026 10:40:38 +0000\nSubject: hi\n\nsame body\n";
+        std::fs::write(
+            &mbox,
+            format!(
+                "From - Sat Dec  5 10:40:38 2026\n{one}\nFrom - Sat Dec  5 10:41:38 2026\nReceived: from x by y; Sat, 5 Dec 2026 10:41:38 +0000\n{one}\nFrom - Sat Dec  5 10:42:38 2026\n{one}"
+            ),
+        )
+        .unwrap();
+        core.import(&mbox, &Default::default()).unwrap();
+        let run = |cmd: serde_json::Value| {
+            let core = core.clone();
+            async move {
+                let out = dispatch_json(&core, &cmd.to_string()).await;
+                serde_json::from_str::<serde_json::Value>(&out).unwrap()
+            }
+        };
+        let v = run(serde_json::json!({"cmd": "find_duplicates", "args": {}})).await;
+        assert_eq!(v["ok"]["type"], "duplicates", "{v}");
+        assert_eq!(v["ok"]["data"]["message_id"], 1);
+        assert_eq!(v["ok"]["data"]["identical"], 1);
+        assert_eq!(
+            v["ok"]["data"]["groups"][0]["others"][0]["level"],
+            "message_id"
+        );
+        let v =
+            run(serde_json::json!({"cmd": "trash_duplicates", "args": {"dry_run": true}})).await;
+        assert_eq!(v["ok"]["data"]["changed"], 1, "{v}");
+        let v = run(serde_json::json!({"cmd": "trash_duplicates", "args": {}})).await;
+        let id = v["ok"]["data"]["action_id"].as_i64().unwrap();
+        let v = run(serde_json::json!({"cmd": "undo_bulk", "args": {"action_id": id}})).await;
+        assert_eq!(v["ok"]["data"]["changed"], 1, "{v}");
+        let v = run(serde_json::json!({"cmd": "bulk", "args": {"action": {"action": "trash"}, "query": "", "dry_run": false}})).await;
+        assert_eq!(v["ok"]["data"]["changed"], 2, "{v}");
+        let v = run(serde_json::json!({"cmd": "bulk", "args": {"action": {"action": "assign_category", "category": "x"}, "query": ""}})).await;
+        assert_eq!(v["err"]["kind"], "not_found", "{v}");
+        let v = run(serde_json::json!({"cmd": "list_bulk_actions", "args": {}})).await;
+        assert_eq!(v["ok"]["data"].as_array().unwrap().len(), 2);
+        assert_eq!(v["ok"]["data"][0]["action"]["action"], "trash");
+        let v = run(serde_json::json!({"cmd": "empty_trash", "args": {"older_than_days": 0, "dry_run": true}})).await;
+        assert_eq!(v["ok"]["data"]["messages"], 2, "{v}");
+        let v =
+            run(serde_json::json!({"cmd": "save_settings", "args": {"trash_retention_days": 7}}))
+                .await;
+        assert_eq!(v["ok"]["type"], "done", "{v}");
+        let v = run(serde_json::json!({"cmd": "get_settings"})).await;
+        assert_eq!(v["ok"]["data"]["trash_retention_days"], 7);
     }
 
     #[test]

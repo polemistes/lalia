@@ -42,6 +42,7 @@ struct RMsg {
     thread_id: i64,
     message_id: Option<String>,
     body_hash: Option<String>,
+    bad_date: Option<String>,
     duplicate: bool,
     addrs: Vec<(String, String, String)>, // kind, name, address
     keywords: Vec<String>,
@@ -102,7 +103,7 @@ fn load_world(core: &Core) -> World {
     let mut msgs: Vec<RMsg> = conn
         .prepare(
             "SELECT id, date, size, from_addr, list_id, is_read, is_flagged, is_answered, is_draft, has_attachments,
-                    kept, trashed_at IS NOT NULL, thread_id, message_id, body_hash FROM messages ORDER BY id",
+                    kept, trashed_at IS NOT NULL, thread_id, message_id, body_hash, bad_date FROM messages ORDER BY id",
         )
         .unwrap()
         .query_map([], |r| {
@@ -122,6 +123,7 @@ fn load_world(core: &Core) -> World {
                 thread_id: r.get(12)?,
                 message_id: r.get(13)?,
                 body_hash: r.get(14)?,
+                bad_date: r.get(15)?,
                 ..RMsg::default()
             })
         })
@@ -264,13 +266,18 @@ fn load_world(core: &Core) -> World {
     // Duplicates: same Message-ID, or same body, sender and date, among
     // messages that are not in the trash.
     let mut by_mid: HashMap<&str, usize> = HashMap::new();
-    let mut by_body: HashMap<(&str, &str, i64), usize> = HashMap::new();
+    // The date key: the date, or the unreadable Date header text.
+    let date_key = |m: &RMsg| match &m.bad_date {
+        Some(t) => format!("bad:{t}"),
+        None => m.date.to_string(),
+    };
+    let mut by_body: HashMap<(&str, &str, String), usize> = HashMap::new();
     for m in msgs.iter().filter(|m| !m.trashed) {
         if let Some(x) = &m.message_id {
             *by_mid.entry(x).or_default() += 1;
         }
         if let Some(b) = &m.body_hash {
-            *by_body.entry((b, &m.from_addr, m.date)).or_default() += 1;
+            *by_body.entry((b, &m.from_addr, date_key(m))).or_default() += 1;
         }
     }
     let dup: Vec<bool> = msgs
@@ -282,7 +289,7 @@ fn load_world(core: &Core) -> World {
                 .is_some_and(|x| by_mid.get(x).copied().unwrap_or(0) > own)
                 || m.body_hash.as_deref().is_some_and(|b| {
                     by_body
-                        .get(&(b, m.from_addr.as_str(), m.date))
+                        .get(&(b, m.from_addr.as_str(), date_key(m)))
                         .copied()
                         .unwrap_or(0)
                         > own
