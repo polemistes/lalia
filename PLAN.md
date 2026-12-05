@@ -195,7 +195,7 @@ Check, on the 200,000-mail fixture with a release build (`cargo test --release -
 
 **M6. Android.** Phone layouts on the same UI code; APK built by the **build** workflow with an emulator smoke test. Sync of categories, rules, views and contacts between devices through a dedicated folder on the user's own IMAP account, tested between two local instances against Dovecot.
 
-How the sync between devices works (`settings_sync` in the core, `lalia device-sync` on the command line):
+How the sync between devices works (`device_sync` in the core, `lalia device-sync` on the command line):
 - The user turns it on for one account. That account gets a folder named `Lalia-Settings` (under `INBOX` where the server wants folders there). Mail sync never reads this folder as mail, and it is not shown as a mail folder.
 - The folder holds one message per part: `organizing` (categories, rules, views) and `contacts` (contacts and groups). A message carries the whole state of its part as JSON: every item with its id, its content and the time it was last changed, and a marker for every deleted item.
 - A device keeps a copy of what it last agreed with the folder. At sync it compares its tables with that copy to find what changed or was deleted here, reads the messages in the folder, and joins all of it item by item: the newest change wins, and a change at the same second is settled by comparing content, so every device reaches the same result whatever order they sync in. Deletions are changes like any other.

@@ -504,7 +504,7 @@ impl Core {
         Ok(names.len() as u64)
     }
 
-    async fn open_session(&self, account: &Account) -> Result<Session> {
+    pub(crate) async fn open_session(&self, account: &Account) -> Result<Session> {
         let server = account.imap.as_ref().ok_or_else(|| {
             Error::invalid(format!("account {} has no IMAP server", account.name))
         })?;

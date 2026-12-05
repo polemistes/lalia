@@ -10,6 +10,7 @@ pub mod bulk;
 pub mod categories;
 pub mod contacts;
 pub mod db;
+pub mod device_sync;
 pub mod duplicates;
 pub mod error;
 pub mod imap;

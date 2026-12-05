@@ -138,7 +138,7 @@ fn is_automatic(address: &str) -> bool {
     }) || local.starts_with("bounce")
 }
 
-fn normalize_address(a: &str) -> Result<String> {
+pub(crate) fn normalize_address(a: &str) -> Result<String> {
     let a = a.trim().trim_matches(['<', '>']).trim().to_lowercase();
     let valid = a
         .split_once('@')
