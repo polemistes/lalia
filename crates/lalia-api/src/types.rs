@@ -6,6 +6,8 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::search::{QueryAst, SearchResult, SearchTarget, View, ViewInput};
+
 /// A request to the core. Wire format: `{"cmd": "<name>", "args": {...}}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "cmd", content = "args", rename_all = "snake_case")]
@@ -27,6 +29,48 @@ pub enum Command {
         #[serde(default)]
         dry_run: bool,
     },
+    /// Run a query (see the query language in PLAN.md) and return one page.
+    Search {
+        query: String,
+        #[serde(default)]
+        target: SearchTarget,
+        #[serde(default)]
+        #[ts(type = "number", optional)]
+        offset: u64,
+        /// Rows per page; 0 returns only the total and the group counts.
+        #[serde(default = "default_limit")]
+        #[ts(type = "number", optional)]
+        limit: u64,
+    },
+    /// All views, built-in ones first.
+    ListViews,
+    /// One view, by id or by built-in key (`inbox`, `all`, ...).
+    GetView { id: String },
+    /// Create or change a view. The query is checked before saving.
+    SaveView(ViewInput),
+    /// Delete a saved view. Built-in views cannot be deleted.
+    DeleteView { id: String },
+    /// Run a view, optionally narrowed by an extra query.
+    RunView {
+        id: String,
+        #[serde(default)]
+        #[ts(optional)]
+        query: Option<String>,
+        #[serde(default)]
+        #[ts(type = "number", optional)]
+        offset: u64,
+        #[serde(default = "default_limit")]
+        #[ts(type = "number", optional)]
+        limit: u64,
+    },
+    /// Parse query text into a syntax tree for the query builder.
+    ParseQuery { text: String },
+    /// Turn a syntax tree back into canonical query text.
+    PrintQuery { query: QueryAst },
+}
+
+fn default_limit() -> u64 {
+    200
 }
 
 /// A successful result. Wire format: `{"type": "<name>", "data": ...}`.
@@ -34,9 +78,20 @@ pub enum Command {
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 #[ts(export)]
 pub enum Response {
-    Pong { version: String },
+    Pong {
+        version: String,
+    },
     Status(StatusInfo),
     Import(ImportReport),
+    Search(SearchResult),
+    Views(Vec<View>),
+    View(View),
+    Query(QueryAst),
+    QueryText {
+        text: String,
+    },
+    /// The command succeeded and has nothing to return.
+    Done,
 }
 
 /// The reply to one command, as sent over JSON transports.

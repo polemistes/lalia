@@ -8,8 +8,10 @@
 //! The TypeScript types in `app/src/generated/` are produced from these types
 //! by `cargo test` (ts-rs). Never edit them by hand.
 
+mod search;
 mod types;
 
+pub use search::*;
 pub use types::*;
 
 use std::sync::Arc;
@@ -53,6 +55,61 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
             let report =
                 blocking(core, move |c| c.import(std::path::Path::new(&path), &opts)).await?;
             Ok(Response::Import(report.into()))
+        }
+        Command::Search {
+            query,
+            target,
+            offset,
+            limit,
+        } => {
+            let opts = lalia_core::query::SearchOptions {
+                target: target.into(),
+                offset,
+                limit,
+                ..Default::default()
+            };
+            let r = blocking(core, move |c| c.search(&query, &opts)).await?;
+            Ok(Response::Search(r.into()))
+        }
+        Command::ListViews => {
+            let v = blocking(core, |c| c.list_views()).await?;
+            Ok(Response::Views(v.into_iter().map(Into::into).collect()))
+        }
+        Command::GetView { id } => Ok(Response::View(
+            blocking(core, move |c| c.get_view(&id)).await?.into(),
+        )),
+        Command::SaveView(input) => {
+            let input = input.into();
+            Ok(Response::View(
+                blocking(core, move |c| c.save_view(&input)).await?.into(),
+            ))
+        }
+        Command::DeleteView { id } => {
+            blocking(core, move |c| c.delete_view(&id)).await?;
+            Ok(Response::Done)
+        }
+        Command::RunView {
+            id,
+            query,
+            offset,
+            limit,
+        } => {
+            let r = blocking(core, move |c| {
+                c.run_view(&id, query.as_deref(), offset, limit)
+            })
+            .await?;
+            Ok(Response::Search(r.into()))
+        }
+        Command::ParseQuery { text } => Ok(Response::Query(
+            lalia_core::query::parse(&text)
+                .map_err(ApiError::from)?
+                .into(),
+        )),
+        Command::PrintQuery { query } => {
+            let q: lalia_core::query::Query = query.try_into()?;
+            Ok(Response::QueryText {
+                text: lalia_core::query::print(&q),
+            })
         }
     }
 }
@@ -121,6 +178,91 @@ mod tests {
         assert_eq!(v["ok"]["data"]["imported"], 1);
         assert_eq!(v["ok"]["data"]["kind"], "mbox");
         assert_eq!(core.status().unwrap().messages, 0);
+    }
+
+    #[tokio::test]
+    async fn search_and_views_over_json() {
+        let (d, core) = core();
+        let mbox = d.path().join("x.mbox");
+        std::fs::write(
+            &mbox,
+            "From - Sat Dec  5 10:40:38 2026\nFrom: A <a@example.org>\nSubject: hello there\nDate: Sat, 5 Dec 2026 10:40:38 +0000\n\nbody\n\n\
+             From - Sat Dec  5 11:40:38 2026\nFrom: B <b@example.org>\nSubject: other\nDate: Sat, 5 Dec 2026 11:40:38 +0000\n\nbody\n",
+        )
+        .unwrap();
+        core.import(&mbox, &Default::default()).unwrap();
+        let run = |cmd: serde_json::Value| {
+            let core = core.clone();
+            async move {
+                let out = dispatch_json(&core, &cmd.to_string()).await;
+                serde_json::from_str::<serde_json::Value>(&out).unwrap()
+            }
+        };
+        let v = run(serde_json::json!({"cmd": "search", "args": {"query": "subject:hello"}})).await;
+        assert_eq!(v["ok"]["type"], "search", "{v}");
+        assert_eq!(v["ok"]["data"]["total"], 1);
+        assert_eq!(v["ok"]["data"]["messages"][0]["from_addr"], "a@example.org");
+        assert_eq!(v["ok"]["data"]["messages"][0]["location"], "device");
+
+        let v = run(serde_json::json!({"cmd": "search", "args": {"query": "frm:x"}})).await;
+        assert_eq!(v["err"]["kind"], "invalid_input", "{v}");
+        assert!(v["err"]["message"].as_str().unwrap().contains("frm"));
+
+        let v = run(serde_json::json!({"cmd": "save_view", "args": {"name": "From A", "query": "from:a@example.org sort:date"}})).await;
+        assert_eq!(v["ok"]["type"], "view", "{v}");
+        let id = v["ok"]["data"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(v["ok"]["data"]["sort"], "date");
+        let v = run(serde_json::json!({"cmd": "run_view", "args": {"id": id}})).await;
+        assert_eq!(v["ok"]["data"]["total"], 1);
+        let v = run(serde_json::json!({"cmd": "list_views"})).await;
+        assert_eq!(v["ok"]["data"].as_array().unwrap().len(), 5);
+        let v = run(serde_json::json!({"cmd": "delete_view", "args": {"id": id}})).await;
+        assert_eq!(v["ok"]["type"], "done");
+        let v = run(serde_json::json!({"cmd": "delete_view", "args": {"id": "inbox"}})).await;
+        assert_eq!(v["err"]["kind"], "invalid_input");
+        let v =
+            run(serde_json::json!({"cmd": "run_view", "args": {"id": "inbox", "limit": 0}})).await;
+        assert_eq!(v["ok"]["data"]["total"], 2);
+        assert_eq!(v["ok"]["data"]["messages"].as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn query_ast_round_trip() {
+        let (_d, core) = core();
+        let text =
+            "from:anna (list:rust OR -is:read) \"exact words\" attachment:type:pdf group:year";
+        let ast = match dispatch(&core, Command::ParseQuery { text: text.into() })
+            .await
+            .unwrap()
+        {
+            Response::Query(q) => q,
+            r => panic!("unexpected {r:?}"),
+        };
+        assert_eq!(ast.group.as_deref(), Some("year"));
+        let json = serde_json::to_value(&ast).unwrap();
+        assert_eq!(json["filter"]["op"], "and");
+        assert_eq!(json["filter"]["items"][0]["field"], "from");
+        assert_eq!(json["filter"]["items"][2]["field"], "text");
+        assert_eq!(json["filter"]["items"][3]["field"], "attachment:type");
+        match dispatch(&core, Command::PrintQuery { query: ast })
+            .await
+            .unwrap()
+        {
+            Response::QueryText { text: t } => assert_eq!(t, text),
+            r => panic!("unexpected {r:?}"),
+        }
+        let bad = QueryAst {
+            filter: Some(QueryExpr::Term {
+                field: "colour".into(),
+                value: "red".into(),
+            }),
+            ..Default::default()
+        };
+        assert!(
+            dispatch(&core, Command::PrintQuery { query: bad })
+                .await
+                .is_err()
+        );
     }
 
     #[test]

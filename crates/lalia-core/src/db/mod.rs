@@ -14,7 +14,10 @@ use rusqlite::Connection;
 
 use crate::{Error, ErrorKind, Result};
 
-const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_initial.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/0001_initial.sql"),
+    include_str!("migrations/0002_query_indexes.sql"),
+];
 
 /// The schema version a fresh database ends up at.
 pub const LATEST_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -42,6 +45,7 @@ impl Db {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        register_functions(&conn)?;
         migrate(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -53,6 +57,28 @@ impl Db {
         // (open transactions roll back), so a poisoned lock is safe to reuse.
         self.conn.lock().unwrap_or_else(|p| p.into_inner())
     }
+}
+
+/// SQL functions the queries use. `ulower(x)` lowercases with Unicode rules
+/// (SQLite's `lower()` handles ASCII only), so that `from:Øystein` matches
+/// "Øystein".
+fn register_functions(conn: &Connection) -> Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    conn.create_scalar_function(
+        "ulower",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            Ok(match ctx.get_raw(0) {
+                rusqlite::types::ValueRef::Text(t) => {
+                    Some(String::from_utf8_lossy(t).to_lowercase())
+                }
+                rusqlite::types::ValueRef::Null => None,
+                other => Some(format!("{other:?}").to_lowercase()),
+            })
+        },
+    )?;
+    Ok(())
 }
 
 pub fn schema_version(conn: &Connection) -> Result<u32> {
@@ -115,6 +141,16 @@ mod tests {
             )
             .unwrap();
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn ulower_is_unicode() {
+        let db = Db::open_in_memory().unwrap();
+        let s: String = db
+            .conn()
+            .query_row("SELECT ulower('ØYSTEIN Ærlig ÅSE')", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(s, "øystein ærlig åse");
     }
 
     #[test]

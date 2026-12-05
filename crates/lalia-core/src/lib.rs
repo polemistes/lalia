@@ -9,8 +9,10 @@ pub mod error;
 pub mod import;
 pub mod mail;
 pub mod paths;
+pub mod query;
 pub mod store;
 pub mod time;
+pub mod views;
 
 use std::path::{Path, PathBuf};
 
@@ -41,11 +43,13 @@ impl Core {
             .map_err(|e| Error::io(format!("create data directory {}", data_dir.display()), e))?;
         let db = db::Db::open(&data_dir.join("lalia.db"))?;
         let store = store::Store::open(data_dir.join("messages"))?;
-        Ok(Self {
+        let core = Self {
             data_dir,
             db,
             store,
-        })
+        };
+        core.ensure_builtin_views()?;
+        Ok(core)
     }
 
     pub fn data_dir(&self) -> &Path {

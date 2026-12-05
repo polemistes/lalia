@@ -169,3 +169,77 @@ fn imap_fill_refuses_remote_hosts() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("test server on this machine"));
 }
+
+#[test]
+fn search_views_and_query_from_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("data");
+    let mbox = dir.path().join("f.mbox");
+    run_ok(
+        lalia()
+            .args(["dev", "gen-mbox", "--count", "300", "--out"])
+            .arg(&mbox),
+    );
+    run_ok(lalia().arg("--data-dir").arg(&d).arg("import").arg(&mbox));
+    let base = || {
+        let mut c = lalia();
+        c.arg("--data-dir").arg(&d);
+        c
+    };
+
+    let out = run_ok(base().args(["search", "has:attachment", "--limit", "0", "--json"]));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let with_att = v["total"].as_u64().unwrap();
+    assert!(with_att > 0);
+    let out = run_ok(base().args(["search", "has:attachment group:year", "--limit", "5"]));
+    assert!(out.starts_with(&format!("{with_att} matching")), "{out}");
+    assert!(out.contains("== "));
+    let out = run_ok(base().args(["search", "", "--attachments", "--limit", "3", "--json"]));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["attachments"].as_array().unwrap().len(), 3);
+
+    // A bad query fails with the position in the message.
+    let out = base().args(["search", "frm:x"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("frm"));
+
+    let out = run_ok(base().args([
+        "views",
+        "save",
+        "--name",
+        "Unread with files",
+        "--query",
+        "is:unread has:attachment sort:size-desc",
+    ]));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let id = v["id"].as_str().unwrap().to_owned();
+    assert_eq!(v["sort"], "size-desc");
+    let out = run_ok(base().args(["views", "list"]));
+    assert!(out.contains("Unread with files"));
+    assert!(out.lines().any(|l| l.starts_with("inbox ")));
+    let out = run_ok(base().args(["views", "run", &id, "--json", "--limit", "1000"]));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let sizes: Vec<i64> = v["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["size"].as_i64().unwrap())
+        .collect();
+    assert!(!sizes.is_empty());
+    assert!(sizes.windows(2).all(|p| p[0] >= p[1]));
+    run_ok(base().args(["views", "delete", &id]));
+    assert!(
+        !base()
+            .args(["views", "show", &id])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    let out = run_ok(base().args(["query", "parse", "from:anna (a OR b) group:year"]));
+    let ast: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(ast["group"], "year");
+    let out = run_ok(base().args(["query", "print", &ast.to_string()]));
+    assert_eq!(out.trim(), "from:anna (a OR b) group:year");
+}
