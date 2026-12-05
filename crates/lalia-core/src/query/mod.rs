@@ -140,7 +140,13 @@ fn group_expr(group: &str, target: Target) -> Result<(String, bool, &'static str
             "",
         ),
         "list" => ("coalesce(m.list_id, '')".into(), false, ""),
-        "thread" => ("printf('%012d', m.thread_id)".into(), true, ""),
+        // Threads with the newest message first: the key starts with the
+        // date of the thread's latest message.
+        "thread" => (
+            "printf('%012d:%d', (SELECT coalesce(max(t.date), 0) FROM messages t WHERE t.thread_id = m.thread_id AND t.trashed_at IS NULL), m.thread_id)".into(),
+            true,
+            "",
+        ),
         "category" => (
             "coalesce(gc.name, '')".into(),
             false,

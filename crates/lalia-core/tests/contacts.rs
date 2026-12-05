@@ -239,6 +239,11 @@ fn contacts_groups_and_queries() {
     let by_contact = ids("contact:\"åse ødegård\"");
     assert!(!by_contact.is_empty());
     assert!(by_contact.is_subset(&by_addr));
+    // Any one of the contact's addresses stands for the whole contact.
+    assert_eq!(
+        ids(&format!("contact:{}", senders[1].to_uppercase())),
+        by_contact
+    );
     let from_either = ids(&format!("from:{} OR from:{}", senders[0], senders[1]));
     assert!(from_either.is_subset(&by_contact));
     let venner = ids("contact-group:venner");

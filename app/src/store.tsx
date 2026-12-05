@@ -85,6 +85,10 @@ interface Store {
   /** Changes when results must be loaded again. */
   version: number;
   refresh: () => void;
+  /** Opened and marked read since the list was loaded: shown as read, but
+   * the list is not loaded again, so rows do not move under the pointer. */
+  seen: ReadonlySet<number>;
+  markSeen: (id: number) => void;
   reloadMeta: () => Promise<void>;
   dialog: Dialog | null;
   open: (d: Dialog) => void;
@@ -118,6 +122,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [selection, setSelection] = useState<number[]>([]);
   const [current, setCurrent] = useState<number | null>(null);
   const [version, setVersion] = useState(0);
+  const [seen, setSeen] = useState<ReadonlySet<number>>(new Set());
+  const markSeen = useCallback((id: number) => setSeen((old) => new Set(old).add(id)), []);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [notices, setNotices] = useState<Notice[]>([]);
   const nextNotice = useRef(1);
@@ -171,17 +177,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(() => {
     setVersion((v) => v + 1);
+    setSeen(new Set());
     void reloadMeta();
   }, [reloadMeta]);
 
   const setScope = useCallback((s: Scope) => {
     setScopeRaw(s);
     setSelection([]);
+    setSeen(new Set());
     setCurrent(null);
   }, []);
   const setSearch = useCallback((s: string) => {
     setSearchRaw(s);
     setSelection([]);
+    setSeen(new Set());
   }, []);
 
   const view = views.find((v) => v.id === scope.viewId);
@@ -220,6 +229,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setCurrent,
       version,
       refresh,
+      seen,
+      markSeen,
       reloadMeta,
       dialog,
       open: setDialog,
@@ -231,7 +242,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       view,
       saveView,
     }),
-    [views, categories, accounts, settings, status, pendingOps, scope, setScope, search, setSearch, selection, current, version, refresh, reloadMeta, dialog, notices, notify, dismiss, attempt, view, saveView],
+    [views, categories, accounts, settings, status, pendingOps, scope, setScope, search, setSearch, selection, current, version, refresh, seen, markSeen, reloadMeta, dialog, notices, notify, dismiss, attempt, view, saveView],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

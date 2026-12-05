@@ -49,19 +49,21 @@ function Cell({ col, m }: { col: Column; m: MessageRow }) {
   }
 }
 
+// Fixed columns (flags, date, size, …) always fit; the text columns share
+// what is left and shrink with an ellipsis, so the table fits a narrow pane.
 const COL_WIDTH: Record<Column, string> = {
-  flags: "52px",
-  from: "minmax(120px, 1.2fr)",
-  subject: "minmax(160px, 3fr)",
-  date: "100px",
-  size: "80px",
-  location: "56px",
+  flags: "40px",
+  from: "minmax(70px, 1.2fr)",
+  subject: "minmax(80px, 3fr)",
+  date: "112px",
+  size: "68px",
+  location: "52px",
   attachments: "32px",
-  list: "minmax(100px, 1fr)",
+  list: "minmax(60px, 1fr)",
 };
 
 export function MessageList({ query, layout, grouping, handle }: { query: string | null; layout: Layout; grouping: string | null; handle: React.RefObject<ListHandle | null> }) {
-  const { version, selection, setSelection, current, setCurrent } = useStore();
+  const { version, selection, setSelection, current, setCurrent, seen } = useStore();
   const res = useResults<MessageRow>(query, "messages", version);
   const scroller = useRef<HTMLDivElement>(null);
   const anchor = useRef<number | null>(null);
@@ -159,7 +161,8 @@ export function MessageList({ query, layout, grouping, handle }: { query: string
         {res.total === 0 && !res.loading && !res.error && <div className="empty">No mail here.</div>}
         <div style={{ height: v.getTotalSize(), position: "relative" }}>
           {items.map((it) => {
-            const m = res.row(it.index);
+            const raw = res.row(it.index);
+            const m = raw && !raw.is_read && seen.has(raw.id) ? { ...raw, is_read: true } : raw;
             const head = startsGroup(it.index);
             return (
               <div key={it.key} data-index={it.index} ref={v.measureElement} className="vrow" style={{ transform: `translateY(${it.start}px)` }}>

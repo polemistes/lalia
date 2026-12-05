@@ -248,14 +248,27 @@ pub async fn run(cmd: DevCmd) -> Result<()> {
                 sink.host, sink.port
             );
             println!("press Ctrl-C to stop");
-            tokio::signal::ctrl_c().await?;
-            for d in sink.deliveries() {
-                println!(
-                    "delivered {} bytes from {} to {} recipient(s)",
-                    d.data.len(),
-                    d.mail_from,
-                    d.rcpt_to.len()
-                );
+            // Each delivery is reported as it arrives, so a test driving the
+            // UI can wait for it.
+            let mut shown = 0;
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(100));
+            let stop = tokio::signal::ctrl_c();
+            tokio::pin!(stop);
+            loop {
+                tokio::select! {
+                    r = &mut stop => { r?; break; }
+                    _ = tick.tick() => {}
+                }
+                let all = sink.deliveries();
+                for d in &all[shown..] {
+                    println!(
+                        "delivered {} bytes from {} to {} recipient(s)",
+                        d.data.len(),
+                        d.mail_from,
+                        d.rcpt_to.len()
+                    );
+                }
+                shown = all.len();
             }
         }
         #[cfg(feature = "dev-bridge")]

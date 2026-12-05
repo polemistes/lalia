@@ -206,7 +206,7 @@ Checklist:
 - [x] M0 Foundation
 - [x] M1 Core modules
 - [x] M1 Real-mail pass
-- [ ] M2 Desktop UI
+- [x] M2 Desktop UI
 - [ ] M3 Scale and robustness
 - [ ] M4 Linux packages
 - [ ] M5 Windows and macOS

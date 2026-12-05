@@ -1072,6 +1072,47 @@ fn grouping_sorting_and_paging() {
     }
     assert_eq!(seen.len() as u64, total);
 
+    // Group by thread (conversations): threads with the newest message
+    // first, each thread's messages together, oldest first within it.
+    let r = core
+        .search(
+            "group:thread sort:date",
+            &SearchOptions {
+                limit: 10_000,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let threads: Vec<&[lalia_core::query::MessageRow]> =
+        r.messages.chunk_by(|a, b| a.group == b.group).collect();
+    assert_eq!(
+        threads.len(),
+        r.groups.len(),
+        "each thread is one run of rows"
+    );
+    assert!(
+        threads
+            .iter()
+            .all(|t| t.iter().all(|m| m.thread_id == t[0].thread_id))
+    );
+    assert!(
+        threads
+            .iter()
+            .all(|t| t.windows(2).all(|p| p[0].date <= p[1].date))
+    );
+    let latest: Vec<i64> = threads
+        .iter()
+        .map(|t| t.iter().map(|m| m.date).max().unwrap())
+        .collect();
+    assert!(
+        latest.windows(2).all(|p| p[0] >= p[1]),
+        "newest thread first"
+    );
+    assert!(
+        threads.iter().any(|t| t.len() > 1),
+        "the fixture has threads"
+    );
+
     // Group by year: groups newest first, counts add up, rows ordered by group.
     let r = core
         .search(

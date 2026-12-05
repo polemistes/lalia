@@ -473,11 +473,13 @@ impl Compiler {
             Field::Contact => {
                 let p1 = self.p(lv.clone());
                 let p2 = self.p(v.to_string());
+                let p3 = self.p(lv.clone());
                 format!(
                     "m.id IN (SELECT ma.message_id FROM contacts ct
                              JOIN contact_addresses ca ON ca.contact_id = ct.id
                              JOIN message_addresses ma ON ma.address = ca.address
-                             WHERE ma.kind IN ('from', 'to', 'cc', 'bcc') AND (ulower(ct.display_name) = {p1} OR ct.id = {p2}))"
+                             WHERE ma.kind IN ('from', 'to', 'cc', 'bcc') AND (ulower(ct.display_name) = {p1} OR ct.id = {p2}
+                                   OR ct.id IN (SELECT contact_id FROM contact_addresses WHERE address = {p3})))"
                 )
             }
             Field::Duplicate => {

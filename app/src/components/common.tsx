@@ -58,7 +58,9 @@ export function Modal({ title, onClose, children, footer, wide, testId }: { titl
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
     const first = ref.current?.querySelector<HTMLElement>("input, select, textarea, button:not(.modal-close)");
-    first?.focus();
+    // A dialog with nothing to fill in takes the focus itself, so that
+    // Escape and Tab work in it.
+    (first ?? ref.current)?.focus();
     return () => prev?.focus?.();
   }, []);
   return (
@@ -70,6 +72,7 @@ export function Modal({ title, onClose, children, footer, wide, testId }: { titl
         aria-label={title}
         data-testid={testId}
         ref={ref}
+        tabIndex={-1}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             e.stopPropagation();
@@ -79,7 +82,7 @@ export function Modal({ title, onClose, children, footer, wide, testId }: { titl
       >
         <header className="modal-head">
           <h2>{title}</h2>
-          <button className="modal-close" onClick={onClose} aria-label="Close">
+          <button className="modal-close" onClick={onClose} aria-label="Close dialog">
             ×
           </button>
         </header>

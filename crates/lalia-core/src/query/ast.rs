@@ -45,7 +45,10 @@ pub enum Field {
     AttachmentSmaller,
     /// The attachment's content hash (SHA-256 hex): the same file.
     AttachmentHash,
+    /// Mail to or from any member of a contact group, by name or id.
     ContactGroup,
+    /// Mail to or from any address of a contact, given by name, id or one
+    /// of its addresses.
     Contact,
     Duplicate,
     Id,

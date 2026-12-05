@@ -128,3 +128,33 @@ export async function shot(page: Page, name: string) {
 
 /** The list rows currently rendered. */
 export const rows = (page: Page) => page.locator("[data-testid=message-list] .msg");
+
+/** Search with the search box. */
+export async function search(page: Page, q: string) {
+  await page.locator("#search").fill(q);
+  await page.locator("#search").press("Enter");
+}
+
+/** The status line above the list ("24 messages"). */
+export const listStatus = (page: Page) => page.locator("[data-testid=message-list] .list-status");
+
+/** Open the "More" menu and pick an item. */
+export async function menu(page: Page, item: string | RegExp) {
+  await page.locator(".menu summary").click();
+  await page.locator(".menu-items").getByRole("button", { name: item }).click();
+}
+
+/** A category in the sidebar. */
+export const sidebarCategory = (page: Page, name: string) => page.locator(`.sidebar [data-category="${name}"]`);
+
+/** Count messages matching a query, through the API. */
+export async function count(l: Lalia, query: string): Promise<number> {
+  return (await l.api({ cmd: "search", args: { query, target: "messages", limit: 0 } })).total;
+}
+
+/** Write a small mbox with these messages (headers and body as text) and return its path. */
+export function writeMbox(dir: string, name: string, messages: string[]): string {
+  const p = join(dir, name);
+  writeFileSync(p, messages.map((m) => `From MAILER-DAEMON Sat Dec  5 10:00:00 2026\n${m.replace(/\r\n/g, "\n")}\n`).join(""));
+  return p;
+}

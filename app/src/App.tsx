@@ -109,7 +109,10 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
       if (t.closest("input, textarea, select, [contenteditable]") || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (s.dialog) return;
+      if (s.dialog) {
+        if (e.key === "Escape") s.close();
+        return;
+      }
       const go = (builtin: string) => {
         const v = s.views.find((x) => x.builtin === builtin);
         if (v) s.setScope({ viewId: v.id, filter: "", label: v.name });

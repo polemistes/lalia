@@ -53,7 +53,8 @@ export function Reader({ layout }: { layout: Layout }) {
           await ask({ cmd: "set_flags", args: { ids: [m.id], read: true } }, "count");
           if (live) {
             setMsg({ ...m, is_read: true });
-            s.refresh();
+            s.markSeen(m.id);
+            void s.reloadMeta();
           }
         }
       })

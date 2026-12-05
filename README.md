@@ -10,7 +10,19 @@ An email client built for organizing, sorting and filtering large amounts of mai
 - Duplicate detection, bulk archive and purge with preview and undo
 - Import from mbox and Maildir
 
-**Status:** the core is built and tested (milestone M1): import, search and views, categories and rules, duplicates, bulk actions with undo, attachments, the address book, two-way IMAP sync and sending all work from the command line (`lalia --help`). The desktop app (M2) comes next. There is nothing to install yet. See [PLAN.md](PLAN.md).
+**Status:** the core is built and tested (milestone M1): import, search and views, categories and rules, duplicates, bulk actions with undo, attachments, the address book, two-way IMAP sync and sending all work from the command line (`lalia --help`). The desktop app is built too (M2), with every one of the fifteen workflows in [PLAN.md](PLAN.md) tested in a browser by Playwright. Next is testing at scale (M3); there are no packages to install yet.
+
+## Running from source
+
+You need Rust, Node with pnpm, and on Linux the WebKitGTK 4.1 libraries that Tauri uses.
+
+```sh
+(cd app && pnpm install && pnpm build)   # the user interface
+cargo run --release -p lalia-app         # the desktop app
+cargo run --release -p lalia-cli -- --help   # the command line
+```
+
+Both keep their data in the platform data directory, or in `$LALIA_DATA_DIR` if it is set.
 
 ## Licence
 

@@ -514,13 +514,13 @@ kbd {
 .list-table .msg {
   display: grid;
   align-items: center;
-  gap: 10px;
-  padding: 0 12px;
+  gap: 8px;
+  padding: 0 8px;
 }
 .table-head {
   display: grid;
-  gap: 10px;
-  padding: 4px 12px;
+  gap: 8px;
+  padding: 4px 8px;
   font-size: 12px;
   color: var(--muted);
   border-bottom: 1px solid var(--line);
@@ -1058,4 +1058,13 @@ table.plain td {
 .notice .link {
   color: #fff;
   text-decoration: underline;
+}
+
+.modal:focus {
+  outline: none;
+}
+.table-head [role="columnheader"] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
