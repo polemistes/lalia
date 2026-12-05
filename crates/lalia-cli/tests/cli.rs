@@ -802,3 +802,124 @@ fn show_and_mark_from_cli() {
         .unwrap();
     assert!(!bad.status.success());
 }
+
+/// One HTTP/1.1 request to the bridge; returns (status code, body).
+fn http(port: u16, raw: &str) -> (u16, String) {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.write_all(raw.as_bytes()).unwrap();
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf).unwrap();
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    let code = text[9..12].parse().unwrap();
+    let body = text
+        .split_once("\r\n\r\n")
+        .map(|x| x.1)
+        .unwrap_or("")
+        .to_owned();
+    (code, body)
+}
+
+#[cfg(feature = "dev-bridge")]
+#[test]
+fn dev_bridge_guards_the_core() {
+    use std::io::BufRead;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("data");
+    let ui = dir.path().join("ui");
+    std::fs::create_dir_all(&ui).unwrap();
+    std::fs::write(
+        ui.join("index.html"),
+        "<html><head></head><body>ui</body></html>",
+    )
+    .unwrap();
+    std::fs::write(ui.join("app.js"), "console.log(1)").unwrap();
+    std::fs::write(dir.path().join("secret.txt"), "secret").unwrap();
+    let mut child = lalia()
+        .arg("--data-dir")
+        .arg(&d)
+        .args(["dev", "bridge", "--static"])
+        .arg(&ui)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    // "bridge http://127.0.0.1:PORT/ token TOKEN"
+    let port: u16 = line
+        .split(':')
+        .nth(2)
+        .unwrap()
+        .trim_end_matches(|c: char| !c.is_ascii_digit())
+        .split('/')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let token = line.split_whitespace().last().unwrap().to_owned();
+    let host = format!("127.0.0.1:{port}");
+    let api = |host: &str, token: Option<&str>, ctype: &str, body: &str| {
+        let t = token
+            .map(|t| format!("x-lalia-token: {t}\r\n"))
+            .unwrap_or_default();
+        http(
+            port,
+            &format!(
+                "POST /api HTTP/1.1\r\nHost: {host}\r\n{t}Content-Type: {ctype}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+    };
+    let ping = r#"{"cmd":"ping"}"#;
+    let (code, body) = api(&host, Some(&token), "application/json", ping);
+    assert_eq!(code, 200);
+    assert!(body.contains(r#""type":"pong""#), "{body}");
+    assert_eq!(api(&host, None, "application/json", ping).0, 403);
+    assert_eq!(api(&host, Some("wrong"), "application/json", ping).0, 403);
+    assert_eq!(api(&host, Some(&token), "text/plain", ping).0, 415);
+    assert_eq!(
+        api("evil.example:80", Some(&token), "application/json", ping).0,
+        421
+    );
+
+    // The page gets the token; other files are served as they are.
+    let (code, body) = http(port, &format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n"));
+    assert_eq!(code, 200);
+    assert!(body.contains(&format!("content=\"{token}\"")));
+    let (code, body) = http(
+        port,
+        &format!("GET /app.js HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert_eq!((code, body.as_str()), (200, "console.log(1)"));
+    let (_, body) = http(
+        port,
+        &format!("GET /../secret.txt HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(!body.contains("secret"));
+    let (_, body) = http(
+        port,
+        &format!("GET /%2e%2e/secret.txt HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(!body.contains("secret"));
+    // Assets need the token.
+    assert_eq!(
+        http(
+            port,
+            &format!("GET /asset/attachment/1 HTTP/1.1\r\nHost: {host}\r\n\r\n")
+        )
+        .0,
+        403
+    );
+    assert_eq!(
+        http(
+            port,
+            &format!("GET /asset/attachment/1?t={token} HTTP/1.1\r\nHost: {host}\r\n\r\n")
+        )
+        .0,
+        404
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

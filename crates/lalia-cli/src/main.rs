@@ -4,6 +4,8 @@
 //! `lalia`: the command-line interface to the Lalia core. Every feature is
 //! reachable from here, through the same dispatch function the UI uses.
 
+#[cfg(feature = "dev-bridge")]
+mod bridge;
 mod dev;
 
 use std::io::Read;
@@ -1385,6 +1387,11 @@ async fn run(cli: Cli) -> Result<()> {
             if matches!(serde_json::from_str::<Reply>(&out), Ok(Reply::Err(_))) {
                 std::process::exit(1);
             }
+        }
+        #[cfg(feature = "dev-bridge")]
+        Cmd::Dev(dev::DevCmd::Bridge { port, static_dir }) => {
+            let core = open_core(cli.data_dir)?;
+            bridge::serve(core, port, static_dir).await?;
         }
         Cmd::Dev(cmd) => dev::run(cmd).await?,
     }

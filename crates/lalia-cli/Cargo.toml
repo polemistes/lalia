@@ -25,6 +25,13 @@ clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+uuid.workspace = true
+
+[features]
+default = ["dev-bridge"]
+# The development HTTP bridge (`lalia dev bridge`). Packaged builds turn it
+# off with --no-default-features.
+dev-bridge = []
 
 [dev-dependencies]
 tempfile.workspace = true

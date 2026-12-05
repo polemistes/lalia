@@ -115,6 +115,18 @@ pub enum DevCmd {
         #[arg(long)]
         user: Option<String>,
     },
+    /// Serve the UI and the API over HTTP on 127.0.0.1, for running the UI
+    /// in a browser during development and in UI tests. Prints the URL and
+    /// the access token.
+    #[cfg(feature = "dev-bridge")]
+    Bridge {
+        /// 0 picks a free port.
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// The built UI (app/dist).
+        #[arg(long = "static")]
+        static_dir: Option<PathBuf>,
+    },
 }
 
 fn ensure_parent(path: &Path) -> Result<()> {
@@ -246,6 +258,8 @@ pub async fn run(cmd: DevCmd) -> Result<()> {
                 );
             }
         }
+        #[cfg(feature = "dev-bridge")]
+        DevCmd::Bridge { .. } => unreachable!("the bridge needs the data directory; main runs it"),
     }
     Ok(())
 }
