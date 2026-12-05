@@ -8,13 +8,26 @@
 # Linux (PLAN.md, M4): deb, rpm and AppImage are built on the oldest Ubuntu
 # that GitHub offers, so that they run on older systems too. Then every
 # package is installed on a clean system and driven through WebDriver by
-# packaging/smoke/webdriver-smoke.mjs. Nothing is published: the packages
-# are kept as workflow artifacts.
+# packaging/smoke/webdriver-smoke.mjs.
+#
+# Windows and macOS (PLAN.md, M5): the tests run, the installer (NSIS) and
+# the disk image (dmg) are built, and the installed app is started with its
+# self-check by packaging/smoke/selfcheck-smoke.mjs, because WebDriver
+# cannot reach the web view on macOS. Nothing is signed with a developer
+# certificate.
+#
+# Nothing is published: the packages are kept as workflow artifacts.
 
 name: build
 
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: Which packages to build
+        type: choice
+        default: all
+        options: [all, linux, desktop]
   push:
     tags: ["v*"]
 
@@ -31,6 +44,7 @@ env:
 jobs:
   linux:
     name: Linux packages
+    if: contains(fromJSON('["", "all", "linux"]'), inputs.only)
     runs-on: ubuntu-22.04
     steps:
       - name: Install packages
@@ -197,3 +211,104 @@ jobs:
           path: smoke.png
           if-no-files-found: ignore
           retention-days: 7
+
+  desktop:
+    name: ${{ matrix.name }}
+    if: contains(fromJSON('["", "all", "desktop"]'), inputs.only)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            bundles: nsis
+            config: ../packaging/windows/bundle.conf.json
+            packages: target/release/bundle/nsis/*-setup.exe
+          - name: macOS (Apple silicon)
+            os: macos-latest
+            bundles: app,dmg
+            config: ../packaging/macos/bundle.conf.json
+            packages: target/release/bundle/dmg/*.dmg
+          - name: macOS (Intel)
+            os: macos-26-intel
+            bundles: app,dmg
+            config: ../packaging/macos/bundle.conf.json
+            packages: target/release/bundle/dmg/*.dmg
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      - name: Install pnpm and Rust
+        run: |
+          npm install --global pnpm@12
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Restore cargo cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: build-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: build-${{ matrix.os }}-
+
+      - name: Build the UI
+        run: cd app && pnpm install --frozen-lockfile && pnpm build
+
+      # There is no Dovecot here, so the IMAP tests skip; the check workflow
+      # runs them on Linux.
+      - name: Tests
+        run: cargo test --release --workspace
+
+      - name: Build the command line without the development bridge
+        run: |
+          cargo build --release -p lalia-cli --no-default-features
+          if target/release/lalia dev bridge --help >/dev/null 2>&1; then
+            echo "the packaged command line has the development bridge"
+            exit 1
+          fi
+
+      - name: Build the package
+        run: cd app && pnpm tauri build --bundles ${{ matrix.bundles }} --config ${{ matrix.config }}
+
+      - name: Install and smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = (Get-ChildItem target/release/bundle/nsis/*-setup.exe)[0].FullName
+          Start-Process -Wait -FilePath $installer -ArgumentList '/S'
+          $dir = Join-Path $env:LOCALAPPDATA 'Lalia'
+          Get-ChildItem -Recurse $dir | Select-Object -ExpandProperty FullName
+          node packaging/smoke/selfcheck-smoke.mjs (Join-Path $dir 'lalia-app.exe') (Join-Path $dir 'bin/lalia.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install and smoke test (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach target/release/bundle/dmg/*.dmg -nobrowse -mountpoint "$RUNNER_TEMP/dmg"
+          mkdir "$RUNNER_TEMP/Applications"
+          cp -R "$RUNNER_TEMP/dmg/Lalia.app" "$RUNNER_TEMP/Applications/"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          app="$RUNNER_TEMP/Applications/Lalia.app"
+          codesign --verify --deep --verbose=2 "$app"
+          node packaging/smoke/selfcheck-smoke.mjs "$app/Contents/MacOS/lalia-app" "$app/Contents/Resources/bin/lalia"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.os }}-package
+          path: ${{ matrix.packages }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove the bundles (they must not go into the cache)
+        if: always()
+        run: rm -rf target/release/bundle

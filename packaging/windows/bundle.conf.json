@@ -1,0 +1,5 @@
+{
+  "bundle": {
+    "resources": { "../../target/release/lalia.exe": "bin/lalia.exe" }
+  }
+}

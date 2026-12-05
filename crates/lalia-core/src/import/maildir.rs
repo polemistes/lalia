@@ -4,8 +4,9 @@
 //! Maildir reader. Finds every folder (a directory with `cur` and `new`)
 //! below the root, in Maildir++ layout (`.Parent.Child`) or nested layout
 //! (`Parent/Child`), with folder names in modified UTF-7 or UTF-8. Flags
-//! come from file names (`:2,FRS`), keywords from Dovecot's letters and
-//! `dovecot-keywords`. Files are only read.
+//! come from file names (`:2,FRS`; also `;2,` and `!2,`, which mail programs
+//! use where a colon cannot be in a file name, as on Windows), keywords from
+//! Dovecot's letters and `dovecot-keywords`. Files are only read.
 
 use std::fs;
 use std::io;
@@ -139,11 +140,7 @@ pub fn entries(folder: &Path) -> io::Result<Vec<MaildirEntry>> {
                     .or_else(|| name.split('.').next().and_then(|s| s.parse().ok())),
             };
             if sub == "cur" {
-                let info = name
-                    .rsplit_once(":2,")
-                    .or_else(|| name.rsplit_once("!2,"))
-                    .map(|x| x.1);
-                for c in info.unwrap_or("").chars() {
+                for c in info(&name).chars() {
                     match c {
                         'S' => e.flags.seen = true,
                         'F' => e.flags.flagged = true,
@@ -166,9 +163,29 @@ pub fn entries(folder: &Path) -> io::Result<Vec<MaildirEntry>> {
     Ok(out)
 }
 
+/// The flag letters at the end of a Maildir file name: what follows the
+/// last `:2,`, or `;2,` or `!2,` where a colon cannot be in a file name.
+fn info(name: &str) -> &str {
+    [":2,", ";2,", "!2,"]
+        .iter()
+        .filter_map(|sep| name.rfind(sep))
+        .max()
+        .map_or("", |at| &name[at + 3..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn info_separators() {
+        assert_eq!(info("1.a.host:2,FS"), "FS");
+        assert_eq!(info("1.a.host;2,RS"), "RS");
+        assert_eq!(info("1.a.host!2,T"), "T");
+        assert_eq!(info("1.a.host,S=12:2,"), "");
+        assert_eq!(info("1.a.host"), "");
+        assert_eq!(info("1.a!2,x.host:2,S"), "S");
+    }
 
     #[test]
     fn names() {
@@ -196,8 +213,10 @@ mod tests {
             fs::create_dir_all(f.join(s)).unwrap();
         }
         fs::write(f.join("dovecot-keywords"), "0 $label1\n1 work\n").unwrap();
-        fs::write(f.join("cur/1.a.host:2,FSab"), b"x").unwrap();
-        fs::write(f.join("cur/2.b.host:2,T"), b"y").unwrap();
+        // A colon cannot be in a file name on Windows.
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        fs::write(f.join(format!("cur/1.a.host{sep}2,FSab")), b"x").unwrap();
+        fs::write(f.join("cur/2.b.host!2,T"), b"y").unwrap();
         fs::write(f.join("new/3.c.host"), b"z").unwrap();
         let e = entries(f).unwrap();
         assert_eq!(e.len(), 3);

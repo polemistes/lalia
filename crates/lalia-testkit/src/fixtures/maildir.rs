@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 
 use super::{Fixture, Message};
 
+/// What separates a Maildir file's name from its flags: a colon, except on
+/// Windows, where a file name cannot contain one and mail programs use `;`.
+pub const INFO_SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MaildirOptions {
     /// Folder names on disk in UTF-8. Dovecot's default (false) is
@@ -123,8 +127,10 @@ pub fn write_maildir(root: &Path, fx: &Fixture, opts: MaildirOptions) -> io::Res
                     f.push((b'a' + n as u8) as char);
                 }
                 f.sort_unstable();
-                dir.join("cur")
-                    .join(format!("{base}:2,{}", f.into_iter().collect::<String>()))
+                dir.join("cur").join(format!(
+                    "{base}{INFO_SEPARATOR}2,{}",
+                    f.into_iter().collect::<String>()
+                ))
             };
             fs::write(path, &m.raw)?;
         }

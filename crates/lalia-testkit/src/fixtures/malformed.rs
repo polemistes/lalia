@@ -647,7 +647,11 @@ pub fn write(dir: &Path, messages: &[Vec<u8>]) -> io::Result<()> {
     )?;
     for (i, m) in all.iter().enumerate() {
         std::fs::write(
-            dir.join(format!("maildir/cur/{}.{i}.malformed:2,S", m.received)),
+            dir.join(format!(
+                "maildir/cur/{}.{i}.malformed{}2,S",
+                m.received,
+                super::maildir::INFO_SEPARATOR
+            )),
             &m.raw,
         )?;
     }

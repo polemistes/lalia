@@ -1,0 +1,6 @@
+{
+  "bundle": {
+    "resources": { "../../target/release/lalia": "bin/lalia" },
+    "macOS": { "signingIdentity": "-" }
+  }
+}
