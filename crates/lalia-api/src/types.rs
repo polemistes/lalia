@@ -40,9 +40,13 @@ pub enum Command {
         #[serde(default)]
         #[ts(optional)]
         kind: Option<ImportKind>,
-        /// Count what would be imported without writing anything.
+        /// Read, parse and count without writing anything.
         #[serde(default)]
         dry_run: bool,
+        /// Stop after this many messages (a sample of a large store).
+        #[serde(default)]
+        #[ts(type = "number", optional)]
+        limit: Option<u64>,
     },
     /// Run a query (see the query language in PLAN.md) and return one page.
     Search {

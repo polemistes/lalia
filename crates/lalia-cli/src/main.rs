@@ -43,9 +43,13 @@ enum Cmd {
         /// mbox, mbox-tree or maildir. Detected when left out.
         #[arg(long, value_parser = parse_kind)]
         kind: Option<ImportKind>,
-        /// Count what would be imported without writing anything.
+        /// Read, parse and count what would be imported without writing
+        /// anything.
         #[arg(long)]
         dry_run: bool,
+        /// Stop after this many messages: a sample of a large store.
+        #[arg(long)]
+        limit: Option<u64>,
     },
     /// Search with the query language, such as
     /// `from:anna has:attachment after:2024 group:sender`.
@@ -791,12 +795,14 @@ async fn run(cli: Cli) -> Result<()> {
             path,
             kind,
             dry_run,
+            limit,
         } => {
             let core = open_core(cli.data_dir)?;
             let cmd = Command::Import {
                 path: path.to_string_lossy().into_owned(),
                 kind,
                 dry_run,
+                limit,
             };
             match dispatch(&core, cmd).await? {
                 Response::Import(r) => print_json(&r)?,

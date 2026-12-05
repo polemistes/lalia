@@ -40,8 +40,12 @@ pub enum ImportKind {
 pub struct ImportOptions {
     /// Detected from the path when not given.
     pub kind: Option<ImportKind>,
-    /// Read and count everything, write nothing.
+    /// Read, parse and count everything, write nothing. Parser failures
+    /// are counted under the `parser_panic` error category.
     pub dry_run: bool,
+    /// Stop after this many messages have been read: a bounded sample of
+    /// a large store.
+    pub limit: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -84,6 +88,11 @@ struct SourceMessage {
 }
 
 const BATCH: usize = 500;
+
+/// The sample limit is reached: messages counted plus those waiting.
+fn limit_reached(limit: Option<u64>, report: &ImportReport, batch: &[SourceMessage]) -> bool {
+    limit.is_some_and(|l| report.messages + batch.len() as u64 >= l)
+}
 
 fn starts_like_mbox(path: &Path) -> bool {
     let mut buf = [0u8; 5];
@@ -209,18 +218,38 @@ impl Core {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                self.read_mbox(&path, &name, &mut report, &mut batch, &mut flush)?;
+                self.read_mbox(
+                    &path,
+                    &name,
+                    opts.limit,
+                    &mut report,
+                    &mut batch,
+                    &mut flush,
+                )?;
             }
             ImportKind::MboxTree => {
                 for (folder, file) in mbox_tree_files(&path)? {
+                    if limit_reached(opts.limit, &report, &batch) {
+                        break;
+                    }
                     report.folders += 1;
-                    self.read_mbox(&file, &folder, &mut report, &mut batch, &mut flush)?;
+                    self.read_mbox(
+                        &file,
+                        &folder,
+                        opts.limit,
+                        &mut report,
+                        &mut batch,
+                        &mut flush,
+                    )?;
                 }
             }
             ImportKind::Maildir => {
                 let folders =
                     maildir::folders(&path).map_err(|e| Error::io("read import source", e))?;
-                for folder in folders {
+                'folders: for folder in folders {
+                    if limit_reached(opts.limit, &report, &batch) {
+                        break;
+                    }
                     report.folders += 1;
                     let entries = match maildir::entries(&folder.path) {
                         Ok(e) => e,
@@ -243,6 +272,9 @@ impl Core {
                                 received: e.received,
                             }),
                             Err(_) => report.error("read"),
+                        }
+                        if limit_reached(opts.limit, &report, &batch) {
+                            break 'folders;
                         }
                         if batch.len() >= BATCH {
                             flush(&mut batch, &mut report)?;
@@ -268,6 +300,7 @@ impl Core {
         &self,
         file: &Path,
         folder: &str,
+        limit: Option<u64>,
         report: &mut ImportReport,
         batch: &mut Vec<SourceMessage>,
         flush: &mut dyn FnMut(&mut Vec<SourceMessage>, &mut ImportReport) -> Result<()>,
@@ -302,6 +335,9 @@ impl Core {
                 keywords: m.keywords,
                 received: m.received,
             });
+            if limit_reached(limit, report, batch) {
+                break;
+            }
             if batch.len() >= BATCH {
                 flush(batch, report)?;
             }
@@ -351,6 +387,10 @@ impl Core {
                 let hash = hash_bytes(&raw);
                 report.messages += 1;
                 report.bytes += raw.len() as u64;
+                // Check that the parser copes, without storing anything.
+                if std::panic::catch_unwind(|| crate::mail::parse::parse(&raw)).is_err() {
+                    report.error("parser_panic");
+                }
                 if find_by_hash(&conn, &hash)?.is_some() || !seen_now.insert(hash) {
                     report.already_present += 1;
                 } else {

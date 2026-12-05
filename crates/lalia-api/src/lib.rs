@@ -70,10 +70,12 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
             path,
             kind,
             dry_run,
+            limit,
         } => {
             let opts = lalia_core::import::ImportOptions {
                 kind: kind.map(Into::into),
                 dry_run,
+                limit,
             };
             let report =
                 blocking(core, move |c| c.import(std::path::Path::new(&path), &opts)).await?;

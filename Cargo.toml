@@ -30,7 +30,7 @@ ts-rs = { version = "12", features = ["serde-json-impl"] }
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "process", "fs", "signal"] }
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 mail-parser = "1"
 mail-builder = { version = "2", default-features = false }
 keyring-core = "1"

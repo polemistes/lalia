@@ -442,3 +442,42 @@ fn detect_rejects_non_mail() {
     assert!(core.import(&empty, &ImportOptions::default()).is_err());
     let _ = HashSet::<u8>::new();
 }
+
+/// A bounded sample stops early; the check-only pass parses every message.
+#[test]
+fn sample_limit_and_parse_check() {
+    let fx = fixture(700, 12);
+    let dir = tempfile::tempdir().unwrap();
+    let mbox = dir.path().join("a.mbox");
+    write_fixture_mbox(&fx, &mbox);
+    let tree = dir.path().join("Maildir");
+    write_maildir(&tree, &fx, MaildirOptions::default()).unwrap();
+    let core = Core::open(dir.path().join("data")).unwrap();
+
+    let check = core
+        .import(
+            &mbox,
+            &ImportOptions {
+                dry_run: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(check.errors.is_empty(), "{:?}", check.errors);
+    assert_eq!(check.messages as usize, fx.messages.len());
+
+    for (i, path) in [&mbox, &tree].into_iter().enumerate() {
+        let core = Core::open(dir.path().join(format!("sample{i}"))).unwrap();
+        let r = core
+            .import(
+                path,
+                &ImportOptions {
+                    limit: Some(123),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(r.messages, 123, "{}", path.display());
+        assert_eq!(core.status().unwrap().messages, r.imported);
+    }
+}

@@ -185,8 +185,8 @@ Ready at the start of the build:
 Checklist:
 
 - [x] M0 Foundation
-- [ ] M1 Core modules
-- [ ] M1 Real-mail pass
+- [x] M1 Core modules
+- [x] M1 Real-mail pass
 - [ ] M2 Desktop UI
 - [ ] M3 Scale and robustness
 - [ ] M4 Linux packages

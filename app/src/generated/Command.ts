@@ -22,9 +22,13 @@ export type Command = { "cmd": "ping" } | { "cmd": "status" } | { "cmd": "import
  */
 kind?: ImportKind, 
 /**
- * Count what would be imported without writing anything.
+ * Read, parse and count without writing anything.
  */
-dry_run: boolean, } } | { "cmd": "search", "args": { query: string, target: SearchTarget, offset?: number, 
+dry_run: boolean, 
+/**
+ * Stop after this many messages (a sample of a large store).
+ */
+limit?: number, } } | { "cmd": "search", "args": { query: string, target: SearchTarget, offset?: number, 
 /**
  * Rows per page; 0 returns only the total and the group counts.
  */

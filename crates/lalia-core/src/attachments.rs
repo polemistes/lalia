@@ -35,6 +35,7 @@ const THUMB_TYPES: &[&str] = &[
     "image/gif",
     "image/webp",
     "image/bmp",
+    "image/tiff",
 ];
 
 /// The decoded content of an attachment.
@@ -429,6 +430,37 @@ mod tests {
         assert!(!valid_thumb_name(&format!("{h}.exe")));
         assert!(!valid_thumb_name("../x.jpg"));
         assert!(!valid_thumb_name(&format!("../{}.jpg", &h[3..])));
+    }
+
+    fn encoded(format: image::ImageFormat) -> Vec<u8> {
+        let img = image::RgbaImage::from_fn(60, 40, |x, y| {
+            image::Rgba([(x * 4) as u8, (y * 6) as u8, 128, 255])
+        });
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut out), format)
+            .unwrap();
+        out
+    }
+
+    /// Found in real mail: TIFF scans sent as image/png. The format is
+    /// recognized from the bytes, not the label.
+    #[test]
+    fn tiff_images_get_thumbnails() {
+        let tiff = encoded(image::ImageFormat::Tiff);
+        assert!(tiff.starts_with(b"II*\0") || tiff.starts_with(b"MM\0*"));
+        let (thumb, ext) = make_thumbnail(&tiff).unwrap();
+        assert_eq!(ext, "png");
+        assert!(!thumb.is_empty());
+    }
+
+    /// Found in real mail: a PNG cut short by the sender. It fails cleanly.
+    #[test]
+    fn truncated_png_fails_cleanly() {
+        let png = encoded(image::ImageFormat::Png);
+        let cut = &png[..png.len() * 2 / 3];
+        let e = make_thumbnail(cut).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Parse);
     }
 
     #[test]
