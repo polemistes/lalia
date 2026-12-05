@@ -108,6 +108,29 @@ enum Cmd {
         #[arg(long)]
         account: Option<String>,
     },
+    /// Show one message: headers, text and attachments.
+    Show {
+        id: i64,
+        /// Load remote pictures in the HTML (with --json).
+        #[arg(long)]
+        allow_remote: bool,
+        /// Print everything the reader gets, as JSON, with sanitized HTML.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mark messages read, unread, flagged or unflagged (no undo record).
+    Mark {
+        #[arg(required = true)]
+        ids: Vec<i64>,
+        #[arg(long, conflicts_with = "unread")]
+        read: bool,
+        #[arg(long)]
+        unread: bool,
+        #[arg(long, conflicts_with = "unflag")]
+        flag: bool,
+        #[arg(long)]
+        unflag: bool,
+    },
     /// Move mail between this device and the server. Changes on the
     /// server are queued and carried out at the next sync.
     #[command(subcommand, name = "move")]
@@ -752,6 +775,65 @@ fn print_result(r: &lalia_api::SearchResult, json: bool) -> Result<()> {
     Ok(())
 }
 
+fn print_message(m: &lalia_api::MessageDetail) {
+    let list = |v: &[lalia_api::HeaderAddress]| {
+        v.iter()
+            .map(|a| {
+                if a.name.is_empty() {
+                    a.address.clone()
+                } else {
+                    format!("{} <{}>", a.name, a.address)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    for (k, v) in [("From", &m.from), ("To", &m.to), ("Cc", &m.cc)] {
+        if !v.is_empty() {
+            println!("{k}: {}", list(v));
+        }
+    }
+    println!("Date: {}", short_date(m.date));
+    println!("Subject: {}", m.subject);
+    let place = match (m.kept, m.places.is_empty()) {
+        (true, true) => "this device".to_owned(),
+        (true, false) => "this device and server".to_owned(),
+        (false, false) => "server".to_owned(),
+        (false, true) => "cache only".to_owned(),
+    };
+    println!("Location: {place}");
+    for p in &m.places {
+        println!("  {} / {}", p.account_name, p.folder);
+    }
+    if !m.categories.is_empty() {
+        let names: Vec<&str> = m.categories.iter().map(|c| c.name.as_str()).collect();
+        println!("Categories: {}", names.join(", "));
+    }
+    println!();
+    if m.available {
+        println!("{}", m.text.trim_end());
+    } else {
+        println!("(the body has not been downloaded)");
+    }
+    if !m.attachments.is_empty() {
+        println!();
+        for a in &m.attachments {
+            println!(
+                "[{}] {} ({}, {} bytes{})",
+                a.id,
+                if a.filename.is_empty() {
+                    "(no name)"
+                } else {
+                    &a.filename
+                },
+                a.mime_type,
+                a.size,
+                if a.is_inline { ", inline" } else { "" }
+            );
+        }
+    }
+}
+
 fn parse_kind(s: &str) -> Result<ImportKind, String> {
     match s {
         "mbox" => Ok(ImportKind::Mbox),
@@ -1176,6 +1258,42 @@ async fn run(cli: Cli) -> Result<()> {
                 },
             )
             .await?;
+        }
+        Cmd::Show {
+            id,
+            allow_remote,
+            json,
+        } => {
+            let core = open_core(cli.data_dir)?;
+            let Response::Message(m) =
+                dispatch(&core, Command::ReadMessage { id, allow_remote }).await?
+            else {
+                anyhow::bail!("unexpected reply");
+            };
+            if json {
+                print_json(&m)?;
+            } else {
+                print_message(&m);
+            }
+        }
+        Cmd::Mark {
+            ids,
+            read,
+            unread,
+            flag,
+            unflag,
+        } => {
+            let core = open_core(cli.data_dir)?;
+            let pick = |yes: bool, no: bool| (yes || no).then_some(yes);
+            let change = lalia_api::FlagChange {
+                ids,
+                read: pick(read, unread),
+                flagged: pick(flag, unflag),
+            };
+            if change.read.is_none() && change.flagged.is_none() {
+                anyhow::bail!("give --read, --unread, --flag or --unflag");
+            }
+            dispatch_print(&core, Command::SetFlags(change)).await?;
         }
         Cmd::Move(cmd) => {
             let core = open_core(cli.data_dir)?;

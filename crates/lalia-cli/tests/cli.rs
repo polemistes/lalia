@@ -753,3 +753,52 @@ fn send_and_reply_from_cli() {
     let text = String::from_utf8_lossy(&got[1].data);
     assert!(text.contains("In-Reply-To:"), "{text}");
 }
+
+#[test]
+fn show_and_mark_from_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("data");
+    let mbox = dir.path().join("a.mbox");
+    std::fs::write(
+        &mbox,
+        "From - Sat Dec  5 10:40:38 2026\nFrom: Ann <ann@example.org>\nTo: bo@example.net\nSubject: Boots\nContent-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: text/plain\n\nBring boots.\n--b\nContent-Type: text/plain; name=list.txt\nContent-Disposition: attachment; filename=list.txt\n\nboots\n--b--\n",
+    )
+    .unwrap();
+    run_ok(lalia().arg("--data-dir").arg(&d).arg("import").arg(&mbox));
+    let out = run_ok(lalia().arg("--data-dir").arg(&d).args(["show", "1"]));
+    assert!(out.contains("From: Ann <ann@example.org>"), "{out}");
+    assert!(out.contains("Subject: Boots"));
+    assert!(out.contains("Location: this device"));
+    assert!(out.contains("Bring boots."));
+    assert!(out.contains("list.txt (text/plain, 5 bytes)"), "{out}");
+    let out = run_ok(
+        lalia()
+            .arg("--data-dir")
+            .arg(&d)
+            .args(["show", "1", "--json"]),
+    );
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["subject"], "Boots");
+
+    let out = run_ok(
+        lalia()
+            .arg("--data-dir")
+            .arg(&d)
+            .args(["mark", "1", "--flag", "--read"]),
+    );
+    assert!(out.trim().parse::<u64>().unwrap() >= 1);
+    let out = run_ok(
+        lalia()
+            .arg("--data-dir")
+            .arg(&d)
+            .args(["search", "is:flagged"]),
+    );
+    assert!(out.starts_with("1 matching"), "{out}");
+    let bad = lalia()
+        .arg("--data-dir")
+        .arg(&d)
+        .args(["mark", "1"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+}

@@ -28,6 +28,9 @@ pub use lalia_core::duplicates::{
     DuplicateGroup, DuplicateLevel, DuplicateMessage, DuplicateOptions, DuplicateOther,
     DuplicateReport, Place, PlaceKind,
 };
+pub use lalia_core::reader::{
+    FlagChange, HeaderAddress, MessageAttachment, MessageDetail, MessagePlace,
+};
 pub use lalia_core::send::{Draft, DraftAttachment, Recipient, ReplyKind, SendReport};
 pub use lalia_core::settings::Settings;
 pub use lalia_core::sync::{
@@ -55,6 +58,76 @@ where
             message: format!("task failed: {e}"),
         })?
         .map_err(Into::into)
+}
+
+/// A file the UI loads by URL: attachment content or a thumbnail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asset {
+    /// The type to serve it as. Types that could run script in the
+    /// app (HTML, SVG, XML, ...) are served as plain text or as bytes.
+    pub mime_type: String,
+    pub data: Vec<u8>,
+}
+
+/// Types served as they are; anything else is served as bytes, and text
+/// types as plain text, so no attachment can run script in the app.
+fn safe_mime(m: &str) -> &str {
+    const SAFE: &[&str] = &[
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "image/bmp",
+        "image/tiff",
+        "application/pdf",
+        "text/plain",
+        "audio/mpeg",
+        "audio/ogg",
+        "video/mp4",
+        "video/webm",
+    ];
+    if SAFE.contains(&m) {
+        m
+    } else if m.starts_with("text/") {
+        "text/plain"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+/// Load an asset by its path: `attachment/<id>` or `thumb/<name>`.
+pub async fn asset(core: &Arc<Core>, path: &str) -> Result<Asset, ApiError> {
+    let path = path.trim_start_matches('/');
+    let invalid = || ApiError {
+        kind: ErrorKind::NotFound,
+        message: "no such asset".into(),
+    };
+    if let Some(id) = path.strip_prefix("attachment/") {
+        let id: i64 = id.parse().map_err(|_| invalid())?;
+        let c = blocking(core, move |c| c.attachment_content(id)).await?;
+        Ok(Asset {
+            mime_type: safe_mime(&c.mime_type).to_owned(),
+            data: c.data,
+        })
+    } else if let Some(name) = path.strip_prefix("thumb/") {
+        let name = name.to_owned();
+        let data = blocking(core, move |c| {
+            let p = c.thumbnail_path(&name)?;
+            std::fs::read(p).map_err(|e| lalia_core::Error::io("reading a thumbnail", e))
+        })
+        .await?;
+        let mime = if data.starts_with(b"\x89PNG") {
+            "image/png"
+        } else {
+            "image/jpeg"
+        };
+        Ok(Asset {
+            mime_type: mime.to_owned(),
+            data,
+        })
+    } else {
+        Err(invalid())
+    }
 }
 
 /// Run one command against the core.
@@ -176,6 +249,12 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
             message_ids,
         } => Ok(Response::Count {
             count: blocking(core, move |c| c.unassign_category(&category, &message_ids)).await?,
+        }),
+        Command::ReadMessage { id, allow_remote } => Ok(Response::Message(Box::new(
+            blocking(core, move |c| c.read_message(id, allow_remote)).await?,
+        ))),
+        Command::SetFlags(change) => Ok(Response::Count {
+            count: blocking(core, move |c| c.set_flags(&change)).await?,
         }),
         Command::MessageCategories { message_id } => Ok(Response::Memberships(
             blocking(core, move |c| c.message_categories(message_id)).await?,
@@ -452,6 +531,38 @@ mod tests {
         let out = dispatch_json(&core, r#"{"cmd":"no_such_thing"}"#).await;
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["err"]["kind"], "invalid_input");
+    }
+
+    #[tokio::test]
+    async fn reader_and_assets_over_json() {
+        let (d, core) = core();
+        let mbox = d.path().join("x.mbox");
+        std::fs::write(
+            &mbox,
+            "From - Sat Dec  5 10:40:38 2026\nSubject: a\nFrom: a@example.org\nContent-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: text/html\n\n<p>hi<script>x</script></p>\n--b\nContent-Type: text/html; name=page.html\nContent-Disposition: attachment; filename=page.html\n\n<script>x</script>\n--b--\n",
+        )
+        .unwrap();
+        core.import(&mbox, &Default::default()).unwrap();
+        let out = dispatch_json(&core, r#"{"cmd":"read_message","args":{"id":1}}"#).await;
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["ok"]["type"], "message", "{out}");
+        let m = &v["ok"]["data"];
+        assert_eq!(m["subject"], "a");
+        assert!(!m["html"].as_str().unwrap().contains("script"));
+        let att = m["attachments"][0]["id"].as_i64().unwrap();
+        // An HTML attachment is served as plain text, never as a page.
+        let a = asset(&core, &format!("attachment/{att}")).await.unwrap();
+        assert_eq!(a.mime_type, "text/plain");
+        assert_eq!(a.data, b"<script>x</script>");
+        assert!(asset(&core, "../etc/passwd").await.is_err());
+        assert!(asset(&core, "thumb/../../x").await.is_err());
+
+        let out = dispatch_json(
+            &core,
+            r#"{"cmd":"set_flags","args":{"ids":[1],"flagged":true}}"#,
+        )
+        .await;
+        assert!(out.contains(r#""count":1"#), "{out}");
     }
 
     #[tokio::test]

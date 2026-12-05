@@ -19,6 +19,7 @@ use lalia_core::contacts::{
     VcardImportReport,
 };
 use lalia_core::duplicates::{DuplicateOptions, DuplicateReport};
+use lalia_core::reader::{FlagChange, MessageDetail};
 use lalia_core::send::{Draft, ReplyKind, SendReport};
 use lalia_core::settings::Settings;
 use lalia_core::sync::{Folder, MoveReport, PendingOp, SyncReport};
@@ -142,6 +143,16 @@ pub enum Command {
         category: String,
         message_ids: Vec<i64>,
     },
+    /// Everything the reader shows for one message. With `allow_remote`,
+    /// remote pictures are kept in the HTML.
+    ReadMessage {
+        #[ts(type = "number")]
+        id: i64,
+        #[serde(default)]
+        allow_remote: bool,
+    },
+    /// Mark messages read or flagged without an undo record (the reader).
+    SetFlags(FlagChange),
     /// The categories one message is in.
     MessageCategories {
         message_id: i64,
@@ -402,6 +413,7 @@ pub enum Response {
     RulePreview(RulePreview),
     RuleSuggestions(Vec<RuleSuggestion>),
     Memberships(Vec<Membership>),
+    Message(Box<MessageDetail>),
     Duplicates(DuplicateReport),
     Bulk(BulkResult),
     BulkActions(Vec<BulkRecord>),

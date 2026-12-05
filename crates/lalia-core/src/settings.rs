@@ -18,6 +18,17 @@ pub struct Settings {
     /// tell mail they sent from mail they received.
     #[serde(default)]
     pub own_addresses: Vec<String>,
+    /// Senders whose mail may load remote pictures.
+    #[serde(default)]
+    pub remote_content_senders: Vec<String>,
+    /// Settings owned by the UI (pane sizes, the current view, ...).
+    #[serde(default = "empty_object")]
+    #[cfg_attr(feature = "ts", ts(type = "Record<string, unknown>"))]
+    pub ui: serde_json::Value,
+}
+
+fn empty_object() -> serde_json::Value {
+    serde_json::Value::Object(Default::default())
 }
 
 impl Default for Settings {
@@ -25,8 +36,29 @@ impl Default for Settings {
         Self {
             trash_retention_days: 30,
             own_addresses: Vec::new(),
+            remote_content_senders: Vec::new(),
+            ui: empty_object(),
         }
     }
+}
+
+/// Addresses checked, trimmed, lower-cased and without repeats.
+fn address_list(list: &[String]) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for a in list {
+        let a = a.trim().to_lowercase();
+        if !a.contains('@')
+            || a.starts_with('@')
+            || a.ends_with('@')
+            || a.contains(char::is_whitespace)
+        {
+            return Err(Error::invalid(format!("not an address: '{a}'")));
+        }
+        if !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    Ok(out)
 }
 
 impl Core {
@@ -62,6 +94,13 @@ impl Core {
         if let Some(v) = get("own_addresses")?.and_then(|v| serde_json::from_value(v).ok()) {
             s.own_addresses = v;
         }
+        if let Some(v) = get("remote_content_senders")?.and_then(|v| serde_json::from_value(v).ok())
+        {
+            s.remote_content_senders = v;
+        }
+        if let Some(v) = get("ui")?.filter(|v| v.is_object()) {
+            s.ui = v;
+        }
         Ok(s)
     }
 
@@ -69,19 +108,10 @@ impl Core {
         if s.trash_retention_days > 3650 {
             return Err(Error::invalid("trash retention is at most 3650 days"));
         }
-        let mut own: Vec<String> = Vec::new();
-        for a in &s.own_addresses {
-            let a = a.trim().to_lowercase();
-            if !a.contains('@')
-                || a.starts_with('@')
-                || a.ends_with('@')
-                || a.contains(char::is_whitespace)
-            {
-                return Err(Error::invalid(format!("not an address: '{a}'")));
-            }
-            if !own.contains(&a) {
-                own.push(a);
-            }
+        let own = address_list(&s.own_addresses)?;
+        let senders = address_list(&s.remote_content_senders)?;
+        if !s.ui.is_object() {
+            return Err(Error::invalid("UI settings must be an object"));
         }
         let conn = self.db().conn();
         let put = |key: &str, value: String| -> Result<()> {
@@ -100,6 +130,11 @@ impl Core {
             "own_addresses",
             serde_json::to_string(&own).expect("list encodes"),
         )?;
+        put(
+            "remote_content_senders",
+            serde_json::to_string(&senders).expect("list encodes"),
+        )?;
+        put("ui", s.ui.to_string())?;
         Ok(())
     }
 }

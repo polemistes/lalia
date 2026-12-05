@@ -30,6 +30,7 @@ allow = [
     "CDLA-Permissive-2.0",   # webpki-roots (the Mozilla root list)
     "ISC",                   # ring, rustls-webpki, untrusted
     "MIT",
+    "MPL-2.0",               # cssparser and selectors (via ammonia and Tauri); compatible with GPL-3.0 through MPL 2.0 section 3.3
     "Unicode-3.0",
     "Zlib",
 ]

@@ -10,4 +10,12 @@ trash_retention_days: number,
  * The user's own addresses, besides those of their accounts: used to
  * tell mail they sent from mail they received.
  */
-own_addresses: Array<string>, };
+own_addresses: Array<string>, 
+/**
+ * Senders whose mail may load remote pictures.
+ */
+remote_content_senders: Array<string>, 
+/**
+ * Settings owned by the UI (pane sizes, the current view, ...).
+ */
+ui: Record<string, unknown>, };

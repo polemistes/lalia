@@ -17,6 +17,7 @@ pub mod import;
 pub mod mail;
 pub mod paths;
 pub mod query;
+pub mod reader;
 pub mod secrets;
 pub mod send;
 pub mod settings;
