@@ -11,7 +11,7 @@ Lalia is a desktop and mobile email client whose strength is organizing, sorting
 
 1. **All logic lives in a Rust core library.** The UI only displays data and sends commands. Everything in the core can be tested automatically without a window on screen.
 2. **A command-line tool exposes the whole core.** Every feature is exercised from the CLI and from tests before any UI exists for it.
-3. **One command API, two transports.** The UI calls the core through a single dispatch function. In the app it goes over Tauri IPC; in development it goes over a localhost-only HTTP bridge, so the UI can be driven and screenshotted in a headless browser. The bridge is compiled out of release builds.
+3. **One command API, two transports.** The UI calls the core through a single dispatch function. In the app it goes over Tauri IPC; in development it goes over a localhost-only HTTP bridge (`lalia dev bridge`), so the UI can be driven and screenshotted in a headless browser. The bridge sits behind the CLI's `dev-bridge` feature: on for development and tests, off in packaged builds. It answers only on 127.0.0.1, checks the Host header and requires a per-run token that it puts into the page it serves, so other web pages cannot call it.
 4. **Test data is generated.** A fixture generator produces mbox files, Maildir trees and a local IMAP mailbox with thousands of mails, attachments, duplicates, threads and odd encodings.
 5. **IMAP is tested against a local Dovecot** running as a normal user on localhost. No real account is touched during the build.
 6. **Contracts first, then module by module.** The database schema, the query language and the command API are fixed first. After that the core modules are independent and can be built one after another in any order. Everything is built in the main session, without subagents.
@@ -28,6 +28,7 @@ Lalia is a desktop and mobile email client whose strength is organizing, sorting
 | IMAP, SMTP | `async-imap` (chosen at the start of the build: mature, pluggable authenticators for XOAUTH2 and OAUTHBEARER); a small SMTP submission client of our own on the same TLS code (`lettre` was planned, but it cannot use our TLS setup, so a pinned certificate would not work for sending) |
 | Import | Own streaming parsers for mbox (with Thunderbird status and tag headers) and Maildir (with Evolution's layout) |
 | Thumbnails | `image` crate for pictures; PDF pages rendered in the UI with pdf.js |
+| Showing HTML mail | `ammonia` sanitizes in the core; remote images are removed until allowed; the UI shows the result in a sandboxed frame with a content security policy |
 | Passwords and tokens | OS keyring, never in the database or logs: `keyring-core` with the native stores on macOS and Windows, `secret-service` 6 (Secret Service over D-Bus) on Linux. The `keyring` 4 bundle is not used because its Linux store pulls in zbus 5 parts that RustSec marks as unmaintained |
 | TLS | `rustls` with `ring` through `tokio-rustls`; trust roots from the OS plus `webpki-roots`; an account can pin a server certificate by SHA-256 for self-signed servers |
 | App shell | Tauri 2 |
@@ -135,6 +136,24 @@ Rules:
 ## 8. Milestones
 
 Each one is done when its automated checks pass. Progress is recorded in the checklist in section 10.
+
+The owner's fifteen workflows, which the milestone checks refer to by number:
+
+1. Filter new mail: make a filter from any mail in a couple of clicks and put matching mail in one or more categories.
+2. Add a feature of a mail (sender, domain, list, subject, ...) to an existing category.
+3. Choose which mail shows in the inbox until it is read, and after that only in its categories.
+4. Move mail between the server and this device in an intuitive way.
+5. See clearly which mail is only on this device and which is still on the server; organizing and sorting work on both, separately or together.
+6. Import mail from other programs (mbox from Thunderbird first, Maildir from Evolution).
+7. Organize large amounts of old and new mail.
+8. Detect duplicates.
+9. Sort, archive or purge by different criteria.
+10. Different views, setups and searches, and searches saved as views.
+11. Views such as all mail grouped by year, sorted by attachment size within each year.
+12. Sort by attachments: a thumbnail browser and a document and image viewer, sorted in different ways, not only by the mail they came in.
+13. Use the sorting and filtering of attachments to organize mail.
+14. Flexible display: layout and which header information is shown.
+15. Easy switching between display modes.
 
 **M0. Foundation.** Workspace, licence headers, schema with migrations, API types, dispatch, CLI skeleton, fixture generator, Dovecot test harness (Dovecot 2.4 configuration syntax), test SMTP sink inside the test harness, **check** workflow.
 Check: `cargo test` green locally and in CI; generator produces a 10,000-mail mbox and fills the test IMAP server.
