@@ -79,6 +79,9 @@ pub struct AttachmentRow {
     pub from_addr: String,
     pub subject: String,
     pub group: Option<String>,
+    /// Attachments with the same content, in mail outside the trash (this
+    /// one included).
+    pub copies: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -334,8 +337,10 @@ impl Core {
             }
             Target::Attachments => {
                 let mut st = conn.prepare(&format!(
-                    "SELECT a.id, a.message_id, a.filename, a.mime_type, a.size, a.content_hash, a.is_inline, a.thumbnail,
-                            m.date, m.from_name, m.from_addr, m.subject, {gsel}
+                    "SELECT a.id, a.message_id, a.filename, a.mime_type, a.size, a.content_hash, a.is_inline, nullif(a.thumbnail, ''),
+                            m.date, m.from_name, m.from_addr, m.subject, {gsel},
+                            (SELECT count(*) FROM attachments c JOIN messages cm ON cm.id = c.message_id
+                              WHERE c.content_hash = a.content_hash AND cm.trashed_at IS NULL)
                      FROM {from} WHERE {} ORDER BY {gorder}{order} LIMIT ? OFFSET ?",
                     sql.condition
                 ))?;
@@ -354,6 +359,7 @@ impl Core {
                         from_addr: r.get(10)?,
                         subject: r.get(11)?,
                         group: r.get(12)?,
+                        copies: r.get::<_, i64>(13)? as u64,
                     })
                 })?;
                 for row in rows {

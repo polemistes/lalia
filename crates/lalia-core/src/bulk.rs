@@ -345,6 +345,13 @@ impl Core {
             return Ok(report);
         }
         let ids: Vec<i64> = due.iter().map(|d| d.0).collect();
+        let thumbs: Vec<String> = conn
+            .prepare(
+                "SELECT DISTINCT thumbnail FROM attachments
+                 WHERE message_id IN (SELECT value FROM json_each(?1)) AND thumbnail IS NOT NULL AND thumbnail != ''",
+            )?
+            .query_map([ids_json(&ids)], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
         let tx = conn.transaction()?;
         tx.execute(
             "DELETE FROM messages_fts WHERE rowid IN (SELECT value FROM json_each(?1))",
@@ -363,6 +370,7 @@ impl Core {
                 let _ = self.store().remove(h);
             }
         }
+        self.remove_unused_thumbnails(&thumbs)?;
         Ok(report)
     }
 }

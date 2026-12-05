@@ -66,6 +66,9 @@ enum Cmd {
     /// unread, flag, unflag, assign or unassign a category. Undoable.
     #[command(subcommand)]
     Bulk(BulkCmd),
+    /// Save attachments and make thumbnails.
+    #[command(subcommand, alias = "att")]
+    Attachments(AttachmentsCmd),
     /// Empty the trash.
     #[command(subcommand)]
     Trash(TrashCmd),
@@ -261,6 +264,23 @@ enum BulkCmd {
     /// Recent actions.
     Log {
         #[arg(long, default_value_t = 20)]
+        limit: u64,
+    },
+}
+
+#[derive(Subcommand)]
+enum AttachmentsCmd {
+    /// Save an attachment (its id from `search --attachments`) into a
+    /// folder, or to a new file. Never replaces a file.
+    Save {
+        id: i64,
+        /// Folder or new file. Default: the current folder.
+        #[arg(long, default_value = ".")]
+        out: PathBuf,
+    },
+    /// Make thumbnails for images that have none.
+    Thumbnails {
+        #[arg(long, default_value_t = 1000)]
         limit: u64,
     },
 }
@@ -641,6 +661,17 @@ async fn run(cli: Cli) -> Result<()> {
                 }),
                 BulkCmd::Undo { action_id } => Command::UndoBulk { action_id },
                 BulkCmd::Log { limit } => Command::ListBulkActions { limit },
+            };
+            dispatch_print(&core, cmd).await?;
+        }
+        Cmd::Attachments(cmd) => {
+            let core = open_core(cli.data_dir)?;
+            let cmd = match cmd {
+                AttachmentsCmd::Save { id, out } => Command::SaveAttachment {
+                    id,
+                    path: out.to_string_lossy().into_owned(),
+                },
+                AttachmentsCmd::Thumbnails { limit } => Command::MakeThumbnails { limit },
             };
             dispatch_print(&core, cmd).await?;
         }

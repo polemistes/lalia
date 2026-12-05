@@ -43,6 +43,8 @@ pub enum Field {
     AttachmentName,
     AttachmentLarger,
     AttachmentSmaller,
+    /// The attachment's content hash (SHA-256 hex): the same file.
+    AttachmentHash,
     ContactGroup,
     Contact,
     Duplicate,
@@ -82,6 +84,7 @@ impl Field {
         Field::AttachmentName,
         Field::AttachmentLarger,
         Field::AttachmentSmaller,
+        Field::AttachmentHash,
         Field::ContactGroup,
         Field::Contact,
         Field::Duplicate,
@@ -123,6 +126,7 @@ impl Field {
             Field::AttachmentName => "attachment:name",
             Field::AttachmentLarger => "attachment:larger",
             Field::AttachmentSmaller => "attachment:smaller",
+            Field::AttachmentHash => "attachment:hash",
             Field::ContactGroup => "contact-group",
             Field::Contact => "contact",
             Field::Duplicate => "duplicate",
@@ -151,6 +155,7 @@ impl Field {
                 | Field::AttachmentName
                 | Field::AttachmentLarger
                 | Field::AttachmentSmaller
+                | Field::AttachmentHash
         )
     }
 }

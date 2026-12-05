@@ -258,6 +258,14 @@ pub fn parse(raw: &[u8]) -> Parsed {
     p
 }
 
+/// The decoded content of one part (by the id stored for an attachment).
+pub fn part_data(raw: &[u8], part: &str) -> Option<Vec<u8>> {
+    let id: u32 = part.parse().ok()?;
+    let msg = MessageParser::default().parse(raw)?;
+    let p = msg.part(id)?;
+    Some(p.decoded().into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

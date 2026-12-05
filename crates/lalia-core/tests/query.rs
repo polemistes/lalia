@@ -21,6 +21,7 @@ use rusqlite::params;
 #[derive(Debug, Default, Clone)]
 struct RAtt {
     filename: String,
+    hash: String,
     mime: String,
     size: i64,
 }
@@ -166,17 +167,24 @@ fn load_world(core: &Core) -> World {
         msgs[idx[&id]].categories.push((cid, n, p));
     }
     let mut st = conn
-        .prepare("SELECT message_id, filename, mime_type, size FROM attachments")
+        .prepare("SELECT message_id, filename, mime_type, size, content_hash FROM attachments")
         .unwrap();
     for r in st
         .query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+            ))
         })
         .unwrap()
     {
-        let (id, f, m, s) = r.unwrap();
+        let (id, f, m, s, h) = r.unwrap();
         msgs[idx[&id]].atts.push(RAtt {
             filename: f,
+            hash: h,
             mime: m,
             size: s,
         });
@@ -371,6 +379,7 @@ fn att_match(a: &RAtt, f: Field, v: &str) -> bool {
         Field::AttachmentName => a.filename.to_lowercase().contains(&v),
         Field::AttachmentLarger => a.size > parse_size(&v).unwrap(),
         Field::AttachmentSmaller => a.size < parse_size(&v).unwrap(),
+        Field::AttachmentHash => a.hash == v,
         _ => unreachable!(),
     }
 }
@@ -865,10 +874,20 @@ fn rand_term(rng: &mut Rng, w: &World) -> Expr {
             rng.pick(&["logo", "report", "årsplan", "Bild", ".PNG", "data_"])
                 .to_string(),
         ),
-        31 => (
-            Field::AttachmentLarger,
-            rng.pick(&["1K", "20K", "1M"]).to_string(),
-        ),
+        31 => {
+            if rng.chance(0.5) {
+                (
+                    Field::AttachmentLarger,
+                    rng.pick(&["1K", "20K", "1M"]).to_string(),
+                )
+            } else {
+                // A file from a random message with attachments.
+                let with: Vec<&RMsg> = w.msgs.iter().filter(|m| !m.atts.is_empty()).collect();
+                let m = with[rng.below(with.len() as u64) as usize];
+                let a = &m.atts[rng.below(m.atts.len() as u64) as usize];
+                (Field::AttachmentHash, a.hash.clone())
+            }
+        }
         32 => (
             Field::ContactGroup,
             rng.pick(&["kunder", "Venner", "g-1", "none"]).to_string(),

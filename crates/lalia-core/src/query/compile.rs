@@ -286,6 +286,10 @@ impl Compiler {
                 let p = self.p(v);
                 format!("instr(ulower({alias}.filename), {p}) > 0")
             }
+            Field::AttachmentHash => {
+                let p = self.p(v);
+                format!("{alias}.content_hash = {p}")
+            }
             Field::AttachmentLarger => {
                 let p = self.p(parse_size(&v)?);
                 format!("{alias}.size > {p}")

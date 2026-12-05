@@ -4,6 +4,7 @@
 //! Lalia's core library. All program logic lives here; the UI and the CLI
 //! only call into it through `lalia-api`.
 
+pub mod attachments;
 pub mod bulk;
 pub mod categories;
 pub mod db;

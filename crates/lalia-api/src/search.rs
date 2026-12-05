@@ -143,6 +143,10 @@ pub struct AttachmentRow {
     pub from_addr: String,
     pub subject: String,
     pub group: Option<String>,
+    /// Attachments with the same content outside the trash, this one
+    /// included.
+    #[ts(type = "number")]
+    pub copies: u64,
 }
 
 impl From<q::AttachmentRow> for AttachmentRow {
@@ -161,6 +165,7 @@ impl From<q::AttachmentRow> for AttachmentRow {
             from_addr: a.from_addr,
             subject: a.subject,
             group: a.group,
+            copies: a.copies,
         }
     }
 }

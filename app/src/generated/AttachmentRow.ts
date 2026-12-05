@@ -3,4 +3,9 @@
 /**
  * One attachment in a result list, with the message it came in.
  */
-export type AttachmentRow = { id: number, message_id: number, filename: string, mime_type: string, size: number, content_hash: string | null, is_inline: boolean, thumbnail: string | null, date: number, from_name: string, from_addr: string, subject: string, group: string | null, };
+export type AttachmentRow = { id: number, message_id: number, filename: string, mime_type: string, size: number, content_hash: string | null, is_inline: boolean, thumbnail: string | null, date: number, from_name: string, from_addr: string, subject: string, group: string | null, 
+/**
+ * Attachments with the same content outside the trash, this one
+ * included.
+ */
+copies: number, };

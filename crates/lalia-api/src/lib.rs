@@ -11,6 +11,7 @@
 mod search;
 mod types;
 
+pub use lalia_core::attachments::{SavedAttachment, ThumbnailReport};
 pub use lalia_core::bulk::{BulkAction, BulkRecord, BulkRequest, BulkResult, PurgeReport};
 pub use lalia_core::categories::{
     Category, CategoryChange, CategoryInput, InboxPolicy, Membership, MembershipSource, Rule,
@@ -189,6 +190,18 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
             blocking(core, move |c| c.save_settings(&s)).await?;
             Ok(Response::Done)
         }
+        Command::SaveAttachment { id, path } => Ok(Response::SavedAttachment(
+            blocking(core, move |c| {
+                c.save_attachment(id, std::path::Path::new(&path))
+            })
+            .await?,
+        )),
+        Command::MakeThumbnails { limit } => Ok(Response::Thumbnails(
+            blocking(core, move |c| c.make_thumbnails(limit)).await?,
+        )),
+        Command::EnsureThumbnail { id } => Ok(Response::Thumbnail {
+            name: blocking(core, move |c| c.ensure_thumbnail(id)).await?,
+        }),
     }
 }
 

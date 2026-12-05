@@ -417,3 +417,57 @@ fn bulk_duplicates_trash_and_settings_from_cli() {
     let v = json(run_ok(base().args(["settings", "show"])));
     assert_eq!(v["trash_retention_days"], 14);
 }
+
+#[test]
+fn attachments_from_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("data");
+    let mbox = dir.path().join("f.mbox");
+    run_ok(
+        lalia()
+            .args(["dev", "gen-mbox", "--count", "200", "--out"])
+            .arg(&mbox),
+    );
+    run_ok(lalia().arg("--data-dir").arg(&d).arg("import").arg(&mbox));
+    let base = || {
+        let mut c = lalia();
+        c.arg("--data-dir").arg(&d);
+        c
+    };
+    let json = |out: String| serde_json::from_str::<serde_json::Value>(&out).unwrap();
+    let v = json(run_ok(base().args([
+        "attachments",
+        "thumbnails",
+        "--limit",
+        "5",
+    ])));
+    assert_eq!(v["made"], 5);
+    let v = json(run_ok(base().args(["attachments", "thumbnails"])));
+    assert_eq!(v["remaining"], 0);
+    let v = json(run_ok(base().args([
+        "search",
+        "attachment:type:pdf",
+        "--attachments",
+        "--limit",
+        "1",
+        "--json",
+    ])));
+    let a = &v["attachments"][0];
+    let id = a["id"].as_i64().unwrap().to_string();
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let v = json(run_ok(
+        base().args(["attachments", "save", &id, "--out"]).arg(&out),
+    ));
+    assert_eq!(v["size"], a["size"]);
+    let saved = std::path::PathBuf::from(v["path"].as_str().unwrap());
+    assert!(saved.starts_with(&out));
+    assert!(std::fs::read(&saved).unwrap().starts_with(b"%PDF"));
+    // An existing file is not replaced.
+    let o = base()
+        .args(["attachments", "save", &id, "--out"])
+        .arg(&saved)
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+}

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::search::{QueryAst, SearchResult, SearchTarget, View, ViewInput};
+use lalia_core::attachments::{SavedAttachment, ThumbnailReport};
 use lalia_core::bulk::{BulkRecord, BulkRequest, BulkResult, PurgeReport};
 use lalia_core::categories::{
     Category, CategoryChange, CategoryInput, Membership, Rule, RuleInput, RulePreview, RuleRun,
@@ -167,6 +168,22 @@ pub enum Command {
     },
     GetSettings,
     SaveSettings(Settings),
+    /// Save an attachment into a folder (under its own name) or to a new
+    /// file. Never replaces a file.
+    SaveAttachment {
+        id: i64,
+        path: String,
+    },
+    /// Make thumbnails for up to `limit` images that have none.
+    MakeThumbnails {
+        #[serde(default = "default_limit")]
+        #[ts(type = "number", optional)]
+        limit: u64,
+    },
+    /// The thumbnail of one attachment, made now if needed.
+    EnsureThumbnail {
+        id: i64,
+    },
 }
 
 fn default_limit() -> u64 {
@@ -203,6 +220,12 @@ pub enum Response {
     BulkActions(Vec<BulkRecord>),
     Purge(PurgeReport),
     Settings(Settings),
+    SavedAttachment(SavedAttachment),
+    Thumbnails(ThumbnailReport),
+    /// A thumbnail file name, or null when there is none.
+    Thumbnail {
+        name: Option<String>,
+    },
     /// How many items a command changed.
     Count {
         count: u64,
