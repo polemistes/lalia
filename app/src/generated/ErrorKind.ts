@@ -3,4 +3,4 @@
 /**
  * Error categories shown to the UI. Mirrors the core's error kinds.
  */
-export type ErrorKind = "io" | "database" | "not_found" | "invalid_input" | "parse" | "network" | "auth" | "integrity" | "unsupported" | "internal";
+export type ErrorKind = "io" | "database" | "not_found" | "invalid_input" | "parse" | "network" | "auth" | "integrity" | "unsupported" | "keyring" | "tls" | "server" | "internal";

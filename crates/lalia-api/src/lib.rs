@@ -11,6 +11,9 @@
 mod search;
 mod types;
 
+pub use lalia_core::accounts::{
+    Account, AccountInput, AccountRemoval, AuthMethod, Security, ServerSettings,
+};
 pub use lalia_core::attachments::{SavedAttachment, ThumbnailReport};
 pub use lalia_core::bulk::{BulkAction, BulkRecord, BulkRequest, BulkResult, PurgeReport};
 pub use lalia_core::categories::{
@@ -26,6 +29,9 @@ pub use lalia_core::duplicates::{
     DuplicateReport, Place, PlaceKind,
 };
 pub use lalia_core::settings::Settings;
+pub use lalia_core::sync::{
+    Folder, FolderError, MoveReport, OpPayload, OpState, PendingOp, ServerCopy, SyncReport,
+};
 pub use lalia_core::vcard::{VcardParam, VcardProperty};
 pub use search::*;
 pub use types::*;
@@ -291,6 +297,94 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
             .await?;
             Ok(Response::Done)
         }
+        Command::ListAccounts => Ok(Response::Accounts(
+            blocking(core, |c| c.list_accounts()).await?,
+        )),
+        Command::GetAccount { id } => Ok(Response::Account(
+            blocking(core, move |c| c.get_account(&id)).await?,
+        )),
+        Command::SaveAccount(input) => Ok(Response::Account(
+            blocking(core, move |c| c.save_account(&input)).await?,
+        )),
+        Command::DeleteAccount { id, dry_run } => Ok(Response::AccountRemoval(
+            blocking(core, move |c| c.delete_account(&id, dry_run)).await?,
+        )),
+        Command::TestAccount { id } => Ok(Response::Count {
+            count: core.test_account(&id).await?,
+        }),
+        Command::Sync { account } => {
+            let ids = match account {
+                Some(a) => vec![a],
+                None => {
+                    blocking(core, |c| {
+                        Ok(c.list_accounts()?
+                            .into_iter()
+                            .filter(|a| a.imap.is_some())
+                            .map(|a| a.id)
+                            .collect::<Vec<_>>())
+                    })
+                    .await?
+                }
+            };
+            let mut out = Vec::new();
+            for id in ids {
+                let r = core.sync_account(&id).await;
+                out.push(match r {
+                    Ok(report) => SyncOutcome {
+                        account_id: id,
+                        report: Some(report),
+                        error: None,
+                    },
+                    Err(e) => SyncOutcome {
+                        account_id: id,
+                        report: None,
+                        error: Some(e.into()),
+                    },
+                });
+            }
+            Ok(Response::Sync(out))
+        }
+        Command::ListFolders { account } => Ok(Response::Folders(
+            blocking(core, move |c| c.list_folders(&account)).await?,
+        )),
+        Command::ListPendingOps { account } => Ok(Response::PendingOps(
+            blocking(core, move |c| c.list_pending_ops(account.as_deref())).await?,
+        )),
+        Command::RetryPendingOps { account } => Ok(Response::Count {
+            count: blocking(core, move |c| c.retry_pending_ops(account.as_deref())).await?,
+        }),
+        Command::CancelPendingOp { id } => {
+            blocking(core, move |c| c.cancel_pending_op(id)).await?;
+            Ok(Response::Done)
+        }
+        Command::MoveToDevice { query, dry_run } => Ok(Response::Move(
+            blocking(core, move |c| c.move_to_device(&query, dry_run)).await?,
+        )),
+        Command::MoveToServer {
+            query,
+            account,
+            folder,
+            dry_run,
+        } => Ok(Response::Move(
+            blocking(core, move |c| {
+                c.move_to_server(&query, &account, &folder, dry_run)
+            })
+            .await?,
+        )),
+        Command::MoveOnServer {
+            query,
+            account,
+            folder,
+            dry_run,
+        } => Ok(Response::Move(
+            blocking(core, move |c| {
+                c.move_on_server(&query, &account, &folder, dry_run)
+            })
+            .await?,
+        )),
+        Command::DeleteFromServer { query, dry_run } => Ok(Response::Move(
+            blocking(core, move |c| c.delete_from_server(&query, dry_run)).await?,
+        )),
     }
 }
 
@@ -589,6 +683,57 @@ mod tests {
         assert_eq!(v["ok"]["data"]["contacts"][0]["id"], id.as_str());
         let v = run(serde_json::json!({"cmd": "contact_suggestions", "args": {}})).await;
         assert_eq!(v["ok"]["data"].as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn accounts_and_moves_over_json() {
+        let d = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(lalia_core::secrets::MemorySecrets::default());
+        let core = Arc::new(Core::open_with_secrets(d.path(), secrets).unwrap());
+        let run = |cmd: serde_json::Value| {
+            let core = core.clone();
+            async move {
+                let out = dispatch_json(&core, &cmd.to_string()).await;
+                serde_json::from_str::<serde_json::Value>(&out).unwrap()
+            }
+        };
+        let v = run(serde_json::json!({"cmd": "save_account", "args": {
+            "email": "me@example.org",
+            "imap": {"host": "127.0.0.1", "port": 1143, "security": "none"},
+            "password": "pw-not-echoed"}}))
+        .await;
+        assert_eq!(v["ok"]["type"], "account", "{v}");
+        assert!(!v.to_string().contains("pw-not-echoed"));
+        assert_eq!(v["ok"]["data"]["has_password"], true);
+        assert_eq!(v["ok"]["data"]["username"], "me@example.org");
+        let id = v["ok"]["data"]["id"].as_str().unwrap().to_owned();
+        let v = run(serde_json::json!({"cmd": "save_account", "args": {
+            "email": "me@example.org",
+            "imap": {"host": "mail.example.org", "port": 143, "security": "none"}}}))
+        .await;
+        assert_eq!(v["err"]["kind"], "invalid_input");
+        let v = run(serde_json::json!({"cmd": "save_account", "args": {
+            "email": "me@example.org", "auth_method": "oauth2"}}))
+        .await;
+        assert_eq!(v["err"]["kind"], "unsupported");
+        let v = run(serde_json::json!({"cmd": "list_accounts"})).await;
+        assert_eq!(v["ok"]["data"].as_array().unwrap().len(), 1);
+        let v = run(serde_json::json!({"cmd": "list_folders", "args": {"account": id}})).await;
+        assert_eq!(v["ok"]["type"], "folders");
+        let v = run(
+            serde_json::json!({"cmd": "move_to_device", "args": {"query": "", "dry_run": true}}),
+        )
+        .await;
+        assert_eq!(v["ok"]["data"]["matched"], 0, "{v}");
+        let v = run(serde_json::json!({"cmd": "move_to_server", "args": {"query": "", "account": id, "folder": "INBOX"}})).await;
+        assert_eq!(v["err"]["kind"], "not_found");
+        let v = run(serde_json::json!({"cmd": "list_pending_ops", "args": {}})).await;
+        assert_eq!(v["ok"]["data"].as_array().unwrap().len(), 0);
+        // Nothing listens on the port: a network error, per account.
+        let v = run(serde_json::json!({"cmd": "sync", "args": {}})).await;
+        assert_eq!(v["ok"]["data"][0]["error"]["kind"], "network", "{v}");
+        let v = run(serde_json::json!({"cmd": "delete_account", "args": {"id": id}})).await;
+        assert_eq!(v["ok"]["type"], "account_removal");
     }
 
     #[test]

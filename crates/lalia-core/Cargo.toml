@@ -21,8 +21,26 @@ sha2.workspace = true
 hex.workspace = true
 mail-parser.workspace = true
 image.workspace = true
+tokio.workspace = true
+async-imap.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
+rustls-native-certs.workspace = true
+futures-util.workspace = true
 uuid.workspace = true
 ts-rs = { workspace = true, optional = true }
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+secret-service.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring-core.workspace = true
+apple-native-keyring-store.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+keyring-core.workspace = true
+windows-native-keyring-store.workspace = true
 
 [features]
 # TypeScript bindings for the types the API passes through (used by lalia-api).

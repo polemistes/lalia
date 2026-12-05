@@ -21,10 +21,33 @@ use anyhow::{Context, Result, bail};
 pub struct Dovecot {
     pub host: String,
     pub port: u16,
+    /// Port for IMAP over TLS, when started with a certificate.
+    pub tls_port: Option<u16>,
     dir: tempfile::TempDir,
     run_dir: tempfile::TempDir,
     conf: PathBuf,
     child: Option<Child>,
+}
+
+/// A self-signed certificate for a test server.
+#[derive(Debug, Clone)]
+pub struct TestCert {
+    pub cert_pem: String,
+    pub key_pem: String,
+    /// The certificate in DER form, for computing its fingerprint.
+    pub der: Vec<u8>,
+}
+
+impl TestCert {
+    /// A new certificate for `localhost` and `127.0.0.1`.
+    pub fn generate() -> Result<Self> {
+        let ck = rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()])?;
+        Ok(Self {
+            cert_pem: ck.cert.pem(),
+            key_pem: ck.signing_key.serialize_pem(),
+            der: ck.cert.der().to_vec(),
+        })
+    }
 }
 
 /// A test user. Passwords are plain text in the server's passwd file; they
@@ -80,6 +103,12 @@ impl Dovecot {
     /// Start a server for the test, or return `None` (and print why) if
     /// Dovecot 2.4 is not installed and `LALIA_REQUIRE_DOVECOT` is not set.
     pub fn start_or_skip(users: &[User]) -> Option<Self> {
+        Self::start_or_skip_with(users, None)
+    }
+
+    /// Like [`Dovecot::start_or_skip`], also serving IMAP over TLS (and
+    /// STARTTLS on the plain port) with the given certificate.
+    pub fn start_or_skip_with(users: &[User], tls: Option<&TestCert>) -> Option<Self> {
         if version().is_none() {
             if std::env::var_os("LALIA_REQUIRE_DOVECOT").is_some() {
                 panic!("LALIA_REQUIRE_DOVECOT is set but Dovecot 2.4 was not found");
@@ -87,15 +116,19 @@ impl Dovecot {
             eprintln!("skipping: Dovecot 2.4 not found");
             return None;
         }
-        Some(Self::start(users).expect("start Dovecot"))
+        Some(Self::start_with(users, tls).expect("start Dovecot"))
     }
 
     pub fn start(users: &[User]) -> Result<Self> {
+        Self::start_with(users, None)
+    }
+
+    pub fn start_with(users: &[User], tls: Option<&TestCert>) -> Result<Self> {
         let mut last_err = None;
         // A free port can be taken by someone else before Dovecot binds it;
         // retry a few times.
         for _ in 0..5 {
-            match Self::try_start(users) {
+            match Self::try_start(users, tls) {
                 Ok(d) => return Ok(d),
                 Err(e) => last_err = Some(e),
             }
@@ -103,10 +136,14 @@ impl Dovecot {
         Err(last_err.expect("at least one attempt"))
     }
 
-    fn try_start(users: &[User]) -> Result<Self> {
+    fn try_start(users: &[User], tls: Option<&TestCert>) -> Result<Self> {
         let dir = tempfile::Builder::new().prefix("lalia-dovecot").tempdir()?;
         let run_dir = short_temp_dir()?;
         let port = free_port()?;
+        let tls_port = match tls {
+            Some(_) => Some(free_port()?),
+            None => None,
+        };
         let user = command_output("id", &["-un"]).context("id -un")?;
         let group = command_output("id", &["-gn"]).context("id -gn")?;
         let uid = command_output("id", &["-u"]).context("id -u")?;
@@ -127,13 +164,27 @@ impl Dovecot {
             ));
         }
         fs::write(d.join("passwd"), passwd)?;
+        let ssl = match tls {
+            Some(cert) => {
+                fs::write(d.join("cert.pem"), &cert.cert_pem)?;
+                fs::write(d.join("key.pem"), &cert.key_pem)?;
+                format!(
+                    "ssl = yes\nssl_server_cert_file = {}\nssl_server_key_file = {}",
+                    d.join("cert.pem").display(),
+                    d.join("key.pem").display()
+                )
+            }
+            None => "ssl = no".to_string(),
+        };
         let template = include_str!("../../../tests/dovecot/dovecot.conf.in");
         let conf_text = template
             .replace("@BASE_DIR@", &run_dir.path().display().to_string())
             .replace("@DIR@", &d.display().to_string())
             .replace("@USER@", &user)
             .replace("@GROUP@", &group)
-            .replace("@IMAP_PORT@", &port.to_string());
+            .replace("@IMAP_PORT@", &port.to_string())
+            .replace("@IMAPS_PORT@", &tls_port.unwrap_or(0).to_string())
+            .replace("@SSL@", &ssl);
         let conf = d.join("dovecot.conf");
         fs::write(&conf, conf_text)?;
         let log = fs::File::create(d.join("stdout.log"))?;
@@ -149,6 +200,7 @@ impl Dovecot {
         let mut dv = Self {
             host: "127.0.0.1".into(),
             port,
+            tls_port,
             dir,
             run_dir,
             conf,

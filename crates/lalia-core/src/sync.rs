@@ -1,0 +1,1508 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Robert Emil Berge
+
+//! Two-way IMAP sync, server locations and the queue of server changes.
+//!
+//! A sync of one account:
+//!
+//! 1. Replays queued changes (flags, moves, deletions, uploads), so that
+//!    local changes reach the server before server state is read.
+//! 2. Lists the folders and, for each, compares the server's UIDs with the
+//!    known locations. New UIDs are downloaded as cache (`kept = 0`) and
+//!    linked to an existing message when the bytes are the same; removed
+//!    UIDs lose their location. Flags that changed on the server since the
+//!    last sync are applied (the server wins).
+//! 3. Messages that are on no server any more and have only a cached copy
+//!    go to the trash (reason `server`). If they show up again (they were
+//!    moved by another client), they come back.
+//!
+//! Every server change is a row in `pending_ops`, so it survives restarts
+//! and is replayed when the server can be reached. A deletion is carried
+//! out only after the local kept copy has been verified against its hash.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use async_imap::types::{Fetch, Flag, Mailbox, NameAttribute};
+use futures_util::TryStreamExt;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use crate::accounts::{Account, load_account};
+use crate::imap::{self, Session, cmd, mutf7, uid_set};
+use crate::mail::{Added, Flags, NewMessage, add_message, canonicalize};
+use crate::query::{self, Query};
+use crate::store::hash_bytes;
+use crate::{Core, Error, ErrorKind, Result};
+
+/// Download batches: at most this many messages or bytes per FETCH.
+const BATCH_MESSAGES: usize = 100;
+const BATCH_BYTES: u64 = 16 * 1024 * 1024;
+/// UIDs per STORE, MOVE or EXPUNGE command.
+const UID_CHUNK: usize = 500;
+
+/// Faults that tests can switch on to simulate a crash at a bad moment.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct Faults {
+    /// Fail with a network error right after an APPEND succeeded, before
+    /// the result is recorded.
+    pub fail_after_append: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Folder {
+    pub id: i64,
+    pub account_id: String,
+    pub path: String,
+    pub delimiter: Option<String>,
+    /// inbox, sent, drafts, trash, junk, archive, all, flagged
+    pub role: Option<String>,
+    pub selectable: bool,
+    /// Known messages in the folder.
+    pub messages: u64,
+    pub last_sync: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SyncReport {
+    pub account_id: String,
+    pub folders: u64,
+    /// Messages downloaded that were not known before.
+    pub new_messages: u64,
+    /// Server copies of messages that were already known (imported, or in
+    /// another folder).
+    pub linked: u64,
+    pub removed_locations: u64,
+    pub flag_updates: u64,
+    /// Messages moved to the trash because they left the server.
+    pub trashed: u64,
+    /// Messages back from the trash because they showed up on the server.
+    pub restored: u64,
+    pub ops_done: u64,
+    pub ops_failed: u64,
+    /// Folders that could not be synced, with the error category.
+    pub folder_errors: Vec<FolderError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FolderError {
+    pub folder: String,
+    /// Error category, as in API errors (`server`, `parse`, ...).
+    pub kind: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum OpState {
+    Queued,
+    Running,
+    Failed,
+    Done,
+}
+
+impl OpState {
+    fn from_db(s: &str) -> Self {
+        match s {
+            "running" => OpState::Running,
+            "failed" => OpState::Failed,
+            "done" => OpState::Done,
+            _ => OpState::Queued,
+        }
+    }
+}
+
+/// One deletion: the message's copy at (folder, UID).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ServerCopy {
+    pub message: i64,
+    pub folder: String,
+    pub uid: u32,
+    pub uidvalidity: u32,
+}
+
+/// What a queued change does. Stored as JSON in `pending_ops.payload`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum OpPayload {
+    /// Add and remove flags on every server copy of the messages.
+    Flags {
+        messages: Vec<i64>,
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
+    /// Delete server copies. Each message must have a verified kept copy.
+    Delete { copies: Vec<ServerCopy> },
+    /// Move server copies to another folder of the same account.
+    Move { copies: Vec<ServerCopy>, to: String },
+    /// Upload a stored message to a folder. With `unkeep`, the local copy
+    /// becomes cache once the server copy is confirmed.
+    Upload {
+        message: i64,
+        hash: String,
+        folder: String,
+        unkeep: bool,
+        /// UIDNEXT of the folder just before the APPEND, so that an
+        /// interrupted upload can be found instead of sent twice.
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        uid_next: Option<u32>,
+    },
+}
+
+impl OpPayload {
+    fn kind(&self) -> &'static str {
+        match self {
+            OpPayload::Flags { .. } => "flag",
+            OpPayload::Delete { .. } => "delete",
+            OpPayload::Move { .. } => "move",
+            OpPayload::Upload { .. } => "upload",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PendingOp {
+    pub id: i64,
+    pub account_id: String,
+    pub state: OpState,
+    pub payload: OpPayload,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// What a move or server deletion would do, or did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MoveReport {
+    pub dry_run: bool,
+    /// Messages the query matched.
+    pub matched: u64,
+    /// Messages that will be (or were) changed.
+    pub messages: u64,
+    /// Server copies to delete, move or create.
+    pub server_copies: u64,
+    pub bytes: u64,
+    /// Matched messages left alone because there was nothing to do.
+    pub unchanged: u64,
+    /// Matched messages that could not be handled: no verified local copy.
+    pub not_verified: u64,
+}
+
+/// Flags and keywords of one server copy.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct ServerFlags {
+    flags: Flags,
+    keywords: Vec<String>,
+}
+
+impl ServerFlags {
+    fn from_fetch(f: &Fetch) -> Self {
+        let mut s = ServerFlags::default();
+        for flag in f.flags() {
+            match flag {
+                Flag::Seen => s.flags.seen = true,
+                Flag::Flagged => s.flags.flagged = true,
+                Flag::Answered => s.flags.answered = true,
+                Flag::Draft => s.flags.draft = true,
+                Flag::Custom(k) if !k.starts_with('\\') => s.keywords.push(k.to_string()),
+                _ => {}
+            }
+        }
+        s.keywords.sort();
+        s.keywords.dedup();
+        s
+    }
+
+    /// Canonical text, stored per location to see what changed.
+    fn text(&self) -> String {
+        let mut v: Vec<&str> = Vec::new();
+        if self.flags.answered {
+            v.push("\\Answered");
+        }
+        if self.flags.draft {
+            v.push("\\Draft");
+        }
+        if self.flags.flagged {
+            v.push("\\Flagged");
+        }
+        if self.flags.seen {
+            v.push("\\Seen");
+        }
+        v.extend(self.keywords.iter().map(String::as_str));
+        v.join(" ")
+    }
+}
+
+fn ids_json(ids: &[i64]) -> String {
+    serde_json::to_string(ids).expect("ids encode")
+}
+
+fn role_of(path: &str, attrs: &[NameAttribute<'_>]) -> Option<&'static str> {
+    if path.eq_ignore_ascii_case("INBOX") {
+        return Some("inbox");
+    }
+    attrs.iter().find_map(|a| match a {
+        NameAttribute::Sent => Some("sent"),
+        NameAttribute::Drafts => Some("drafts"),
+        NameAttribute::Trash => Some("trash"),
+        NameAttribute::Junk => Some("junk"),
+        NameAttribute::Archive => Some("archive"),
+        NameAttribute::All => Some("all"),
+        NameAttribute::Flagged => Some("flagged"),
+        _ => None,
+    })
+}
+
+fn apply_server_flags(conn: &Connection, message: i64, sf: &ServerFlags) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE messages SET is_read = ?2, is_flagged = ?3, is_answered = ?4, is_draft = ?5 WHERE id = ?1",
+    )?
+    .execute(params![
+        message,
+        sf.flags.seen,
+        sf.flags.flagged,
+        sf.flags.answered,
+        sf.flags.draft
+    ])?;
+    conn.prepare_cached("DELETE FROM message_keywords WHERE message_id = ?1")?
+        .execute([message])?;
+    for k in &sf.keywords {
+        conn.prepare_cached(
+            "INSERT OR IGNORE INTO message_keywords (message_id, keyword) VALUES (?1, ?2)",
+        )?
+        .execute(params![message, k])?;
+    }
+    Ok(())
+}
+
+/// Queue flag changes for messages that have server copies. Called by
+/// bulk actions inside their transaction.
+pub(crate) fn queue_flags(
+    conn: &Connection,
+    ids: &[i64],
+    add: &[&str],
+    remove: &[&str],
+) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let rows: Vec<(String, i64)> = conn
+        .prepare(
+            "SELECT DISTINCT f.account_id, l.message_id FROM locations l JOIN folders f ON f.id = l.folder_id
+             WHERE l.message_id IN (SELECT value FROM json_each(?1)) ORDER BY 1, 2",
+        )?
+        .query_map([ids_json(ids)], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut by_account: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+    for (a, m) in rows {
+        by_account.entry(a).or_default().push(m);
+    }
+    for (account, messages) in by_account {
+        insert_op(
+            conn,
+            &account,
+            &OpPayload::Flags {
+                messages,
+                add: add.iter().map(|s| s.to_string()).collect(),
+                remove: remove.iter().map(|s| s.to_string()).collect(),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn insert_op(conn: &Connection, account: &str, payload: &OpPayload) -> Result<i64> {
+    let now = crate::time::now();
+    conn.execute(
+        "INSERT INTO pending_ops (account_id, kind, payload, state, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 'queued', ?4, ?4)",
+        params![
+            account,
+            payload.kind(),
+            serde_json::to_string(payload).expect("payload encodes"),
+            now
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+fn row_to_op(r: &rusqlite::Row) -> rusqlite::Result<PendingOp> {
+    let payload: String = r.get(2)?;
+    let payload = serde_json::from_str(&payload).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+    Ok(PendingOp {
+        id: r.get(0)?,
+        account_id: r.get(1)?,
+        payload,
+        state: OpState::from_db(&r.get::<_, String>(3)?),
+        attempts: r.get::<_, i64>(4)? as u32,
+        last_error: r.get(5)?,
+        created_at: r.get(6)?,
+        updated_at: r.get(7)?,
+    })
+}
+
+const OP_COLS: &str =
+    "id, account_id, payload, state, attempts, last_error, created_at, updated_at";
+
+/// Trash messages that are on no server and have only a cached copy.
+fn trash_orphans(conn: &Connection) -> Result<u64> {
+    Ok(conn.execute(
+        "UPDATE messages SET trashed_at = ?1, trashed_reason = 'server'
+         WHERE kept = 0 AND trashed_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM locations l WHERE l.message_id = messages.id)",
+        [crate::time::now()],
+    )? as u64)
+}
+
+fn network(msg: impl Into<String>) -> Error {
+    Error::new(ErrorKind::Network, msg)
+}
+
+async fn uid_fetch(
+    session: &mut Session,
+    set: &str,
+    query: &str,
+    what: &str,
+) -> Result<Vec<Fetch>> {
+    cmd(what, async {
+        session.uid_fetch(set, query).await?.try_collect().await
+    })
+    .await
+}
+
+async fn uid_store(session: &mut Session, uids: &[u32], query: &str) -> Result<()> {
+    for chunk in uids.chunks(UID_CHUNK) {
+        let set = uid_set(chunk);
+        cmd("STORE", async {
+            let _: Vec<Fetch> = session.uid_store(&set, query).await?.try_collect().await?;
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+async fn uid_expunge(session: &mut Session, uids: &[u32]) -> Result<()> {
+    for chunk in uids.chunks(UID_CHUNK) {
+        let set = uid_set(chunk);
+        cmd("EXPUNGE", async {
+            let _: Vec<u32> = session.uid_expunge(&set).await?.try_collect().await?;
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+async fn select(session: &mut Session, path: &str) -> Result<Mailbox> {
+    cmd("SELECT", session.select(mutf7::encode(path))).await
+}
+
+/// Server abilities that change how commands are sent.
+#[derive(Debug, Clone, Copy, Default)]
+struct Caps {
+    uidplus: bool,
+    mv: bool,
+}
+
+impl Core {
+    fn faults(&self) -> Faults {
+        self.faults
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    #[doc(hidden)]
+    pub fn set_faults(&self, f: Faults) {
+        *self.faults.lock().unwrap_or_else(|p| p.into_inner()) = f;
+    }
+
+    pub fn list_folders(&self, account: &str) -> Result<Vec<Folder>> {
+        let conn = self.db().conn();
+        load_account(&conn, account)?;
+        let v = conn
+            .prepare(
+                "SELECT f.id, f.account_id, f.path, f.delimiter, f.role, f.selectable, f.last_sync,
+                        (SELECT count(*) FROM locations l WHERE l.folder_id = f.id)
+                 FROM folders f WHERE f.account_id = ?1 ORDER BY f.path != 'INBOX', f.path",
+            )?
+            .query_map([account], |r| {
+                Ok(Folder {
+                    id: r.get(0)?,
+                    account_id: r.get(1)?,
+                    path: r.get(2)?,
+                    delimiter: r.get(3)?,
+                    role: r.get(4)?,
+                    selectable: r.get(5)?,
+                    last_sync: r.get(6)?,
+                    messages: r.get::<_, i64>(7)? as u64,
+                })
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(v)
+    }
+
+    /// Queued, running and failed server changes (all accounts, or one).
+    pub fn list_pending_ops(&self, account: Option<&str>) -> Result<Vec<PendingOp>> {
+        let conn = self.db().conn();
+        let v = conn
+            .prepare(&format!(
+                "SELECT {OP_COLS} FROM pending_ops WHERE state != 'done' AND (?1 IS NULL OR account_id = ?1) ORDER BY id"
+            ))?
+            .query_map([account], row_to_op)?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(v)
+    }
+
+    /// Put failed changes back in the queue.
+    pub fn retry_pending_ops(&self, account: Option<&str>) -> Result<u64> {
+        Ok(self.db().conn().execute(
+            "UPDATE pending_ops SET state = 'queued', updated_at = ?2
+             WHERE state = 'failed' AND (?1 IS NULL OR account_id = ?1)",
+            params![account, crate::time::now()],
+        )? as u64)
+    }
+
+    /// Drop a queued or failed change. Nothing local is undone: a message
+    /// that was to be deleted from the server stays on it, and its kept
+    /// copy stays kept.
+    pub fn cancel_pending_op(&self, id: i64) -> Result<()> {
+        let n = self.db().conn().execute(
+            "DELETE FROM pending_ops WHERE id = ?1 AND state IN ('queued', 'failed')",
+            [id],
+        )?;
+        if n == 0 {
+            return Err(Error::not_found(format!("queued change {id}")));
+        }
+        Ok(())
+    }
+
+    /// Connect and log in, to check an account's settings. Returns the
+    /// number of folders.
+    pub async fn test_account(&self, id: &str) -> Result<u64> {
+        let account = self.get_account(id)?;
+        let mut session = self.open_session(&account).await?;
+        let names: Vec<async_imap::types::Name> = cmd("LIST", async {
+            session.list(Some(""), Some("*")).await?.try_collect().await
+        })
+        .await?;
+        let _ = cmd("LOGOUT", session.logout()).await;
+        Ok(names.len() as u64)
+    }
+
+    async fn open_session(&self, account: &Account) -> Result<Session> {
+        let server = account.imap.as_ref().ok_or_else(|| {
+            Error::invalid(format!("account {} has no IMAP server", account.name))
+        })?;
+        let creds = self.credentials(account)?;
+        imap::connect(server, account.tls_pin.as_deref(), &creds).await
+    }
+
+    /// Sync every account with an IMAP server.
+    pub async fn sync_all(&self) -> Result<Vec<Result<SyncReport>>> {
+        let ids: Vec<String> = {
+            let conn = self.db().conn();
+            conn.prepare("SELECT id FROM accounts WHERE imap_host IS NOT NULL ORDER BY id")?
+                .query_map([], |r| r.get(0))?
+                .collect::<std::result::Result<_, _>>()?
+        };
+        let mut out = Vec::new();
+        for id in ids {
+            out.push(self.sync_account(&id).await);
+        }
+        Ok(out)
+    }
+
+    /// Sync one account: replay queued changes, then bring every folder up
+    /// to date. Progress is committed in batches, so an interrupted sync
+    /// continues where it stopped.
+    pub async fn sync_account(&self, id: &str) -> Result<SyncReport> {
+        let account = self.get_account(id)?;
+        let mut session = self.open_session(&account).await?;
+        let caps = cmd("CAPABILITY", session.capabilities()).await?;
+        let caps = Caps {
+            uidplus: caps.has_str("UIDPLUS"),
+            mv: caps.has_str("MOVE"),
+        };
+        let mut report = SyncReport {
+            account_id: account.id.clone(),
+            ..Default::default()
+        };
+        self.replay(&mut session, &account, caps, &mut report)
+            .await?;
+        let folders = self
+            .refresh_folders(&mut session, &account, &mut report)
+            .await?;
+        let mut new_ids = Vec::new();
+        for (folder_id, path) in folders {
+            match self
+                .sync_folder(&mut session, folder_id, &path, &mut report, &mut new_ids)
+                .await
+            {
+                Ok(()) => {}
+                Err(e) if e.kind == ErrorKind::Network => return Err(e),
+                Err(e) => report.folder_errors.push(FolderError {
+                    folder: path,
+                    kind: e.kind.to_string(),
+                    message: e.message,
+                }),
+            }
+        }
+        let _ = cmd("LOGOUT", session.logout()).await;
+        {
+            let conn = self.db().conn();
+            report.trashed += trash_orphans(&conn)?;
+            conn.execute(
+                "DELETE FROM pending_ops WHERE state = 'done' AND updated_at < ?1",
+                [crate::time::now() - 7 * 86_400],
+            )?;
+        }
+        if !new_ids.is_empty() {
+            self.harvest_addresses()?;
+        }
+        Ok(report)
+    }
+
+    /// LIST the folders and update the table. Returns the selectable ones.
+    async fn refresh_folders(
+        &self,
+        session: &mut Session,
+        account: &Account,
+        report: &mut SyncReport,
+    ) -> Result<Vec<(i64, String)>> {
+        let names: Vec<async_imap::types::Name> = cmd("LIST", async {
+            session.list(Some(""), Some("*")).await?.try_collect().await
+        })
+        .await?;
+        let mut conn = self.db().conn();
+        let tx = conn.transaction()?;
+        let mut seen = HashSet::new();
+        for n in &names {
+            let path = mutf7::decode(n.name());
+            let selectable = !n.attributes().iter().any(|a| {
+                matches!(a, NameAttribute::NoSelect)
+                    || matches!(a, NameAttribute::Extension(e) if e.eq_ignore_ascii_case("\\NonExistent"))
+            });
+            tx.execute(
+                "INSERT INTO folders (account_id, path, delimiter, role, selectable) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (account_id, path) DO UPDATE SET delimiter = excluded.delimiter,
+                     role = excluded.role, selectable = excluded.selectable",
+                params![account.id, path, n.delimiter(), role_of(&path, n.attributes()), selectable],
+            )?;
+            seen.insert(path);
+        }
+        let known: Vec<(i64, String, bool)> = tx
+            .prepare("SELECT id, path, selectable FROM folders WHERE account_id = ?1")?
+            .query_map([&account.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut out = Vec::new();
+        for (id, path, selectable) in known {
+            if !seen.contains(&path) {
+                // Gone from the server; its locations go with it.
+                report.removed_locations +=
+                    tx.execute("DELETE FROM locations WHERE folder_id = ?1", [id])? as u64;
+                tx.execute("DELETE FROM folders WHERE id = ?1", [id])?;
+            } else if selectable {
+                out.push((id, path));
+            }
+        }
+        tx.commit()?;
+        report.folders = out.len() as u64;
+        Ok(out)
+    }
+
+    async fn sync_folder(
+        &self,
+        session: &mut Session,
+        folder_id: i64,
+        path: &str,
+        report: &mut SyncReport,
+        new_ids: &mut Vec<i64>,
+    ) -> Result<()> {
+        let mb = select(session, path).await?;
+        let uidvalidity = mb.uid_validity.map(i64::from);
+        // A new UIDVALIDITY means the old UIDs mean nothing.
+        {
+            let conn = self.db().conn();
+            let old: Option<i64> = conn.query_row(
+                "SELECT uidvalidity FROM folders WHERE id = ?1",
+                [folder_id],
+                |r| r.get(0),
+            )?;
+            if old.is_some() && old != uidvalidity {
+                report.removed_locations +=
+                    conn.execute("DELETE FROM locations WHERE folder_id = ?1", [folder_id])? as u64;
+            }
+            conn.execute(
+                "UPDATE folders SET uidvalidity = ?2 WHERE id = ?1",
+                params![folder_id, uidvalidity],
+            )?;
+        }
+        let server: Vec<Fetch> = if mb.exists == 0 {
+            Vec::new()
+        } else {
+            uid_fetch(session, "1:*", "(UID FLAGS RFC822.SIZE)", "FETCH").await?
+        };
+        let mut on_server: HashMap<u32, (ServerFlags, u64)> = HashMap::new();
+        for f in &server {
+            if let Some(uid) = f.uid {
+                on_server.insert(
+                    uid,
+                    (ServerFlags::from_fetch(f), u64::from(f.size.unwrap_or(0))),
+                );
+            }
+        }
+        // Compare with what we know.
+        let new_uids: Vec<(u32, u64)> = {
+            let mut conn = self.db().conn();
+            let local: HashMap<u32, (i64, Option<String>)> = conn
+                .prepare("SELECT uid, message_id, flags FROM locations WHERE folder_id = ?1")?
+                .query_map([folder_id], |r| {
+                    Ok((r.get::<_, i64>(0)? as u32, (r.get(1)?, r.get(2)?)))
+                })?
+                .collect::<std::result::Result<_, _>>()?;
+            let tx = conn.transaction()?;
+            for (uid, (message, flags)) in &local {
+                match on_server.get(uid) {
+                    None => {
+                        tx.prepare_cached(
+                            "DELETE FROM locations WHERE folder_id = ?1 AND uid = ?2",
+                        )?
+                        .execute(params![folder_id, uid])?;
+                        report.removed_locations += 1;
+                    }
+                    Some((sf, _)) => {
+                        let text = sf.text();
+                        if flags.as_deref() != Some(text.as_str()) {
+                            apply_server_flags(&tx, *message, sf)?;
+                            tx.prepare_cached(
+                                "UPDATE locations SET flags = ?3 WHERE folder_id = ?1 AND uid = ?2",
+                            )?
+                            .execute(params![folder_id, uid, text])?;
+                            report.flag_updates += 1;
+                        }
+                    }
+                }
+            }
+            tx.commit()?;
+            let mut v: Vec<(u32, u64)> = on_server
+                .iter()
+                .filter(|(uid, _)| !local.contains_key(uid))
+                .map(|(uid, (_, size))| (*uid, *size))
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        // Download the new ones in batches, committing each.
+        let mut batch: Vec<u32> = Vec::new();
+        let mut batch_bytes = 0u64;
+        for (i, (uid, size)) in new_uids.iter().enumerate() {
+            batch.push(*uid);
+            batch_bytes += size;
+            let last = i + 1 == new_uids.len();
+            if batch.len() >= BATCH_MESSAGES || batch_bytes >= BATCH_BYTES || last {
+                self.download_batch(session, folder_id, &batch, report, new_ids)
+                    .await?;
+                batch.clear();
+                batch_bytes = 0;
+            }
+        }
+        self.db().conn().execute(
+            "UPDATE folders SET uidnext = ?2, last_sync = ?3 WHERE id = ?1",
+            params![folder_id, mb.uid_next.map(i64::from), crate::time::now()],
+        )?;
+        Ok(())
+    }
+
+    async fn download_batch(
+        &self,
+        session: &mut Session,
+        folder_id: i64,
+        uids: &[u32],
+        report: &mut SyncReport,
+        new_ids: &mut Vec<i64>,
+    ) -> Result<()> {
+        let fetched = uid_fetch(
+            session,
+            &uid_set(uids),
+            "(UID FLAGS INTERNALDATE BODY.PEEK[])",
+            "FETCH",
+        )
+        .await?;
+        let mut conn = self.db().conn();
+        let tx = conn.transaction()?;
+        let mut batch_new = Vec::new();
+        for f in &fetched {
+            let (Some(uid), Some(body)) = (f.uid, f.body()) else {
+                continue;
+            };
+            let raw = canonicalize(body);
+            let sf = ServerFlags::from_fetch(f);
+            let added = add_message(
+                &tx,
+                self.store(),
+                NewMessage {
+                    raw: &raw,
+                    flags: sf.flags,
+                    keywords: &sf.keywords,
+                    received: f.internal_date().map(|d| d.timestamp()),
+                    kept: false,
+                },
+            )?;
+            let id = added.id();
+            match added {
+                Added::New(_) => {
+                    report.new_messages += 1;
+                    batch_new.push(id);
+                }
+                Added::Existing(_) => {
+                    report.linked += 1;
+                    apply_server_flags(&tx, id, &sf)?;
+                    report.restored += tx.execute(
+                        "UPDATE messages SET trashed_at = NULL, trashed_reason = NULL
+                         WHERE id = ?1 AND trashed_reason = 'server'",
+                        [id],
+                    )? as u64;
+                }
+            }
+            tx.prepare_cached(
+                "INSERT OR REPLACE INTO locations (message_id, folder_id, uid, flags) VALUES (?1, ?2, ?3, ?4)",
+            )?
+            .execute(params![id, folder_id, uid, sf.text()])?;
+        }
+        if !batch_new.is_empty() {
+            crate::categories::apply_rules(&tx, None, Some(&batch_new))?;
+        }
+        tx.commit()?;
+        new_ids.extend(batch_new);
+        Ok(())
+    }
+
+    // ----- Replaying queued changes -----
+
+    async fn replay(
+        &self,
+        session: &mut Session,
+        account: &Account,
+        caps: Caps,
+        report: &mut SyncReport,
+    ) -> Result<()> {
+        let ops: Vec<PendingOp> = {
+            let conn = self.db().conn();
+            conn.prepare(&format!(
+                "SELECT {OP_COLS} FROM pending_ops WHERE account_id = ?1 AND state IN ('queued', 'running') ORDER BY id"
+            ))?
+            .query_map([&account.id], row_to_op)?
+            .collect::<std::result::Result<_, _>>()?
+        };
+        for op in ops {
+            self.set_op_state(op.id, "running", None, false)?;
+            let r = match &op.payload {
+                OpPayload::Flags {
+                    messages,
+                    add,
+                    remove,
+                } => {
+                    self.replay_flags(session, account, messages, add, remove)
+                        .await
+                }
+                OpPayload::Delete { copies } => {
+                    self.replay_delete(session, account, op.id, copies, caps)
+                        .await
+                }
+                OpPayload::Move { copies, to } => {
+                    self.replay_move(session, account, copies, to, caps).await
+                }
+                OpPayload::Upload { .. } => self.replay_upload(session, account, &op).await,
+            };
+            match r {
+                Ok(()) => {
+                    self.set_op_state(op.id, "done", None, false)?;
+                    report.ops_done += 1;
+                }
+                Err(e) if e.kind == ErrorKind::Network => {
+                    self.set_op_state(op.id, "queued", Some(&e.to_string()), true)?;
+                    return Err(e);
+                }
+                Err(e) => {
+                    self.set_op_state(op.id, "failed", Some(&e.to_string()), true)?;
+                    report.ops_failed += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn set_op_state(&self, id: i64, state: &str, error: Option<&str>, attempt: bool) -> Result<()> {
+        self.db().conn().execute(
+            "UPDATE pending_ops SET state = ?2, last_error = ?3, attempts = attempts + ?4, updated_at = ?5 WHERE id = ?1",
+            params![id, state, error, attempt as i64, crate::time::now()],
+        )?;
+        Ok(())
+    }
+
+    fn save_payload(&self, id: i64, payload: &OpPayload) -> Result<()> {
+        self.db().conn().execute(
+            "UPDATE pending_ops SET payload = ?2, updated_at = ?3 WHERE id = ?1",
+            params![
+                id,
+                serde_json::to_string(payload).expect("payload encodes"),
+                crate::time::now()
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn folder_id(&self, account: &str, path: &str) -> Result<i64> {
+        self.db()
+            .conn()
+            .query_row(
+                "SELECT id FROM folders WHERE account_id = ?1 AND path = ?2",
+                params![account, path],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| Error::not_found(format!("folder {path}")))
+    }
+
+    async fn replay_flags(
+        &self,
+        session: &mut Session,
+        account: &Account,
+        messages: &[i64],
+        add: &[String],
+        remove: &[String],
+    ) -> Result<()> {
+        let by_folder: BTreeMap<String, Vec<u32>> = {
+            let conn = self.db().conn();
+            let rows: Vec<(String, u32)> = conn
+                .prepare(
+                    "SELECT f.path, l.uid FROM locations l JOIN folders f ON f.id = l.folder_id
+                     WHERE f.account_id = ?1 AND l.message_id IN (SELECT value FROM json_each(?2))",
+                )?
+                .query_map(params![account.id, ids_json(messages)], |r| {
+                    Ok((r.get(0)?, r.get::<_, i64>(1)? as u32))
+                })?
+                .collect::<std::result::Result<_, _>>()?;
+            let mut m: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+            for (p, u) in rows {
+                m.entry(p).or_default().push(u);
+            }
+            m
+        };
+        for (path, uids) in by_folder {
+            select(session, &path).await?;
+            if !add.is_empty() {
+                uid_store(
+                    session,
+                    &uids,
+                    &format!("+FLAGS.SILENT ({})", add.join(" ")),
+                )
+                .await?;
+            }
+            if !remove.is_empty() {
+                uid_store(
+                    session,
+                    &uids,
+                    &format!("-FLAGS.SILENT ({})", remove.join(" ")),
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The message has a kept copy whose bytes match its hash.
+    fn verified_kept(&self, message: i64) -> bool {
+        let row: Option<(Option<String>, bool)> = self
+            .db()
+            .conn()
+            .query_row(
+                "SELECT hash, kept FROM messages WHERE id = ?1",
+                [message],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        match row {
+            Some((Some(hash), true)) => self.store().verify(&hash).is_ok(),
+            _ => false,
+        }
+    }
+
+    async fn replay_delete(
+        &self,
+        session: &mut Session,
+        account: &Account,
+        op_id: i64,
+        copies: &[ServerCopy],
+        caps: Caps,
+    ) -> Result<()> {
+        let mut unverified = Vec::new();
+        let mut by_folder: BTreeMap<String, Vec<&ServerCopy>> = BTreeMap::new();
+        for c in copies {
+            if self.verified_kept(c.message) {
+                by_folder.entry(c.folder.clone()).or_default().push(c);
+            } else {
+                unverified.push(c.clone());
+            }
+        }
+        for (path, items) in by_folder {
+            let mb = select(session, &path).await?;
+            // Copies recorded under another UIDVALIDITY are not touched;
+            // the folder sync finds them again under their new UIDs.
+            let uids: Vec<u32> = items
+                .iter()
+                .filter(|c| mb.uid_validity == Some(c.uidvalidity))
+                .map(|c| c.uid)
+                .collect();
+            if uids.is_empty() {
+                continue;
+            }
+            uid_store(session, &uids, "+FLAGS.SILENT (\\Deleted)").await?;
+            if caps.uidplus {
+                uid_expunge(session, &uids).await?;
+            }
+            let folder_id = self.folder_id(&account.id, &path)?;
+            let conn = self.db().conn();
+            for uid in &uids {
+                conn.execute(
+                    "DELETE FROM locations WHERE folder_id = ?1 AND uid = ?2",
+                    params![folder_id, uid],
+                )?;
+            }
+        }
+        if !unverified.is_empty() {
+            let n = unverified.len();
+            self.save_payload(op_id, &OpPayload::Delete { copies: unverified })?;
+            return Err(Error::new(
+                ErrorKind::Integrity,
+                format!("{n} server copies kept: the local copy could not be verified"),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn replay_move(
+        &self,
+        session: &mut Session,
+        account: &Account,
+        copies: &[ServerCopy],
+        to: &str,
+        caps: Caps,
+    ) -> Result<()> {
+        let mut by_folder: BTreeMap<String, Vec<&ServerCopy>> = BTreeMap::new();
+        for c in copies {
+            by_folder.entry(c.folder.clone()).or_default().push(c);
+        }
+        let to_enc = mutf7::encode(to);
+        for (path, items) in by_folder {
+            let mb = select(session, &path).await?;
+            let uids: Vec<u32> = items
+                .iter()
+                .filter(|c| mb.uid_validity == Some(c.uidvalidity))
+                .map(|c| c.uid)
+                .collect();
+            for chunk in uids.chunks(UID_CHUNK) {
+                let set = uid_set(chunk);
+                if caps.mv {
+                    cmd("MOVE", session.uid_mv(&set, &to_enc)).await?;
+                } else {
+                    cmd("COPY", session.uid_copy(&set, &to_enc)).await?;
+                    uid_store(session, chunk, "+FLAGS.SILENT (\\Deleted)").await?;
+                    if caps.uidplus {
+                        uid_expunge(session, chunk).await?;
+                    }
+                }
+            }
+            // The copies in the target folder are linked by the folder
+            // sync that follows.
+            let folder_id = self.folder_id(&account.id, &path)?;
+            let conn = self.db().conn();
+            for uid in &uids {
+                conn.execute(
+                    "DELETE FROM locations WHERE folder_id = ?1 AND uid = ?2",
+                    params![folder_id, uid],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Look for an uploaded message among UIDs from `from` on, by size and
+    /// then by hash.
+    async fn find_uploaded(
+        &self,
+        session: &mut Session,
+        from: u32,
+        hash: &str,
+        size: u64,
+    ) -> Result<Option<(u32, ServerFlags)>> {
+        cmd("NOOP", session.noop()).await?;
+        let list = uid_fetch(session, &format!("{from}:*"), "(UID RFC822.SIZE)", "FETCH").await?;
+        let candidates: Vec<u32> = list
+            .iter()
+            .filter(|f| f.uid.is_some_and(|u| u >= from) && u64::from(f.size.unwrap_or(0)) == size)
+            .filter_map(|f| f.uid)
+            .collect();
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let bodies = uid_fetch(
+            session,
+            &uid_set(&candidates),
+            "(UID FLAGS BODY.PEEK[])",
+            "FETCH",
+        )
+        .await?;
+        Ok(bodies.iter().find_map(|f| {
+            let body = f.body()?;
+            let uid = f.uid?;
+            (hash_bytes(&canonicalize(body)) == hash).then(|| (uid, ServerFlags::from_fetch(f)))
+        }))
+    }
+
+    async fn replay_upload(
+        &self,
+        session: &mut Session,
+        account: &Account,
+        op: &PendingOp,
+    ) -> Result<()> {
+        let OpPayload::Upload {
+            message,
+            hash,
+            folder,
+            unkeep,
+            uid_next,
+        } = op.payload.clone()
+        else {
+            unreachable!("upload op")
+        };
+        let folder_id = self.folder_id(&account.id, &folder)?;
+        let raw = self.store().get(&hash)?;
+        if hash_bytes(&raw) != hash {
+            return Err(Error::new(
+                ErrorKind::Integrity,
+                "the local copy does not match its hash",
+            ));
+        }
+        let size = raw.len() as u64;
+        let mb = select(session, &folder).await?;
+        // An earlier attempt may have reached the server before the
+        // connection broke.
+        let mut found = match uid_next {
+            Some(from) => self.find_uploaded(session, from, &hash, size).await?,
+            None => None,
+        };
+        if found.is_none() {
+            let from = mb.uid_next.unwrap_or(1);
+            self.save_payload(
+                op.id,
+                &OpPayload::Upload {
+                    message,
+                    hash: hash.clone(),
+                    folder: folder.clone(),
+                    unkeep,
+                    uid_next: Some(from),
+                },
+            )?;
+            let flags = {
+                let conn = self.db().conn();
+                let (seen, flagged, answered, draft): (bool, bool, bool, bool) = conn.query_row(
+                    "SELECT is_read, is_flagged, is_answered, is_draft FROM messages WHERE id = ?1",
+                    [message],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?;
+                ServerFlags {
+                    flags: Flags {
+                        seen,
+                        flagged,
+                        answered,
+                        draft,
+                    },
+                    keywords: Vec::new(),
+                }
+                .text()
+            };
+            cmd(
+                "APPEND",
+                session.append(
+                    mutf7::encode(&folder),
+                    Some(&format!("({flags})")),
+                    None,
+                    &raw,
+                ),
+            )
+            .await?;
+            if self.faults().fail_after_append {
+                return Err(network("injected fault after APPEND"));
+            }
+            found = self.find_uploaded(session, from, &hash, size).await?;
+        }
+        let Some((uid, sf)) = found else {
+            return Err(Error::new(
+                ErrorKind::Integrity,
+                "the uploaded message was not found on the server; the local copy is kept",
+            ));
+        };
+        let conn = self.db().conn();
+        conn.execute(
+            "INSERT OR REPLACE INTO locations (message_id, folder_id, uid, flags) VALUES (?1, ?2, ?3, ?4)",
+            params![message, folder_id, uid, sf.text()],
+        )?;
+        if unkeep {
+            conn.execute("UPDATE messages SET kept = 0 WHERE id = ?1", [message])?;
+        }
+        Ok(())
+    }
+
+    // ----- Queueing moves -----
+
+    fn query_ids(&self, query_text: &str) -> Result<Vec<i64>> {
+        let q = query::parse(query_text)?;
+        if q.group.is_some() || q.sort.is_some() {
+            return Err(Error::invalid("group: and sort: do not apply here"));
+        }
+        self.matching_ids(&Query {
+            filter: q.filter,
+            group: None,
+            sort: None,
+        })
+    }
+
+    /// Server copies of the given messages, all accounts.
+    fn server_copies(conn: &Connection, ids: &[i64]) -> Result<Vec<(String, ServerCopy)>> {
+        Ok(conn
+            .prepare(
+                "SELECT f.account_id, l.message_id, f.path, l.uid, f.uidvalidity
+                 FROM locations l JOIN folders f ON f.id = l.folder_id
+                 WHERE l.message_id IN (SELECT value FROM json_each(?1)) ORDER BY f.account_id, l.message_id",
+            )?
+            .query_map([ids_json(ids)], |r| {
+                Ok((
+                    r.get(0)?,
+                    ServerCopy {
+                        message: r.get(1)?,
+                        folder: r.get(2)?,
+                        uid: r.get::<_, i64>(3)? as u32,
+                        uidvalidity: r.get::<_, Option<i64>>(4)?.unwrap_or(0) as u32,
+                    },
+                ))
+            })?
+            .collect::<std::result::Result<_, _>>()?)
+    }
+
+    fn queue_deletions(&self, conn: &Connection, copies: Vec<(String, ServerCopy)>) -> Result<()> {
+        let mut by_account: BTreeMap<String, Vec<ServerCopy>> = BTreeMap::new();
+        for (a, c) in copies {
+            by_account.entry(a).or_default().push(c);
+        }
+        for (account, copies) in by_account {
+            insert_op(conn, &account, &OpPayload::Delete { copies })?;
+        }
+        Ok(())
+    }
+
+    /// Keep the matching messages on this device and remove them from the
+    /// server. Each message's stored copy is verified and marked kept now;
+    /// the server copies are deleted at the next sync, after verifying
+    /// again.
+    pub fn move_to_device(&self, query_text: &str, dry_run: bool) -> Result<MoveReport> {
+        let ids = self.query_ids(query_text)?;
+        let mut report = MoveReport {
+            dry_run,
+            matched: ids.len() as u64,
+            ..Default::default()
+        };
+        let mut conn = self.db().conn();
+        let copies = Self::server_copies(&conn, &ids)?;
+        let on_server: HashSet<i64> = copies.iter().map(|c| c.1.message).collect();
+        let rows: Vec<(i64, Option<String>, i64)> = conn
+            .prepare(
+                "SELECT id, hash, size FROM messages WHERE id IN (SELECT value FROM json_each(?1))",
+            )?
+            .query_map([ids_json(&ids)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut ok = Vec::new();
+        for (id, hash, size) in rows {
+            if !on_server.contains(&id) {
+                report.unchanged += 1;
+                continue;
+            }
+            match hash {
+                Some(h) if self.store().verify(&h).is_ok() => {
+                    ok.push(id);
+                    report.bytes += size.max(0) as u64;
+                }
+                _ => report.not_verified += 1,
+            }
+        }
+        let ok_set: HashSet<i64> = ok.iter().copied().collect();
+        let copies: Vec<(String, ServerCopy)> = copies
+            .into_iter()
+            .filter(|c| ok_set.contains(&c.1.message))
+            .collect();
+        report.messages = ok.len() as u64;
+        report.server_copies = copies.len() as u64;
+        if dry_run || ok.is_empty() {
+            return Ok(report);
+        }
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE messages SET kept = 1 WHERE id IN (SELECT value FROM json_each(?1))",
+            [ids_json(&ok)],
+        )?;
+        self.queue_deletions(&tx, copies)?;
+        tx.commit()?;
+        Ok(report)
+    }
+
+    /// Delete the matching messages from the server. Their local copies
+    /// are kept and go to the trash, so they can be restored until the
+    /// trash is emptied.
+    pub fn delete_from_server(&self, query_text: &str, dry_run: bool) -> Result<MoveReport> {
+        let ids = self.query_ids(query_text)?;
+        let mut report = MoveReport {
+            dry_run,
+            matched: ids.len() as u64,
+            ..Default::default()
+        };
+        let mut conn = self.db().conn();
+        let copies = Self::server_copies(&conn, &ids)?;
+        let on_server: HashSet<i64> = copies.iter().map(|c| c.1.message).collect();
+        let rows: Vec<(i64, Option<String>, i64)> = conn
+            .prepare(
+                "SELECT id, hash, size FROM messages WHERE id IN (SELECT value FROM json_each(?1))",
+            )?
+            .query_map([ids_json(&ids)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut ok = Vec::new();
+        for (id, hash, size) in rows {
+            if !on_server.contains(&id) {
+                report.unchanged += 1;
+                continue;
+            }
+            match hash {
+                Some(h) if self.store().verify(&h).is_ok() => {
+                    ok.push(id);
+                    report.bytes += size.max(0) as u64;
+                }
+                _ => report.not_verified += 1,
+            }
+        }
+        let ok_set: HashSet<i64> = ok.iter().copied().collect();
+        let copies: Vec<(String, ServerCopy)> = copies
+            .into_iter()
+            .filter(|c| ok_set.contains(&c.1.message))
+            .collect();
+        report.messages = ok.len() as u64;
+        report.server_copies = copies.len() as u64;
+        if dry_run || ok.is_empty() {
+            return Ok(report);
+        }
+        let now = crate::time::now();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE messages SET kept = 1, trashed_at = coalesce(trashed_at, ?2), trashed_reason = NULL
+             WHERE id IN (SELECT value FROM json_each(?1))",
+            params![ids_json(&ok), now],
+        )?;
+        self.queue_deletions(&tx, copies)?;
+        crate::bulk::record_action(
+            &tx,
+            &crate::bulk::BulkAction::Trash,
+            "deleted from server",
+            &ok,
+            report.bytes,
+        )?;
+        tx.commit()?;
+        Ok(report)
+    }
+
+    /// Put the matching messages on the server, in `folder` of `account`.
+    /// Messages already on that account only stop being kept here;
+    /// others are uploaded, and their local copy becomes cache once the
+    /// server has them.
+    pub fn move_to_server(
+        &self,
+        query_text: &str,
+        account: &str,
+        folder: &str,
+        dry_run: bool,
+    ) -> Result<MoveReport> {
+        let ids = self.query_ids(query_text)?;
+        let mut conn = self.db().conn();
+        load_account(&conn, account)?;
+        let selectable: Option<bool> = conn
+            .query_row(
+                "SELECT selectable FROM folders WHERE account_id = ?1 AND path = ?2",
+                params![account, folder],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if selectable != Some(true) {
+            return Err(Error::not_found(format!(
+                "folder {folder} (sync the account first)"
+            )));
+        }
+        let mut report = MoveReport {
+            dry_run,
+            matched: ids.len() as u64,
+            ..Default::default()
+        };
+        let rows: Vec<(i64, Option<String>, i64, bool, bool)> = conn
+            .prepare(
+                "SELECT m.id, m.hash, m.size, m.kept,
+                        EXISTS (SELECT 1 FROM locations l JOIN folders f ON f.id = l.folder_id
+                                WHERE l.message_id = m.id AND f.account_id = ?2)
+                 FROM messages m WHERE m.id IN (SELECT value FROM json_each(?1))",
+            )?
+            .query_map(params![ids_json(&ids), account], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut unkeep = Vec::new();
+        let mut uploads = Vec::new();
+        for (id, hash, size, kept, on_account) in rows {
+            if !kept {
+                report.unchanged += 1;
+            } else if on_account {
+                unkeep.push(id);
+            } else {
+                match hash {
+                    Some(h) if self.store().verify(&h).is_ok() => {
+                        report.bytes += size.max(0) as u64;
+                        uploads.push((id, h));
+                    }
+                    _ => report.not_verified += 1,
+                }
+            }
+        }
+        report.messages = (unkeep.len() + uploads.len()) as u64;
+        report.server_copies = uploads.len() as u64;
+        if dry_run || report.messages == 0 {
+            return Ok(report);
+        }
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE messages SET kept = 0 WHERE id IN (SELECT value FROM json_each(?1))",
+            [ids_json(&unkeep)],
+        )?;
+        for (message, hash) in uploads {
+            insert_op(
+                &tx,
+                account,
+                &OpPayload::Upload {
+                    message,
+                    hash,
+                    folder: folder.to_string(),
+                    unkeep: true,
+                    uid_next: None,
+                },
+            )?;
+        }
+        tx.commit()?;
+        Ok(report)
+    }
+
+    /// Move the matching messages' server copies in `account` to `folder`.
+    pub fn move_on_server(
+        &self,
+        query_text: &str,
+        account: &str,
+        folder: &str,
+        dry_run: bool,
+    ) -> Result<MoveReport> {
+        let ids = self.query_ids(query_text)?;
+        let conn = self.db().conn();
+        load_account(&conn, account)?;
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM folders WHERE account_id = ?1 AND path = ?2 AND selectable = 1)",
+            params![account, folder],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Err(Error::not_found(format!(
+                "folder {folder} (sync the account first)"
+            )));
+        }
+        let copies: Vec<ServerCopy> = Self::server_copies(&conn, &ids)?
+            .into_iter()
+            .filter(|(a, c)| a == account && c.folder != folder)
+            .map(|(_, c)| c)
+            .collect();
+        let moved: HashSet<i64> = copies.iter().map(|c| c.message).collect();
+        let bytes: i64 = conn.query_row(
+            "SELECT coalesce(sum(size), 0) FROM messages WHERE id IN (SELECT value FROM json_each(?1))",
+            [ids_json(&moved.iter().copied().collect::<Vec<_>>())],
+            |r| r.get(0),
+        )?;
+        let report = MoveReport {
+            dry_run,
+            matched: ids.len() as u64,
+            messages: moved.len() as u64,
+            server_copies: copies.len() as u64,
+            bytes: bytes.max(0) as u64,
+            unchanged: (ids.len() - moved.len()) as u64,
+            not_verified: 0,
+        };
+        if !dry_run && !copies.is_empty() {
+            insert_op(
+                &conn,
+                account,
+                &OpPayload::Move {
+                    copies,
+                    to: folder.to_string(),
+                },
+            )?;
+        }
+        Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn payload_round_trip() {
+        let p = OpPayload::Upload {
+            message: 3,
+            hash: "ab".into(),
+            folder: "INBOX".into(),
+            unkeep: true,
+            uid_next: None,
+        };
+        let s = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<OpPayload>(&s).unwrap(), p);
+        assert!(s.contains("\"op\":\"upload\""));
+    }
+
+    #[test]
+    fn flag_text_is_canonical() {
+        let sf = ServerFlags {
+            flags: Flags {
+                seen: true,
+                flagged: true,
+                answered: false,
+                draft: false,
+            },
+            keywords: vec!["$label1".into()],
+        };
+        assert_eq!(sf.text(), "\\Flagged \\Seen $label1");
+    }
+}

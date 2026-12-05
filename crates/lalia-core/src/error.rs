@@ -19,6 +19,12 @@ pub enum ErrorKind {
     Auth,
     Integrity,
     Unsupported,
+    /// The OS keyring could not be used.
+    Keyring,
+    /// TLS failed: bad certificate, pin mismatch, handshake error.
+    Tls,
+    /// The server refused a command (IMAP NO or BAD, SMTP error reply).
+    Server,
 }
 
 impl fmt::Display for ErrorKind {

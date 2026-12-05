@@ -76,6 +76,23 @@ enum Cmd {
     /// Empty the trash.
     #[command(subcommand)]
     Trash(TrashCmd),
+    /// Mail accounts. Passwords go to the OS keyring.
+    #[command(subcommand)]
+    Accounts(AccountsCmd),
+    /// Sync with the IMAP server: one account, or all.
+    Sync {
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// List an account's folders.
+    Folders { account: String },
+    /// Server changes waiting to be sent: list, retry failed, cancel.
+    #[command(subcommand)]
+    Ops(OpsCmd),
+    /// Move mail between this device and the server. Changes on the
+    /// server are queued and carried out at the next sync.
+    #[command(subcommand, name = "move")]
+    Move(MoveCmd),
     /// Show or change settings.
     #[command(subcommand)]
     Settings(SettingsCmd),
@@ -367,6 +384,162 @@ enum AttachmentsCmd {
         #[arg(long, default_value_t = 1000)]
         limit: u64,
     },
+}
+
+#[derive(clap::Args)]
+struct AccountArgs {
+    /// Mail address.
+    #[arg(long)]
+    email: String,
+    /// Display name. Default: the address.
+    #[arg(long, default_value = "")]
+    name: String,
+    /// Login name. Default: the address.
+    #[arg(long, default_value = "")]
+    username: String,
+    #[arg(long)]
+    imap_host: Option<String>,
+    #[arg(long, default_value_t = 993)]
+    imap_port: u16,
+    /// tls, starttls, or none (only for servers on this machine).
+    #[arg(long, default_value = "tls", value_parser = parse_security)]
+    imap_security: lalia_api::Security,
+    #[arg(long)]
+    smtp_host: Option<String>,
+    #[arg(long, default_value_t = 465)]
+    smtp_port: u16,
+    #[arg(long, default_value = "tls", value_parser = parse_security)]
+    smtp_security: lalia_api::Security,
+    /// SHA-256 of a self-signed server certificate to trust.
+    #[arg(long)]
+    tls_pin: Option<String>,
+    /// Read the password from the first line of standard input. It is
+    /// never taken from the command line.
+    #[arg(long)]
+    password_stdin: bool,
+}
+
+#[derive(Subcommand)]
+enum AccountsCmd {
+    List,
+    Show {
+        id: String,
+    },
+    Add {
+        #[command(flatten)]
+        args: AccountArgs,
+    },
+    /// Change an account. Settings not given are reset to their defaults,
+    /// except the password, which is kept unless --password-stdin is given.
+    Set {
+        id: String,
+        #[command(flatten)]
+        args: AccountArgs,
+    },
+    /// Remove an account. Mail only on its server goes to the trash; the
+    /// server is not touched.
+    Delete {
+        id: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Log in to check the settings. Prints the number of folders.
+    Test {
+        id: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum OpsCmd {
+    List {
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// Queue failed changes again.
+    Retry {
+        #[arg(long)]
+        account: Option<String>,
+    },
+    Cancel {
+        id: i64,
+    },
+}
+
+#[derive(Subcommand)]
+enum MoveCmd {
+    /// Keep matching mail on this device and remove it from the server
+    /// (after verifying the local copy).
+    Device {
+        query: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Put matching mail kept on this device on a server folder.
+    Server {
+        query: String,
+        #[arg(long)]
+        account: String,
+        #[arg(long, default_value = "INBOX")]
+        folder: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Move matching mail to another folder of the same account.
+    Folder {
+        query: String,
+        #[arg(long)]
+        account: String,
+        #[arg(long)]
+        folder: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Delete matching mail from the server; the local copy goes to the
+    /// trash.
+    Delete {
+        query: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+fn parse_security(s: &str) -> Result<lalia_api::Security, String> {
+    match s {
+        "tls" => Ok(lalia_api::Security::Tls),
+        "starttls" => Ok(lalia_api::Security::Starttls),
+        "none" => Ok(lalia_api::Security::None),
+        _ => Err("expected tls, starttls or none".into()),
+    }
+}
+
+fn account_input(id: Option<String>, a: AccountArgs) -> Result<lalia_api::AccountInput> {
+    let password = if a.password_stdin {
+        let mut line = String::new();
+        std::io::stdin()
+            .read_line(&mut line)
+            .context("read the password")?;
+        Some(line.trim_end_matches(['\r', '\n']).to_string())
+    } else {
+        None
+    };
+    let server = |h: Option<String>, port, security| {
+        h.map(|host| lalia_api::ServerSettings {
+            host,
+            port,
+            security,
+        })
+    };
+    Ok(lalia_api::AccountInput {
+        id,
+        name: a.name,
+        email: a.email,
+        imap: server(a.imap_host, a.imap_port, a.imap_security),
+        smtp: server(a.smtp_host, a.smtp_port, a.smtp_security),
+        username: a.username,
+        auth_method: Default::default(),
+        tls_pin: a.tls_pin,
+        password,
+    })
 }
 
 #[derive(Subcommand)]
@@ -844,6 +1017,73 @@ async fn run(cli: Cli) -> Result<()> {
                     path: out.to_string_lossy().into_owned(),
                 },
                 AttachmentsCmd::Thumbnails { limit } => Command::MakeThumbnails { limit },
+            };
+            dispatch_print(&core, cmd).await?;
+        }
+        Cmd::Accounts(cmd) => {
+            let core = open_core(cli.data_dir)?;
+            let cmd = match cmd {
+                AccountsCmd::List => Command::ListAccounts,
+                AccountsCmd::Show { id } => Command::GetAccount { id },
+                AccountsCmd::Add { args } => Command::SaveAccount(account_input(None, args)?),
+                AccountsCmd::Set { id, args } => {
+                    Command::SaveAccount(account_input(Some(id), args)?)
+                }
+                AccountsCmd::Delete { id, dry_run } => Command::DeleteAccount { id, dry_run },
+                AccountsCmd::Test { id } => Command::TestAccount { id },
+            };
+            dispatch_print(&core, cmd).await?;
+        }
+        Cmd::Sync { account } => {
+            let core = open_core(cli.data_dir)?;
+            let r = dispatch(&core, Command::Sync { account }).await?;
+            let failed = matches!(&r, Response::Sync(v) if v.iter().any(|o| o.error.is_some()));
+            let v = serde_json::to_value(&r)?;
+            print_json(&v["data"])?;
+            if failed {
+                bail!("sync failed for at least one account");
+            }
+        }
+        Cmd::Folders { account } => {
+            let core = open_core(cli.data_dir)?;
+            dispatch_print(&core, Command::ListFolders { account }).await?;
+        }
+        Cmd::Ops(cmd) => {
+            let core = open_core(cli.data_dir)?;
+            let cmd = match cmd {
+                OpsCmd::List { account } => Command::ListPendingOps { account },
+                OpsCmd::Retry { account } => Command::RetryPendingOps { account },
+                OpsCmd::Cancel { id } => Command::CancelPendingOp { id },
+            };
+            dispatch_print(&core, cmd).await?;
+        }
+        Cmd::Move(cmd) => {
+            let core = open_core(cli.data_dir)?;
+            let cmd = match cmd {
+                MoveCmd::Device { query, dry_run } => Command::MoveToDevice { query, dry_run },
+                MoveCmd::Server {
+                    query,
+                    account,
+                    folder,
+                    dry_run,
+                } => Command::MoveToServer {
+                    query,
+                    account,
+                    folder,
+                    dry_run,
+                },
+                MoveCmd::Folder {
+                    query,
+                    account,
+                    folder,
+                    dry_run,
+                } => Command::MoveOnServer {
+                    query,
+                    account,
+                    folder,
+                    dry_run,
+                },
+                MoveCmd::Delete { query, dry_run } => Command::DeleteFromServer { query, dry_run },
             };
             dispatch_print(&core, cmd).await?;
         }

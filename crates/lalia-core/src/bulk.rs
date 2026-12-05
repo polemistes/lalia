@@ -13,6 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::query::{self, Expr, Field, Query};
+use crate::sync::queue_flags;
 use crate::{Core, Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,12 +192,30 @@ impl Core {
         }
         let now = crate::time::now();
         match &req.action {
-            BulkAction::Trash => set_column(&tx, &changed, &format!("trashed_at = {now}"))?,
-            BulkAction::Restore => set_column(&tx, &changed, "trashed_at = NULL")?,
-            BulkAction::MarkRead => set_column(&tx, &changed, "is_read = 1")?,
-            BulkAction::MarkUnread => set_column(&tx, &changed, "is_read = 0")?,
-            BulkAction::Flag => set_column(&tx, &changed, "is_flagged = 1")?,
-            BulkAction::Unflag => set_column(&tx, &changed, "is_flagged = 0")?,
+            BulkAction::Trash => set_column(
+                &tx,
+                &changed,
+                &format!("trashed_at = {now}, trashed_reason = NULL"),
+            )?,
+            BulkAction::Restore => {
+                set_column(&tx, &changed, "trashed_at = NULL, trashed_reason = NULL")?
+            }
+            BulkAction::MarkRead => {
+                set_column(&tx, &changed, "is_read = 1")?;
+                queue_flags(&tx, &changed, &["\\Seen"], &[])?;
+            }
+            BulkAction::MarkUnread => {
+                set_column(&tx, &changed, "is_read = 0")?;
+                queue_flags(&tx, &changed, &[], &["\\Seen"])?;
+            }
+            BulkAction::Flag => {
+                set_column(&tx, &changed, "is_flagged = 1")?;
+                queue_flags(&tx, &changed, &["\\Flagged"], &[])?;
+            }
+            BulkAction::Unflag => {
+                set_column(&tx, &changed, "is_flagged = 0")?;
+                queue_flags(&tx, &changed, &[], &["\\Flagged"])?;
+            }
             BulkAction::AssignCategory { .. } => {
                 crate::categories::assign(&tx, cat.as_deref().expect("resolved"), &changed)?;
             }
@@ -237,7 +256,7 @@ impl Core {
         let (changed, size) = match &rec.action {
             BulkAction::Trash => {
                 let c = filter_ids(&tx, &all, "m.trashed_at IS NOT NULL")?;
-                set_column(&tx, &c.0, "trashed_at = NULL")?;
+                set_column(&tx, &c.0, "trashed_at = NULL, trashed_reason = NULL")?;
                 c
             }
             BulkAction::Restore => {
@@ -248,21 +267,25 @@ impl Core {
             BulkAction::MarkRead => {
                 let c = filter_ids(&tx, &all, "m.is_read = 1")?;
                 set_column(&tx, &c.0, "is_read = 0")?;
+                queue_flags(&tx, &c.0, &[], &["\\Seen"])?;
                 c
             }
             BulkAction::MarkUnread => {
                 let c = filter_ids(&tx, &all, "m.is_read = 0")?;
                 set_column(&tx, &c.0, "is_read = 1")?;
+                queue_flags(&tx, &c.0, &["\\Seen"], &[])?;
                 c
             }
             BulkAction::Flag => {
                 let c = filter_ids(&tx, &all, "m.is_flagged = 1")?;
                 set_column(&tx, &c.0, "is_flagged = 0")?;
+                queue_flags(&tx, &c.0, &[], &["\\Flagged"])?;
                 c
             }
             BulkAction::Unflag => {
                 let c = filter_ids(&tx, &all, "m.is_flagged = 0")?;
                 set_column(&tx, &c.0, "is_flagged = 1")?;
+                queue_flags(&tx, &c.0, &["\\Flagged"], &[])?;
                 c
             }
             BulkAction::AssignCategory { category } => {

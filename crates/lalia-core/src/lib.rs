@@ -4,6 +4,7 @@
 //! Lalia's core library. All program logic lives here; the UI and the CLI
 //! only call into it through `lalia-api`.
 
+pub mod accounts;
 pub mod attachments;
 pub mod bulk;
 pub mod categories;
@@ -11,17 +12,21 @@ pub mod contacts;
 pub mod db;
 pub mod duplicates;
 pub mod error;
+pub mod imap;
 pub mod import;
 pub mod mail;
 pub mod paths;
 pub mod query;
+pub mod secrets;
 pub mod settings;
 pub mod store;
+pub mod sync;
 pub mod time;
 pub mod vcard;
 pub mod views;
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 pub use error::{Error, ErrorKind, Result};
 
@@ -30,6 +35,8 @@ pub struct Core {
     data_dir: PathBuf,
     db: db::Db,
     store: store::Store,
+    secrets: Arc<dyn secrets::SecretStore>,
+    faults: Mutex<sync::Faults>,
 }
 
 /// Counts that describe the state of a data directory.
@@ -45,6 +52,14 @@ pub struct Status {
 impl Core {
     /// Open the data directory, creating it and running migrations if needed.
     pub fn open(data_dir: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with_secrets(data_dir, secrets::default_store()?)
+    }
+
+    /// Open with a given secret store (tests use an in-memory one).
+    pub fn open_with_secrets(
+        data_dir: impl AsRef<Path>,
+        secrets: Arc<dyn secrets::SecretStore>,
+    ) -> Result<Self> {
         let data_dir = data_dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&data_dir)
             .map_err(|e| Error::io(format!("create data directory {}", data_dir.display()), e))?;
@@ -54,6 +69,8 @@ impl Core {
             data_dir,
             db,
             store,
+            secrets,
+            faults: Mutex::new(sync::Faults::default()),
         };
         core.ensure_builtin_views()?;
         Ok(core)
@@ -69,6 +86,10 @@ impl Core {
 
     pub fn store(&self) -> &store::Store {
         &self.store
+    }
+
+    pub fn secrets(&self) -> &dyn secrets::SecretStore {
+        self.secrets.as_ref()
     }
 
     pub fn status(&self) -> Result<Status> {

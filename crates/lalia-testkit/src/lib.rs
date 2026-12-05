@@ -8,5 +8,6 @@
 pub mod dovecot;
 pub mod fixtures;
 pub mod imap_fill;
+pub mod proxy;
 pub mod rng;
 pub mod smtp_sink;

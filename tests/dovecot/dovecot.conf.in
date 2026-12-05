@@ -60,14 +60,14 @@ namespace inbox {
   }
 }
 
-ssl = no
+@SSL@
 
 service imap-login {
   inet_listener imap {
     port = @IMAP_PORT@
   }
   inet_listener imaps {
-    port = 0
+    port = @IMAPS_PORT@
   }
   chroot =
 }

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::search::{QueryAst, SearchResult, SearchTarget, View, ViewInput};
+use lalia_core::accounts::{Account, AccountInput, AccountRemoval};
 use lalia_core::attachments::{SavedAttachment, ThumbnailReport};
 use lalia_core::bulk::{BulkRecord, BulkRequest, BulkResult, PurgeReport};
 use lalia_core::categories::{
@@ -19,6 +20,7 @@ use lalia_core::contacts::{
 };
 use lalia_core::duplicates::{DuplicateOptions, DuplicateReport};
 use lalia_core::settings::Settings;
+use lalia_core::sync::{Folder, MoveReport, PendingOp, SyncReport};
 
 /// A request to the core. Wire format: `{"cmd": "<name>", "args": {...}}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -270,6 +272,86 @@ pub enum Command {
         #[serde(default)]
         replace: bool,
     },
+    ListAccounts,
+    GetAccount {
+        id: String,
+    },
+    /// Create or update an account. The password goes to the OS keyring.
+    SaveAccount(AccountInput),
+    /// Remove an account. Mail only on its server goes to the trash; the
+    /// server is not touched.
+    DeleteAccount {
+        id: String,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// Log in to check the settings; returns the number of folders.
+    TestAccount {
+        id: String,
+    },
+    /// Sync one account, or all.
+    Sync {
+        #[serde(default)]
+        #[ts(optional)]
+        account: Option<String>,
+    },
+    ListFolders {
+        account: String,
+    },
+    /// Server changes waiting to be sent or that failed.
+    ListPendingOps {
+        #[serde(default)]
+        #[ts(optional)]
+        account: Option<String>,
+    },
+    RetryPendingOps {
+        #[serde(default)]
+        #[ts(optional)]
+        account: Option<String>,
+    },
+    CancelPendingOp {
+        id: i64,
+    },
+    /// Keep matching mail on this device and remove it from the server.
+    MoveToDevice {
+        query: String,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// Put matching mail kept on this device on a server folder.
+    MoveToServer {
+        query: String,
+        account: String,
+        folder: String,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// Move matching mail between folders of one account.
+    MoveOnServer {
+        query: String,
+        account: String,
+        folder: String,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// Delete matching mail from the server; the local copy goes to the
+    /// trash.
+    DeleteFromServer {
+        query: String,
+        #[serde(default)]
+        dry_run: bool,
+    },
+}
+
+/// The result of syncing one account.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SyncOutcome {
+    pub account_id: String,
+    #[ts(optional)]
+    pub report: Option<SyncReport>,
+    #[ts(optional)]
+    pub error: Option<ApiError>,
 }
 
 fn default_limit() -> u64 {
@@ -325,6 +407,13 @@ pub enum Response {
     ContactSuggestions(Vec<ContactSuggestion>),
     Harvest(HarvestReport),
     VcardImport(VcardImportReport),
+    Accounts(Vec<Account>),
+    Account(Account),
+    AccountRemoval(AccountRemoval),
+    Sync(Vec<SyncOutcome>),
+    Folders(Vec<Folder>),
+    PendingOps(Vec<PendingOp>),
+    Move(MoveReport),
     /// How many items a command changed.
     Count {
         count: u64,
@@ -460,6 +549,9 @@ pub enum ErrorKind {
     Auth,
     Integrity,
     Unsupported,
+    Keyring,
+    Tls,
+    Server,
     Internal,
 }
 
@@ -491,6 +583,9 @@ impl From<lalia_core::Error> for ApiError {
             K::Auth => ErrorKind::Auth,
             K::Integrity => ErrorKind::Integrity,
             K::Unsupported => ErrorKind::Unsupported,
+            K::Keyring => ErrorKind::Keyring,
+            K::Tls => ErrorKind::Tls,
+            K::Server => ErrorKind::Server,
         };
         Self {
             kind,

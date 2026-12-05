@@ -551,3 +551,118 @@ fn contacts_from_cli() {
     ])));
     assert!(v["total"].as_u64().unwrap() > 0);
 }
+
+#[test]
+fn accounts_sync_and_moves_from_cli() {
+    use lalia_testkit::dovecot::{Dovecot, User};
+    use lalia_testkit::fixtures::{Config, generate};
+    use std::io::Write;
+
+    let user = User::new("clitester", "cli-test-password");
+    let Some(dv) = Dovecot::start_or_skip(std::slice::from_ref(&user)) else {
+        return;
+    };
+    let fx = generate(&Config {
+        count: 40,
+        seed: 31,
+        large_every: 0,
+    });
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let mut s = lalia_testkit::imap_fill::login(&dv.host, dv.port, &user.name, &user.password)
+            .await
+            .unwrap();
+        lalia_testkit::imap_fill::fill(&mut s, &fx).await.unwrap();
+        s.logout().await.unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("data");
+    let secrets = dir.path().join("secrets.json");
+    let cmd = || {
+        let mut c = lalia();
+        c.env("LALIA_TEST_SECRETS_FILE", &secrets)
+            .arg("--data-dir")
+            .arg(&d);
+        c
+    };
+
+    // The password comes from stdin, never from the arguments.
+    let mut child = cmd()
+        .args(["accounts", "add", "--email", "clitester@example.org"])
+        .args(["--username", "clitester", "--imap-host", "127.0.0.1"])
+        .args([
+            "--imap-port",
+            &dv.port.to_string(),
+            "--imap-security",
+            "none",
+        ])
+        .arg("--password-stdin")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"cli-test-password\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["has_password"], true);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("cli-test-password"));
+    let id = v["id"].as_str().unwrap().to_string();
+
+    assert!(
+        run_ok(cmd().args(["accounts", "test", &id]))
+            .trim()
+            .parse::<u64>()
+            .unwrap()
+            > 0
+    );
+    let out = run_ok(cmd().arg("sync"));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v[0]["report"]["new_messages"].as_u64().unwrap() > 0, "{v}");
+    let out = run_ok(cmd().args(["folders", &id]));
+    assert!(out.contains("\"INBOX\""));
+
+    let out = run_ok(cmd().args(["move", "device", "folder:INBOX", "--dry-run"]));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let n = v["messages"].as_u64().unwrap();
+    assert!(n > 0);
+    run_ok(cmd().args(["move", "device", "folder:INBOX"]));
+    let out = run_ok(cmd().args(["ops", "list"]));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&out)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    run_ok(cmd().args(["sync", "--account", &id]));
+    let out = run_ok(cmd().args(["search", "location:device-only", "--limit", "0"]));
+    assert!(out.contains(&format!("{n} matching")), "{out}");
+    run_ok(cmd().args([
+        "move",
+        "server",
+        "location:device-only",
+        "--account",
+        &id,
+        "--folder",
+        "Archive",
+    ]));
+    run_ok(cmd().args(["sync"]));
+    let out = run_ok(cmd().args(["search", "location:device-only", "--limit", "0"]));
+    assert!(out.contains("0 matching"), "{out}");
+    let out = run_ok(cmd().args(["search", "folder:Archive", "--limit", "0"]));
+    let archived: u64 = out.split_whitespace().next().unwrap().parse().unwrap();
+    assert!(archived >= n, "{out}");
+    let out = run_ok(cmd().args(["accounts", "delete", &id, "--dry-run"]));
+    assert!(out.contains("to_trash"));
+}
