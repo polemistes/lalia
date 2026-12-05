@@ -28,7 +28,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::accounts::{Account, load_account};
-use crate::imap::{self, Session, cmd, mutf7, uid_set};
+use crate::imap::{self, Session, cmd, uid_set};
+use crate::mail::mutf7;
 use crate::mail::{Added, Flags, NewMessage, add_message, canonicalize};
 use crate::query::{self, Query};
 use crate::store::hash_bytes;
@@ -591,7 +592,7 @@ impl Core {
         let tx = conn.transaction()?;
         let mut seen = HashSet::new();
         for n in &names {
-            let path = mutf7::decode(n.name());
+            let path = mutf7::decode(n.name()).unwrap_or_else(|| n.name().to_string());
             let selectable = !n.attributes().iter().any(|a| {
                 matches!(a, NameAttribute::NoSelect)
                     || matches!(a, NameAttribute::Extension(e) if e.eq_ignore_ascii_case("\\NonExistent"))

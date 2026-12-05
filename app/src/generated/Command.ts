@@ -3,9 +3,11 @@ import type { AccountInput } from "./AccountInput";
 import type { BulkRequest } from "./BulkRequest";
 import type { CategoryInput } from "./CategoryInput";
 import type { ContactInput } from "./ContactInput";
+import type { Draft } from "./Draft";
 import type { DuplicateOptions } from "./DuplicateOptions";
 import type { ImportKind } from "./ImportKind";
 import type { QueryAst } from "./QueryAst";
+import type { ReplyKind } from "./ReplyKind";
 import type { RuleInput } from "./RuleInput";
 import type { SearchTarget } from "./SearchTarget";
 import type { Settings } from "./Settings";
@@ -30,4 +32,4 @@ limit?: number, } } | { "cmd": "list_views" } | { "cmd": "get_view", "args": { i
 /**
  * Replace the file if it exists.
  */
-replace: boolean, } } | { "cmd": "list_accounts" } | { "cmd": "get_account", "args": { id: string, } } | { "cmd": "save_account", "args": AccountInput } | { "cmd": "delete_account", "args": { id: string, dry_run: boolean, } } | { "cmd": "test_account", "args": { id: string, } } | { "cmd": "sync", "args": { account?: string, } } | { "cmd": "list_folders", "args": { account: string, } } | { "cmd": "list_pending_ops", "args": { account?: string, } } | { "cmd": "retry_pending_ops", "args": { account?: string, } } | { "cmd": "cancel_pending_op", "args": { id: number, } } | { "cmd": "move_to_device", "args": { query: string, dry_run: boolean, } } | { "cmd": "move_to_server", "args": { query: string, account: string, folder: string, dry_run: boolean, } } | { "cmd": "move_on_server", "args": { query: string, account: string, folder: string, dry_run: boolean, } } | { "cmd": "delete_from_server", "args": { query: string, dry_run: boolean, } };
+replace: boolean, } } | { "cmd": "list_accounts" } | { "cmd": "get_account", "args": { id: string, } } | { "cmd": "save_account", "args": AccountInput } | { "cmd": "delete_account", "args": { id: string, dry_run: boolean, } } | { "cmd": "test_account", "args": { id: string, } } | { "cmd": "sync", "args": { account?: string, } } | { "cmd": "list_folders", "args": { account: string, } } | { "cmd": "list_pending_ops", "args": { account?: string, } } | { "cmd": "retry_pending_ops", "args": { account?: string, } } | { "cmd": "cancel_pending_op", "args": { id: number, } } | { "cmd": "move_to_device", "args": { query: string, dry_run: boolean, } } | { "cmd": "move_to_server", "args": { query: string, account: string, folder: string, dry_run: boolean, } } | { "cmd": "move_on_server", "args": { query: string, account: string, folder: string, dry_run: boolean, } } | { "cmd": "delete_from_server", "args": { query: string, dry_run: boolean, } } | { "cmd": "send", "args": { draft: Draft, dry_run: boolean, } } | { "cmd": "reply_draft", "args": { message: number, kind: ReplyKind, account?: string, } };

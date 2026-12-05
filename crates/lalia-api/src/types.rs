@@ -19,6 +19,7 @@ use lalia_core::contacts::{
     VcardImportReport,
 };
 use lalia_core::duplicates::{DuplicateOptions, DuplicateReport};
+use lalia_core::send::{Draft, ReplyKind, SendReport};
 use lalia_core::settings::Settings;
 use lalia_core::sync::{Folder, MoveReport, PendingOp, SyncReport};
 
@@ -341,6 +342,20 @@ pub enum Command {
         #[serde(default)]
         dry_run: bool,
     },
+    /// Send a message. With `dry_run`, only build it and count.
+    Send {
+        draft: Draft,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// A draft that replies to, or forwards, a stored message.
+    ReplyDraft {
+        message: i64,
+        kind: ReplyKind,
+        #[serde(default)]
+        #[ts(optional)]
+        account: Option<String>,
+    },
 }
 
 /// The result of syncing one account.
@@ -414,6 +429,8 @@ pub enum Response {
     Folders(Vec<Folder>),
     PendingOps(Vec<PendingOp>),
     Move(MoveReport),
+    Sent(SendReport),
+    Draft(Draft),
     /// How many items a command changed.
     Count {
         count: u64,

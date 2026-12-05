@@ -89,6 +89,21 @@ enum Cmd {
     /// Server changes waiting to be sent: list, retry failed, cancel.
     #[command(subcommand)]
     Ops(OpsCmd),
+    /// Send a message, from flags or from a draft in JSON. Use --dry-run to
+    /// check it first.
+    Send(SendArgs),
+    /// Print a draft (JSON) that replies to or forwards a message; edit it
+    /// and pass it to `send --draft`.
+    Reply {
+        message: i64,
+        /// Reply to all recipients.
+        #[arg(long, conflicts_with = "forward")]
+        all: bool,
+        #[arg(long)]
+        forward: bool,
+        #[arg(long)]
+        account: Option<String>,
+    },
     /// Move mail between this device and the server. Changes on the
     /// server are queued and carried out at the next sync.
     #[command(subcommand, name = "move")]
@@ -384,6 +399,75 @@ enum AttachmentsCmd {
         #[arg(long, default_value_t = 1000)]
         limit: u64,
     },
+}
+
+#[derive(clap::Args)]
+struct SendArgs {
+    /// A draft as JSON, from a file or "-" for stdin. Other flags are
+    /// ignored when this is given, except --dry-run.
+    #[arg(long)]
+    draft: Option<String>,
+    #[arg(long)]
+    account: Option<String>,
+    /// Recipient, as an address or "Name <address>". Repeat for more.
+    #[arg(long)]
+    to: Vec<String>,
+    #[arg(long)]
+    cc: Vec<String>,
+    #[arg(long)]
+    bcc: Vec<String>,
+    #[arg(long, default_value = "")]
+    subject: String,
+    /// The text, or "-" to read it from stdin.
+    #[arg(long, default_value = "")]
+    text: String,
+    /// A file to attach. Repeat for more.
+    #[arg(long)]
+    attach: Vec<String>,
+    /// The id of the message this answers.
+    #[arg(long)]
+    in_reply_to: Option<i64>,
+    #[arg(long)]
+    dry_run: bool,
+}
+
+fn recipient(s: &str) -> lalia_api::Recipient {
+    match s.rsplit_once('<') {
+        Some((name, addr)) => lalia_api::Recipient {
+            name: name.trim().trim_matches('"').to_string(),
+            address: addr.trim_end_matches('>').trim().to_string(),
+        },
+        None => lalia_api::Recipient {
+            name: String::new(),
+            address: s.trim().to_string(),
+        },
+    }
+}
+
+fn draft_from(a: SendArgs) -> Result<lalia_api::Draft> {
+    if let Some(src) = a.draft {
+        let text = if src == "-" {
+            read_arg(src)?
+        } else {
+            std::fs::read_to_string(&src).with_context(|| format!("read {src}"))?
+        };
+        return serde_json::from_str(&text).context("the draft is not valid JSON");
+    }
+    Ok(lalia_api::Draft {
+        account: a.account.context("--account is needed (or --draft)")?,
+        to: a.to.iter().map(|s| recipient(s)).collect(),
+        cc: a.cc.iter().map(|s| recipient(s)).collect(),
+        bcc: a.bcc.iter().map(|s| recipient(s)).collect(),
+        subject: a.subject,
+        text: read_arg(a.text)?,
+        html: None,
+        in_reply_to: a.in_reply_to,
+        attachments: a
+            .attach
+            .into_iter()
+            .map(|path| lalia_api::DraftAttachment::File { path })
+            .collect(),
+    })
 }
 
 #[derive(clap::Args)]
@@ -1056,6 +1140,36 @@ async fn run(cli: Cli) -> Result<()> {
                 OpsCmd::Cancel { id } => Command::CancelPendingOp { id },
             };
             dispatch_print(&core, cmd).await?;
+        }
+        Cmd::Send(args) => {
+            let core = open_core(cli.data_dir)?;
+            let dry_run = args.dry_run;
+            let draft = draft_from(args)?;
+            dispatch_print(&core, Command::Send { draft, dry_run }).await?;
+        }
+        Cmd::Reply {
+            message,
+            all,
+            forward,
+            account,
+        } => {
+            let core = open_core(cli.data_dir)?;
+            let kind = if forward {
+                lalia_api::ReplyKind::Forward
+            } else if all {
+                lalia_api::ReplyKind::ReplyAll
+            } else {
+                lalia_api::ReplyKind::Reply
+            };
+            dispatch_print(
+                &core,
+                Command::ReplyDraft {
+                    message,
+                    kind,
+                    account,
+                },
+            )
+            .await?;
         }
         Cmd::Move(cmd) => {
             let core = open_core(cli.data_dir)?;

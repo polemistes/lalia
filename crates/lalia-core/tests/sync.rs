@@ -162,7 +162,7 @@ async fn server_state(s: &mut Session) -> BTreeMap<String, Vec<(String, String)>
             }
         }
         v.sort();
-        out.insert(lalia_core::imap::mutf7::decode(&name), v);
+        out.insert(lalia_core::mail::mutf7::decode(&name).unwrap_or(name), v);
     }
     out
 }

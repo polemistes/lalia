@@ -21,6 +21,8 @@ tempfile.workspace = true
 tokio.workspace = true
 async-imap.workspace = true
 rcgen.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
 
 [dev-dependencies]
 futures = "0.3"

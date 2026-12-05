@@ -25,7 +25,7 @@ Lalia is a desktop and mobile email client whose strength is organizing, sorting
 | Core | Rust, one library crate `lalia-core` |
 | Storage | One `.eml` file per message, named by SHA-256, plus a SQLite index with FTS5 full-text search |
 | Mail parsing and building | `mail-parser`, `mail-builder` |
-| IMAP, SMTP | `async-imap` (chosen at the start of the build: mature, pluggable authenticators for XOAUTH2 and OAUTHBEARER), `lettre` |
+| IMAP, SMTP | `async-imap` (chosen at the start of the build: mature, pluggable authenticators for XOAUTH2 and OAUTHBEARER); a small SMTP submission client of our own on the same TLS code (`lettre` was planned, but it cannot use our TLS setup, so a pinned certificate would not work for sending) |
 | Import | Own streaming parsers for mbox (with Thunderbird status and tag headers) and Maildir (with Evolution's layout) |
 | Thumbnails | `image` crate for pictures; PDF pages rendered in the UI with pdf.js |
 | Passwords and tokens | OS keyring, never in the database or logs: `keyring-core` with the native stores on macOS and Windows, `secret-service` 6 (Secret Service over D-Bus) on Linux. The `keyring` 4 bundle is not used because its Linux store pulls in zbus 5 parts that RustSec marks as unmaintained |

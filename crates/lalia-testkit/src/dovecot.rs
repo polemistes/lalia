@@ -36,6 +36,8 @@ pub struct TestCert {
     pub key_pem: String,
     /// The certificate in DER form, for computing its fingerprint.
     pub der: Vec<u8>,
+    /// The private key, PKCS#8 DER.
+    pub key_der: Vec<u8>,
 }
 
 impl TestCert {
@@ -46,6 +48,7 @@ impl TestCert {
             cert_pem: ck.cert.pem(),
             key_pem: ck.signing_key.serialize_pem(),
             der: ck.cert.der().to_vec(),
+            key_der: ck.signing_key.serialize_der(),
         })
     }
 }

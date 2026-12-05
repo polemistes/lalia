@@ -4,7 +4,6 @@
 //! IMAP connections: TCP, TLS or STARTTLS, login, and helpers that turn
 //! async-imap errors into core errors with a timeout on every command.
 
-pub mod mutf7;
 pub mod tls;
 
 use std::future::Future;
@@ -107,7 +106,7 @@ where
     }
 }
 
-async fn tcp_connect(host: &str, port: u16) -> Result<TcpStream> {
+pub(crate) async fn tcp_connect(host: &str, port: u16) -> Result<TcpStream> {
     let host = host.trim_matches(['[', ']']);
     match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port))).await {
         Ok(Ok(s)) => {

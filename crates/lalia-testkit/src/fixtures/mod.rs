@@ -27,7 +27,7 @@ use encode::*;
 
 /// 2005-01-01T00:00:00Z: the earliest fixture date.
 pub const START: i64 = 1_104_537_600;
-/// 2026-11-30T00:00:00Z: the latest fixture date (before replies).
+/// 2026-12-01T00:00:00Z: the latest fixture date (before replies).
 pub const END: i64 = 1_796_083_200;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -666,3 +666,90 @@ fn accounts_sync_and_moves_from_cli() {
     let out = run_ok(cmd().args(["accounts", "delete", &id, "--dry-run"]));
     assert!(out.contains("to_trash"));
 }
+
+#[test]
+fn send_and_reply_from_cli() {
+    use lalia_testkit::smtp_sink::{SinkOptions, SmtpSink};
+    use std::io::Write;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let sink = rt
+        .block_on(SmtpSink::start_with(SinkOptions {
+            credentials: Some(("me".into(), "cli-send-pw".into())),
+            ..Default::default()
+        }))
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("data");
+    let secrets = dir.path().join("secrets.json");
+    let cmd = || {
+        let mut c = lalia();
+        c.env("LALIA_TEST_SECRETS_FILE", &secrets)
+            .arg("--data-dir")
+            .arg(&d);
+        c
+    };
+    let mut child = cmd()
+        .args([
+            "accounts",
+            "add",
+            "--email",
+            "me@example.org",
+            "--username",
+            "me",
+        ])
+        .args([
+            "--smtp-host",
+            "127.0.0.1",
+            "--smtp-port",
+            &sink.port.to_string(),
+        ])
+        .args(["--smtp-security", "none", "--password-stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"cli-send-pw\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let id = v["id"].as_str().unwrap().to_string();
+
+    let send = |extra: &[&str]| {
+        run_ok(
+            cmd()
+                .args(["send", "--account", &id, "--to", "Anna <anna@example.org>"])
+                .args(["--subject", "Hei fra CLI", "--text", "Tekst"])
+                .args(extra),
+        )
+    };
+    let out = send(&["--dry-run"]);
+    assert!(out.contains("\"dry_run\": true"), "{out}");
+    assert!(sink.deliveries().is_empty());
+    let out = send(&[]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let sent = v["message"].as_i64().unwrap();
+    let got = rt.block_on(sink.wait_for(1, std::time::Duration::from_secs(5)));
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].rcpt_to, vec!["anna@example.org"]);
+
+    // A reply draft to one's own message goes to its recipients; edit and
+    // send it as JSON.
+    let draft = run_ok(cmd().args(["reply", &sent.to_string()]));
+    let mut v: serde_json::Value = serde_json::from_str(&draft).unwrap();
+    assert_eq!(v["to"][0]["address"], "anna@example.org");
+    assert_eq!(v["subject"], "Re: Hei fra CLI");
+    v["text"] = "Svar".into();
+    let file = dir.path().join("draft.json");
+    std::fs::write(&file, v.to_string()).unwrap();
+    run_ok(cmd().args(["send", "--draft"]).arg(&file));
+    let got = rt.block_on(sink.wait_for(2, std::time::Duration::from_secs(5)));
+    assert_eq!(got.len(), 2);
+    let text = String::from_utf8_lossy(&got[1].data);
+    assert!(text.contains("In-Reply-To:"), "{text}");
+}

@@ -28,6 +28,7 @@ pub use lalia_core::duplicates::{
     DuplicateGroup, DuplicateLevel, DuplicateMessage, DuplicateOptions, DuplicateOther,
     DuplicateReport, Place, PlaceKind,
 };
+pub use lalia_core::send::{Draft, DraftAttachment, Recipient, ReplyKind, SendReport};
 pub use lalia_core::settings::Settings;
 pub use lalia_core::sync::{
     Folder, FolderError, MoveReport, OpPayload, OpState, PendingOp, ServerCopy, SyncReport,
@@ -385,6 +386,17 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
         Command::DeleteFromServer { query, dry_run } => Ok(Response::Move(
             blocking(core, move |c| c.delete_from_server(&query, dry_run)).await?,
         )),
+        Command::Send { draft, dry_run } => Ok(Response::Sent(core.send(&draft, dry_run).await?)),
+        Command::ReplyDraft {
+            message,
+            kind,
+            account,
+        } => Ok(Response::Draft(
+            blocking(core, move |c| {
+                c.reply_draft(message, kind, account.as_deref())
+            })
+            .await?,
+        )),
     }
 }
 
@@ -700,6 +712,7 @@ mod tests {
         let v = run(serde_json::json!({"cmd": "save_account", "args": {
             "email": "me@example.org",
             "imap": {"host": "127.0.0.1", "port": 1143, "security": "none"},
+            "smtp": {"host": "127.0.0.1", "port": 1025, "security": "none"},
             "password": "pw-not-echoed"}}))
         .await;
         assert_eq!(v["ok"]["type"], "account", "{v}");
@@ -732,6 +745,17 @@ mod tests {
         // Nothing listens on the port: a network error, per account.
         let v = run(serde_json::json!({"cmd": "sync", "args": {}})).await;
         assert_eq!(v["ok"]["data"][0]["error"]["kind"], "network", "{v}");
+        let v = run(serde_json::json!({"cmd": "send", "args": {"draft": {
+            "account": id, "to": [{"address": "you@example.net"}], "subject": "s", "text": "t"},
+            "dry_run": true}}))
+        .await;
+        assert_eq!(v["ok"]["type"], "sent", "{v}");
+        assert_eq!(v["ok"]["data"]["recipients"], 1);
+        let v = run(
+            serde_json::json!({"cmd": "reply_draft", "args": {"message": 99, "kind": "reply"}}),
+        )
+        .await;
+        assert_eq!(v["err"]["kind"], "not_found");
         let v = run(serde_json::json!({"cmd": "delete_account", "args": {"id": id}})).await;
         assert_eq!(v["ok"]["type"], "account_removal");
     }
