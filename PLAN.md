@@ -183,7 +183,7 @@ Ready at the start of the build:
 
 Checklist:
 
-- [ ] M0 Foundation
+- [x] M0 Foundation
 - [ ] M1 Core modules
 - [ ] M1 Real-mail pass
 - [ ] M2 Desktop UI
