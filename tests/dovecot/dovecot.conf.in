@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Robert Emil Berge
+#
+# Dovecot 2.4 configuration for tests. The harness in
+# crates/lalia-testkit/src/dovecot.rs fills in the @NAME@ placeholders and
+# runs Dovecot in the foreground as the current user. It listens only on
+# 127.0.0.1 and keeps everything in a temporary directory.
+
+dovecot_config_version = 2.4.0
+dovecot_storage_version = 2.4.0
+
+base_dir = @BASE_DIR@
+state_dir = @DIR@/state
+log_path = @DIR@/dovecot.log
+
+protocols = imap
+listen = 127.0.0.1
+
+# Run every process as the current user.
+default_internal_user = @USER@
+default_internal_group = @GROUP@
+default_login_user = @USER@
+
+# Plain-text login is fine on the loopback interface in tests.
+auth_allow_cleartext = yes
+auth_mechanisms = plain login
+
+passdb passwd-file {
+  passwd_file_path = @DIR@/passwd
+}
+userdb passwd-file {
+  passwd_file_path = @DIR@/passwd
+}
+
+mail_driver = maildir
+mail_path = ~/Maildir
+
+namespace inbox {
+  inbox = yes
+  separator = /
+  mailbox Drafts {
+    special_use = \Drafts
+    auto = subscribe
+  }
+  mailbox Sent {
+    special_use = \Sent
+    auto = subscribe
+  }
+  mailbox Trash {
+    special_use = \Trash
+    auto = subscribe
+  }
+  mailbox Junk {
+    special_use = \Junk
+    auto = create
+  }
+  mailbox Archive {
+    special_use = \Archive
+    auto = create
+  }
+}
+
+ssl = no
+
+service imap-login {
+  inet_listener imap {
+    port = @IMAP_PORT@
+  }
+  inet_listener imaps {
+    port = 0
+  }
+  chroot =
+}
+
+service anvil {
+  chroot =
+}

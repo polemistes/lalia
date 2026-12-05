@@ -5,5 +5,8 @@
 //! server running as the current user on localhost, and an SMTP sink. No
 //! test touches a real account or sends real mail.
 
+pub mod dovecot;
 pub mod fixtures;
+pub mod imap_fill;
 pub mod rng;
+pub mod smtp_sink;
