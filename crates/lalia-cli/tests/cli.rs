@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Robert Emil Berge
+
+//! The `lalia` binary, run as a user would.
+
+use std::process::Command;
+
+fn lalia() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_lalia"));
+    c.env_remove("LALIA_DATA_DIR");
+    c
+}
+
+fn run_ok(c: &mut Command) -> String {
+    let out = c.output().expect("run lalia");
+    assert!(
+        out.status.success(),
+        "lalia failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).expect("utf-8 output")
+}
+
+#[test]
+fn ping_status_and_api() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("data");
+    let out = run_ok(lalia().arg("--data-dir").arg(&d).arg("ping"));
+    assert!(out.starts_with("pong "));
+
+    let out = run_ok(lalia().arg("--data-dir").arg(&d).arg("status"));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["messages"], 0);
+    assert!(v["schema_version"].as_u64().unwrap() >= 1);
+    assert!(d.join("lalia.db").is_file());
+
+    let out = run_ok(
+        lalia()
+            .arg("--data-dir")
+            .arg(&d)
+            .args(["api", r#"{"cmd":"status"}"#]),
+    );
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["ok"]["type"], "status");
+
+    // The data directory can come from the environment.
+    let out = run_ok(lalia().env("LALIA_DATA_DIR", &d).arg("status"));
+    assert!(out.contains("schema_version"));
+
+    // An invalid command is an error with a JSON reply and exit code 1.
+    let out = lalia()
+        .arg("--data-dir")
+        .arg(&d)
+        .args(["api", r#"{"cmd":"nope"}"#])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["err"]["kind"], "invalid_input");
+}
+
+/// M0 check: the generator produces a 10,000-mail mbox.
+#[test]
+fn generates_10000_mail_mbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let mbox = dir.path().join("fixture.mbox");
+    let manifest = dir.path().join("manifest.json");
+    run_ok(
+        lalia()
+            .args(["dev", "gen-mbox", "--count", "10000", "--out"])
+            .arg(&mbox)
+            .arg("--manifest")
+            .arg(&manifest),
+    );
+    let data = std::fs::read(&mbox).unwrap();
+    let from_lines = data
+        .split(|&b| b == b'\n')
+        .filter(|l| l.starts_with(b"From "))
+        .count();
+    // 10,000 messages plus 50 expunged ones that importers must skip.
+    assert_eq!(from_lines, 10_050);
+    let m: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    assert_eq!(m["entries"].as_array().unwrap().len(), 10_000);
+    assert_eq!(m["expunged_count"], 50);
+
+    // Same seed, same bytes.
+    let mbox2 = dir.path().join("again.mbox");
+    run_ok(
+        lalia()
+            .args(["dev", "gen-mbox", "--count", "10000", "--out"])
+            .arg(&mbox2),
+    );
+    assert!(std::fs::read(&mbox2).unwrap() == data);
+}
+
+#[test]
+fn generates_maildir_and_thunderbird_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let md = dir.path().join("md");
+    run_ok(
+        lalia()
+            .args(["dev", "gen-maildir", "--count", "300", "--out"])
+            .arg(&md),
+    );
+    assert!(md.join("cur").is_dir());
+    assert!(md.join(".Sent").join("cur").is_dir());
+    let tb = dir.path().join("tb");
+    run_ok(
+        lalia()
+            .args(["dev", "gen-thunderbird", "--count", "300", "--out"])
+            .arg(&tb),
+    );
+    assert!(tb.join("Inbox").is_file());
+    assert!(tb.join("Lists.sbd").is_dir());
+    assert!(tb.join("Lists").is_file());
+}
+
+#[test]
+fn imap_fill_refuses_remote_hosts() {
+    let out = lalia()
+        .args([
+            "dev",
+            "imap-fill",
+            "--count",
+            "1",
+            "--host",
+            "imap.example.org",
+            "--port",
+            "143",
+            "--user",
+            "x",
+            "--password",
+            "y",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("test server on this machine"));
+}

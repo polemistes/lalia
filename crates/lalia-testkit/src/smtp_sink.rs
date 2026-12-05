@@ -220,7 +220,7 @@ async fn session(stream: TcpStream, shared: &Shared, creds: &Credentials) -> std
                         .await?;
                     continue;
                 }
-                let arg = cmdline.splitn(2, ':').nth(1).unwrap_or("");
+                let arg = cmdline.split_once(':').map(|x| x.1).unwrap_or("");
                 mail_from = Some(angle_addr(arg));
                 rcpt.clear();
                 w.write_all(b"250 2.1.0 OK\r\n").await?;
@@ -230,7 +230,7 @@ async fn session(stream: TcpStream, shared: &Shared, creds: &Credentials) -> std
                     w.write_all(b"503 5.5.1 MAIL first\r\n").await?;
                     continue;
                 }
-                let arg = cmdline.splitn(2, ':').nth(1).unwrap_or("");
+                let arg = cmdline.split_once(':').map(|x| x.1).unwrap_or("");
                 rcpt.push(angle_addr(arg));
                 w.write_all(b"250 2.1.5 OK\r\n").await?;
             }

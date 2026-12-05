@@ -14,7 +14,7 @@ Lalia is a desktop and mobile email client whose strength is organizing, sorting
 3. **One command API, two transports.** The UI calls the core through a single dispatch function. In the app it goes over Tauri IPC; in development it goes over a localhost-only HTTP bridge, so the UI can be driven and screenshotted in a headless browser. The bridge is compiled out of release builds.
 4. **Test data is generated.** A fixture generator produces mbox files, Maildir trees and a local IMAP mailbox with thousands of mails, attachments, duplicates, threads and odd encodings.
 5. **IMAP is tested against a local Dovecot** running as a normal user on localhost. No real account is touched during the build.
-6. **Contracts first, then parallel work.** The database schema, the query language and the command API are fixed first. After that the core modules are independent and can be built in parallel.
+6. **Contracts first, then module by module.** The database schema, the query language and the command API are fixed first. After that the core modules are independent and can be built one after another in any order. Everything is built in the main session, without subagents.
 7. **Every milestone ends with passing tests, a git commit and a push.** Interrupted work is resumed from this file and the git log.
 8. **Other platforms are built and tested on GitHub Actions.** Only the Arch package is built on the development machine.
 
@@ -35,7 +35,7 @@ Lalia is a desktop and mobile email client whose strength is organizing, sorting
 | UI tests | Playwright against the dev bridge |
 | Licence check | `cargo-deny`, so every dependency is compatible with GPL-3.0-or-later |
 
-Crate versions and maintenance status are checked at the start of the build, and a choice is replaced if it has gone stale.
+Crate versions and maintenance status are checked at the start of the build, and a choice is replaced if it has gone stale. At the start (December 2026), async-imap pulls in `chrono` and `pin-utils`, which RustSec marks as unmaintained (not vulnerable); `deny.toml` allows these two notices with reasons, and they are checked again at every milestone.
 
 ## 3. Repository layout
 
@@ -111,7 +111,7 @@ Login is pluggable from the start. Each account has an auth method behind one in
 ## 6. Repository, commits and CI
 
 - Commits use the GitHub no-reply address as author email. No personal email address appears in commits, code, documentation or package metadata.
-- Commit after every completed unit of work; push after every milestone and whenever a CI result is needed. Subagents commit their work regularly, so nothing is lost if one is interrupted.
+- Commit after every completed unit of work; push after every milestone and whenever a CI result is needed, so nothing is lost if a session is interrupted.
 - CI has two workflows:
   - **check**: formatting, lints, licence check, core tests on Linux. Runs on push.
   - **build**: packages for deb, rpm, AppImage, Windows, macOS and Android, with tests on each platform and an Android emulator smoke test. Runs on manual trigger and on version tags.
@@ -138,7 +138,7 @@ Each one is done when its automated checks pass. Progress is recorded in the che
 **M0. Foundation.** Workspace, licence headers, schema with migrations, API types, dispatch, CLI skeleton, fixture generator, Dovecot test harness (Dovecot 2.4 configuration syntax), test SMTP sink inside the test harness, **check** workflow.
 Check: `cargo test` green locally and in CI; generator produces a 10,000-mail mbox and fills the test IMAP server.
 
-**M1. Core modules** (parallel after M0):
+**M1. Core modules** (independent of each other after M0):
 
 | Module | Covers workflow | Check |
 |---|---|---|

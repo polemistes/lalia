@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Robert Emil Berge
+#
+# Formatting, lints, licence checks and tests on every push. Runs in an Arch
+# Linux container so that Dovecot 2.4 (the IMAP test server) matches the
+# development machine. Tests run as a normal user, because the test Dovecot
+# runs as the user who starts it.
+
+name: check
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    env:
+      CARGO_TERM_COLOR: always
+      LALIA_REQUIRE_DOVECOT: "1"
+    steps:
+      - name: Install packages
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git rust dovecot
+          pacman -S --noconfirm --needed cargo-deny || true
+          useradd -m builder
+
+      - uses: actions/checkout@v5
+
+      - name: Restore cargo cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /home/builder/.cargo/registry
+            /home/builder/.cargo/git
+            target
+          key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: check-${{ runner.os }}-
+
+      - name: Prepare workspace
+        run: |
+          chown -R builder: "$GITHUB_WORKSPACE" /home/builder
+          git config --system --add safe.directory "$GITHUB_WORKSPACE"
+          if ! command -v cargo-deny >/dev/null; then
+            runuser -u builder -- cargo install --locked cargo-deny
+          fi
+
+      - name: Licence headers
+        run: scripts/check-headers.sh
+
+      - name: Formatting
+        run: runuser -u builder -- cargo fmt --all --check
+
+      - name: Lints
+        run: runuser -u builder -- cargo clippy --all-targets --release -- -D warnings
+
+      - name: Dependency licences and advisories
+        run: runuser -u builder -- env PATH="/home/builder/.cargo/bin:$PATH" cargo deny check
+
+      - name: Tests
+        run: runuser -u builder -- env LALIA_REQUIRE_DOVECOT=1 cargo test --release --workspace
+
+      - name: Generated TypeScript is up to date
+        run: |
+          git diff --exit-code -- app/src/generated
+          test -z "$(git status --porcelain -- app/src/generated)"

@@ -39,10 +39,26 @@ The owner wants the program built in one continuous run, verified by automated t
 ## Commits and CI
 
 - Commit after every finished unit of work. Push after every milestone and whenever a CI result is needed.
-- Subagents commit their work regularly, so nothing is lost if one is interrupted.
+- Build everything in the main session. Do not use subagents or workflows (the owner's instruction).
 - The `check` workflow runs on every push. The `build` workflow (deb, rpm, AppImage, Windows, macOS, Android) is started by hand or by a version tag: run it at milestones, not on every push.
 - The Arch package is built locally from `packaging/arch/PKGBUILD`.
 
 ## Commands
 
-Not set up yet. Milestone M0 adds the build, test and run commands here.
+All checks that CI runs, in order:
+
+```sh
+scripts/check-headers.sh                              # licence header in every source file
+cargo fmt --all --check
+cargo clippy --all-targets --release -- -D warnings
+cargo deny check                                      # dependency licences and advisories
+LALIA_REQUIRE_DOVECOT=1 cargo test --release --workspace
+git diff --exit-code app/src/generated               # generated TypeScript is committed
+```
+
+- Tests that need IMAP start their own Dovecot 2.4 as the current user on 127.0.0.1 (`crates/lalia-testkit/src/dovecot.rs`, config template `tests/dovecot/dovecot.conf.in`). Without `LALIA_REQUIRE_DOVECOT` they skip when Dovecot is missing.
+- `cargo test` regenerates the TypeScript API types in `app/src/generated/`; commit them with the Rust change.
+- Run the CLI: `cargo run --release -p lalia-cli -- --data-dir .devdata/dev status`. The data directory defaults to `$LALIA_DATA_DIR`, then the platform data directory.
+- Fixtures: `lalia dev gen-mbox --count 10000 --out .devdata/fx.mbox --manifest .devdata/fx.json` (also `gen-maildir`, `gen-thunderbird`). Same seed, same bytes.
+- Test servers by hand: `lalia dev dovecot --fill 1000` and `lalia dev smtp-sink`. Both listen on 127.0.0.1 only.
+- Release tests are much faster than debug ones; use `--release`.
