@@ -3,7 +3,12 @@ import type { BulkRecord } from "./BulkRecord";
 import type { BulkResult } from "./BulkResult";
 import type { Category } from "./Category";
 import type { CategoryChange } from "./CategoryChange";
+import type { Contact } from "./Contact";
+import type { ContactGroup } from "./ContactGroup";
+import type { ContactList } from "./ContactList";
+import type { ContactSuggestion } from "./ContactSuggestion";
 import type { DuplicateReport } from "./DuplicateReport";
+import type { HarvestReport } from "./HarvestReport";
 import type { ImportReport } from "./ImportReport";
 import type { Membership } from "./Membership";
 import type { PurgeReport } from "./PurgeReport";
@@ -17,9 +22,10 @@ import type { SearchResult } from "./SearchResult";
 import type { Settings } from "./Settings";
 import type { StatusInfo } from "./StatusInfo";
 import type { ThumbnailReport } from "./ThumbnailReport";
+import type { VcardImportReport } from "./VcardImportReport";
 import type { View } from "./View";
 
 /**
  * A successful result. Wire format: `{"type": "<name>", "data": ...}`.
  */
-export type Response = { "type": "pong", "data": { version: string, } } | { "type": "status", "data": StatusInfo } | { "type": "import", "data": ImportReport } | { "type": "search", "data": SearchResult } | { "type": "views", "data": Array<View> } | { "type": "view", "data": View } | { "type": "query", "data": QueryAst } | { "type": "query_text", "data": { text: string, } } | { "type": "categories", "data": Array<Category> } | { "type": "category", "data": Category } | { "type": "rule", "data": Rule } | { "type": "category_change", "data": CategoryChange } | { "type": "rule_run", "data": RuleRun } | { "type": "rule_preview", "data": RulePreview } | { "type": "rule_suggestions", "data": Array<RuleSuggestion> } | { "type": "memberships", "data": Array<Membership> } | { "type": "duplicates", "data": DuplicateReport } | { "type": "bulk", "data": BulkResult } | { "type": "bulk_actions", "data": Array<BulkRecord> } | { "type": "purge", "data": PurgeReport } | { "type": "settings", "data": Settings } | { "type": "saved_attachment", "data": SavedAttachment } | { "type": "thumbnails", "data": ThumbnailReport } | { "type": "thumbnail", "data": { name: string | null, } } | { "type": "count", "data": { count: number, } } | { "type": "done" };
+export type Response = { "type": "pong", "data": { version: string, } } | { "type": "status", "data": StatusInfo } | { "type": "import", "data": ImportReport } | { "type": "search", "data": SearchResult } | { "type": "views", "data": Array<View> } | { "type": "view", "data": View } | { "type": "query", "data": QueryAst } | { "type": "query_text", "data": { text: string, } } | { "type": "categories", "data": Array<Category> } | { "type": "category", "data": Category } | { "type": "rule", "data": Rule } | { "type": "category_change", "data": CategoryChange } | { "type": "rule_run", "data": RuleRun } | { "type": "rule_preview", "data": RulePreview } | { "type": "rule_suggestions", "data": Array<RuleSuggestion> } | { "type": "memberships", "data": Array<Membership> } | { "type": "duplicates", "data": DuplicateReport } | { "type": "bulk", "data": BulkResult } | { "type": "bulk_actions", "data": Array<BulkRecord> } | { "type": "purge", "data": PurgeReport } | { "type": "settings", "data": Settings } | { "type": "saved_attachment", "data": SavedAttachment } | { "type": "thumbnails", "data": ThumbnailReport } | { "type": "thumbnail", "data": { name: string | null, } } | { "type": "contacts", "data": ContactList } | { "type": "contact", "data": Contact } | { "type": "maybe_contact", "data": { contact: Contact | null, } } | { "type": "contact_sets", "data": { sets: Array<Array<string>>, } } | { "type": "contact_groups", "data": Array<ContactGroup> } | { "type": "contact_group", "data": ContactGroup } | { "type": "contact_suggestions", "data": Array<ContactSuggestion> } | { "type": "harvest", "data": HarvestReport } | { "type": "vcard_import", "data": VcardImportReport } | { "type": "count", "data": { count: number, } } | { "type": "done" };

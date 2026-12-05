@@ -258,6 +258,9 @@ impl Core {
                 params![id, crate::time::now()],
             )?;
         }
+        if !opts.dry_run && report.imported > 0 {
+            self.harvest_addresses()?;
+        }
         Ok(report)
     }
 

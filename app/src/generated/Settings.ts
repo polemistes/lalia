@@ -5,4 +5,9 @@ export type Settings = {
  * Days a message stays in the trash before emptying the trash removes
  * it for good.
  */
-trash_retention_days: number, };
+trash_retention_days: number, 
+/**
+ * The user's own addresses, besides those of their accounts: used to
+ * tell mail they sent from mail they received.
+ */
+own_addresses: Array<string>, };

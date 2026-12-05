@@ -225,12 +225,7 @@ fn restore_runs_on_the_trash_and_bad_input_is_refused() {
 #[test]
 fn empty_trash_respects_retention_and_servers() {
     let (_d, core) = setup();
-    assert_eq!(
-        core.settings().unwrap(),
-        Settings {
-            trash_retention_days: 30
-        }
-    );
+    assert_eq!(core.settings().unwrap(), Settings::default());
     let all = ids(&core, "");
     let t = core
         .bulk(&req(BulkAction::Trash, "has:list", false))
@@ -281,12 +276,14 @@ fn empty_trash_respects_retention_and_servers() {
     // A longer retention keeps them.
     core.save_settings(&Settings {
         trash_retention_days: 60,
+        ..Settings::default()
     })
     .unwrap();
     assert_eq!(core.empty_trash(None, true).unwrap().messages, 0);
     assert!(
         core.save_settings(&Settings {
-            trash_retention_days: 100_000
+            trash_retention_days: 100_000,
+            ..Settings::default()
         })
         .is_err()
     );

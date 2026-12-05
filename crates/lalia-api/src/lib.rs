@@ -17,11 +17,16 @@ pub use lalia_core::categories::{
     Category, CategoryChange, CategoryInput, InboxPolicy, Membership, MembershipSource, Rule,
     RuleInput, RulePreview, RuleRun, RuleSuggestion, SuggestionKind,
 };
+pub use lalia_core::contacts::{
+    Contact, ContactAddress, ContactGroup, ContactInput, ContactList, ContactSuggestion,
+    HarvestReport, VcardImportReport,
+};
 pub use lalia_core::duplicates::{
     DuplicateGroup, DuplicateLevel, DuplicateMessage, DuplicateOptions, DuplicateOther,
     DuplicateReport, Place, PlaceKind,
 };
 pub use lalia_core::settings::Settings;
+pub use lalia_core::vcard::{VcardParam, VcardProperty};
 pub use search::*;
 pub use types::*;
 
@@ -202,6 +207,90 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
         Command::EnsureThumbnail { id } => Ok(Response::Thumbnail {
             name: blocking(core, move |c| c.ensure_thumbnail(id)).await?,
         }),
+        Command::ListContacts {
+            text,
+            group,
+            offset,
+            limit,
+        } => Ok(Response::Contacts(
+            blocking(core, move |c| {
+                c.list_contacts(&text, group.as_deref(), offset, limit)
+            })
+            .await?,
+        )),
+        Command::GetContact { id } => Ok(Response::Contact(
+            blocking(core, move |c| c.get_contact(&id)).await?,
+        )),
+        Command::SaveContact(input) => Ok(Response::Contact(
+            blocking(core, move |c| c.save_contact(&input)).await?,
+        )),
+        Command::DeleteContact { id } => {
+            blocking(core, move |c| c.delete_contact(&id)).await?;
+            Ok(Response::Done)
+        }
+        Command::ContactForAddress { address } => Ok(Response::MaybeContact {
+            contact: blocking(core, move |c| c.contact_for_address(&address)).await?,
+        }),
+        Command::MergeContacts { target, others } => Ok(Response::Contact(
+            blocking(core, move |c| c.merge_contacts(&target, &others)).await?,
+        )),
+        Command::MergeCandidates => Ok(Response::ContactSets {
+            sets: blocking(core, |c| c.merge_candidates()).await?,
+        }),
+        Command::ListContactGroups => Ok(Response::ContactGroups(
+            blocking(core, |c| c.list_contact_groups()).await?,
+        )),
+        Command::SaveContactGroup { id, name } => Ok(Response::ContactGroup(
+            blocking(core, move |c| c.save_contact_group(id.as_deref(), &name)).await?,
+        )),
+        Command::DeleteContactGroup { id } => {
+            blocking(core, move |c| c.delete_contact_group(&id)).await?;
+            Ok(Response::Done)
+        }
+        Command::SetGroupMembers {
+            group,
+            contact_ids,
+            remove,
+        } => Ok(Response::Count {
+            count: blocking(core, move |c| {
+                c.set_group_members(&group, &contact_ids, remove)
+            })
+            .await?,
+        }),
+        Command::ContactSuggestions { limit } => Ok(Response::ContactSuggestions(
+            blocking(core, move |c| c.contact_suggestions(limit)).await?,
+        )),
+        Command::AcceptSuggestion { address } => Ok(Response::Contact(
+            blocking(core, move |c| c.accept_suggestion(&address)).await?,
+        )),
+        Command::DismissSuggestion { address } => {
+            blocking(core, move |c| c.dismiss_suggestion(&address)).await?;
+            Ok(Response::Done)
+        }
+        Command::HarvestAddresses => Ok(Response::Harvest(
+            blocking(core, |c| c.harvest_addresses()).await?,
+        )),
+        Command::ImportVcards { path, dry_run } => Ok(Response::VcardImport(
+            blocking(core, move |c| {
+                let text = std::fs::read(&path)
+                    .map_err(|e| lalia_core::Error::io("read the vCard file", e))?;
+                c.import_vcards(&String::from_utf8_lossy(&text), dry_run)
+            })
+            .await?,
+        )),
+        Command::ExportVcards { path, ids, replace } => {
+            blocking(core, move |c| {
+                let text = c.export_vcards(ids.as_deref())?;
+                let p = std::path::Path::new(&path);
+                if p.exists() && !replace {
+                    return Err(lalia_core::Error::invalid("the file exists already"));
+                }
+                std::fs::write(p, text)
+                    .map_err(|e| lalia_core::Error::io("write the vCard file", e))
+            })
+            .await?;
+            Ok(Response::Done)
+        }
     }
 }
 
@@ -464,6 +553,42 @@ mod tests {
         assert_eq!(v["ok"]["type"], "done", "{v}");
         let v = run(serde_json::json!({"cmd": "get_settings"})).await;
         assert_eq!(v["ok"]["data"]["trash_retention_days"], 7);
+    }
+
+    #[tokio::test]
+    async fn contacts_over_json() {
+        let (d, core) = core();
+        let run = |cmd: serde_json::Value| {
+            let core = core.clone();
+            async move {
+                let out = dispatch_json(&core, &cmd.to_string()).await;
+                serde_json::from_str::<serde_json::Value>(&out).unwrap()
+            }
+        };
+        let v = run(serde_json::json!({"cmd": "save_contact", "args": {"display_name": "Kari", "addresses": [{"address": "Kari@Example.org"}], "groups": ["Kor"]}})).await;
+        assert_eq!(v["ok"]["type"], "contact", "{v}");
+        assert_eq!(
+            v["ok"]["data"]["addresses"][0]["address"],
+            "kari@example.org"
+        );
+        let id = v["ok"]["data"]["id"].as_str().unwrap().to_owned();
+        let v = run(serde_json::json!({"cmd": "list_contact_groups"})).await;
+        assert_eq!(v["ok"]["data"][0]["members"], 1);
+        let v = run(serde_json::json!({"cmd": "contact_for_address", "args": {"address": "kari@example.org"}})).await;
+        assert_eq!(v["ok"]["data"]["contact"]["id"], id.as_str());
+        let file = d.path().join("out.vcf");
+        let v = run(serde_json::json!({"cmd": "export_vcards", "args": {"path": file}})).await;
+        assert_eq!(v["ok"]["type"], "done", "{v}");
+        let v = run(serde_json::json!({"cmd": "export_vcards", "args": {"path": file}})).await;
+        assert_eq!(v["err"]["kind"], "invalid_input");
+        let v = run(serde_json::json!({"cmd": "delete_contact", "args": {"id": id}})).await;
+        assert_eq!(v["ok"]["type"], "done");
+        let v = run(serde_json::json!({"cmd": "import_vcards", "args": {"path": file}})).await;
+        assert_eq!(v["ok"]["data"]["created"], 1, "{v}");
+        let v = run(serde_json::json!({"cmd": "list_contacts", "args": {}})).await;
+        assert_eq!(v["ok"]["data"]["contacts"][0]["id"], id.as_str());
+        let v = run(serde_json::json!({"cmd": "contact_suggestions", "args": {}})).await;
+        assert_eq!(v["ok"]["data"].as_array().unwrap().len(), 0);
     }
 
     #[test]

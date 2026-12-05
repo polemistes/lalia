@@ -471,3 +471,83 @@ fn attachments_from_cli() {
         .unwrap();
     assert!(!o.status.success());
 }
+
+#[test]
+fn contacts_from_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("data");
+    let mbox = dir.path().join("f.mbox");
+    run_ok(
+        lalia()
+            .args(["dev", "gen-mbox", "--count", "300", "--out"])
+            .arg(&mbox),
+    );
+    let base = || {
+        let mut c = lalia();
+        c.arg("--data-dir").arg(&d);
+        c
+    };
+    let json = |out: String| serde_json::from_str::<serde_json::Value>(&out).unwrap();
+    run_ok(base().arg("import").arg(&mbox));
+    let v = json(run_ok(base().args([
+        "contacts",
+        "suggestions",
+        "--limit",
+        "3",
+    ])));
+    let first = v[0]["address"].as_str().unwrap().to_owned();
+    let v = json(run_ok(base().args(["contacts", "accept", &first])));
+    let a = v["id"].as_str().unwrap().to_owned();
+    let v = json(run_ok(base().args([
+        "contacts",
+        "add",
+        "--name",
+        "Kari",
+        "--email",
+        "kari@example.org",
+        "--group",
+        "Kor",
+    ])));
+    let b = v["id"].as_str().unwrap().to_owned();
+    let out = run_ok(base().args(["contacts", "list"]));
+    assert!(out.starts_with("2 contacts"), "{out}");
+    assert!(out.contains("kari@example.org"));
+    let v = json(run_ok(base().args(["contacts", "groups"])));
+    assert_eq!(v[0]["name"], "Kor");
+    assert_eq!(
+        run_ok(base().args(["contacts", "members", "kor", &a])).trim(),
+        "1"
+    );
+    let vcf = dir.path().join("all.vcf");
+    run_ok(base().args(["contacts", "export"]).arg(&vcf));
+    assert!(
+        !base()
+            .args(["contacts", "export"])
+            .arg(&vcf)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    run_ok(base().args(["contacts", "export", "--replace"]).arg(&vcf));
+    run_ok(base().args(["contacts", "delete", &b]));
+    let v = json(run_ok(
+        base().args(["contacts", "import", "--dry-run"]).arg(&vcf),
+    ));
+    assert_eq!(
+        (v["created"].as_u64(), v["updated"].as_u64()),
+        (Some(1), Some(1))
+    );
+    let v = json(run_ok(base().args(["contacts", "import"]).arg(&vcf)));
+    assert_eq!(v["cards"], 2);
+    let v = json(run_ok(base().args(["contacts", "show", &b])));
+    assert_eq!(v["display_name"], "Kari");
+    let v = json(run_ok(base().args([
+        "search",
+        "contact-group:kor",
+        "--limit",
+        "0",
+        "--json",
+    ])));
+    assert!(v["total"].as_u64().unwrap() > 0);
+}

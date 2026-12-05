@@ -13,6 +13,10 @@ use lalia_core::categories::{
     Category, CategoryChange, CategoryInput, Membership, Rule, RuleInput, RulePreview, RuleRun,
     RuleSuggestion,
 };
+use lalia_core::contacts::{
+    Contact, ContactGroup, ContactInput, ContactList, ContactSuggestion, HarvestReport,
+    VcardImportReport,
+};
 use lalia_core::duplicates::{DuplicateOptions, DuplicateReport};
 use lalia_core::settings::Settings;
 
@@ -184,6 +188,88 @@ pub enum Command {
     EnsureThumbnail {
         id: i64,
     },
+    /// Contacts matching a text (name, address, notes), optionally in one
+    /// group, by name.
+    ListContacts {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        #[ts(optional)]
+        group: Option<String>,
+        #[serde(default)]
+        #[ts(type = "number", optional)]
+        offset: u64,
+        #[serde(default = "default_limit")]
+        #[ts(type = "number", optional)]
+        limit: u64,
+    },
+    GetContact {
+        id: String,
+    },
+    /// Create or change a contact.
+    SaveContact(ContactInput),
+    DeleteContact {
+        id: String,
+    },
+    /// The contact an address belongs to.
+    ContactForAddress {
+        address: String,
+    },
+    /// Merge contacts into `target`; the others are deleted.
+    MergeContacts {
+        target: String,
+        others: Vec<String>,
+    },
+    /// Sets of contacts that look like the same person.
+    MergeCandidates,
+    ListContactGroups,
+    /// Create a group (no id) or rename one.
+    SaveContactGroup {
+        #[serde(default)]
+        #[ts(optional)]
+        id: Option<String>,
+        name: String,
+    },
+    DeleteContactGroup {
+        id: String,
+    },
+    /// Add contacts to a group, or take them out with `remove`.
+    SetGroupMembers {
+        group: String,
+        contact_ids: Vec<String>,
+        #[serde(default)]
+        remove: bool,
+    },
+    /// Addresses from mail offered as new contacts.
+    ContactSuggestions {
+        #[serde(default = "default_limit")]
+        #[ts(type = "number", optional)]
+        limit: u64,
+    },
+    AcceptSuggestion {
+        address: String,
+    },
+    DismissSuggestion {
+        address: String,
+    },
+    /// Count the addresses in mail again.
+    HarvestAddresses,
+    /// Import contacts from a vCard file.
+    ImportVcards {
+        path: String,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// Export contacts (all, or those listed) to a vCard file.
+    ExportVcards {
+        path: String,
+        #[serde(default)]
+        #[ts(optional)]
+        ids: Option<Vec<String>>,
+        /// Replace the file if it exists.
+        #[serde(default)]
+        replace: bool,
+    },
 }
 
 fn default_limit() -> u64 {
@@ -226,6 +312,19 @@ pub enum Response {
     Thumbnail {
         name: Option<String>,
     },
+    Contacts(ContactList),
+    Contact(Contact),
+    MaybeContact {
+        contact: Option<Contact>,
+    },
+    ContactSets {
+        sets: Vec<Vec<String>>,
+    },
+    ContactGroups(Vec<ContactGroup>),
+    ContactGroup(ContactGroup),
+    ContactSuggestions(Vec<ContactSuggestion>),
+    Harvest(HarvestReport),
+    VcardImport(VcardImportReport),
     /// How many items a command changed.
     Count {
         count: u64,

@@ -7,6 +7,7 @@
 pub mod attachments;
 pub mod bulk;
 pub mod categories;
+pub mod contacts;
 pub mod db;
 pub mod duplicates;
 pub mod error;
@@ -17,6 +18,7 @@ pub mod query;
 pub mod settings;
 pub mod store;
 pub mod time;
+pub mod vcard;
 pub mod views;
 
 use std::path::{Path, PathBuf};

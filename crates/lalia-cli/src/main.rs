@@ -13,8 +13,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use lalia_api::{
-    BulkAction, BulkRequest, CategoryInput, Command, DuplicateOptions, ImportKind, InboxPolicy,
-    Reply, Response, RuleInput, SearchTarget, ViewInput, dispatch, dispatch_json,
+    BulkAction, BulkRequest, CategoryInput, Command, ContactAddress, ContactInput,
+    DuplicateOptions, ImportKind, InboxPolicy, Reply, Response, RuleInput, SearchTarget, ViewInput,
+    dispatch, dispatch_json,
 };
 use lalia_core::Core;
 
@@ -66,6 +67,9 @@ enum Cmd {
     /// unread, flag, unflag, assign or unassign a category. Undoable.
     #[command(subcommand)]
     Bulk(BulkCmd),
+    /// The address book: contacts, groups, suggestions, vCard.
+    #[command(subcommand)]
+    Contacts(ContactsCmd),
     /// Save attachments and make thumbnails.
     #[command(subcommand, alias = "att")]
     Attachments(AttachmentsCmd),
@@ -265,6 +269,86 @@ enum BulkCmd {
     Log {
         #[arg(long, default_value_t = 20)]
         limit: u64,
+    },
+}
+
+#[derive(Subcommand)]
+enum ContactsCmd {
+    /// List contacts, optionally those matching TEXT or in --group.
+    List {
+        #[arg(default_value = "")]
+        text: String,
+        #[arg(long)]
+        group: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+        #[arg(long, default_value_t = 100)]
+        limit: u64,
+    },
+    /// Show one contact as JSON.
+    Show { id: String },
+    /// Add a contact.
+    Add {
+        #[arg(long, default_value = "")]
+        name: String,
+        #[arg(long = "email")]
+        emails: Vec<String>,
+        #[arg(long = "group")]
+        groups: Vec<String>,
+        #[arg(long, default_value = "")]
+        notes: String,
+    },
+    /// Delete a contact.
+    Delete { id: String },
+    /// Merge contacts into TARGET.
+    Merge {
+        target: String,
+        #[arg(required = true)]
+        others: Vec<String>,
+    },
+    /// Sets of contacts that look like the same person.
+    Candidates,
+    /// List groups.
+    Groups,
+    /// Create a group, or rename one with --id.
+    SaveGroup {
+        name: String,
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Delete a group (its contacts stay).
+    DeleteGroup { group: String },
+    /// Add contacts to a group, or remove them with --remove.
+    Members {
+        group: String,
+        #[arg(required = true)]
+        contact_ids: Vec<String>,
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Addresses from mail offered as new contacts.
+    Suggestions {
+        #[arg(long, default_value_t = 50)]
+        limit: u64,
+    },
+    /// Make a contact from a suggested address.
+    Accept { address: String },
+    /// Stop suggesting an address.
+    Dismiss { address: String },
+    /// Count the addresses in mail again.
+    Harvest,
+    /// Import a vCard file.
+    Import {
+        path: PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Export contacts to a vCard file.
+    Export {
+        path: PathBuf,
+        /// Replace the file if it exists.
+        #[arg(long)]
+        replace: bool,
     },
 }
 
@@ -661,6 +745,94 @@ async fn run(cli: Cli) -> Result<()> {
                 }),
                 BulkCmd::Undo { action_id } => Command::UndoBulk { action_id },
                 BulkCmd::Log { limit } => Command::ListBulkActions { limit },
+            };
+            dispatch_print(&core, cmd).await?;
+        }
+        Cmd::Contacts(cmd) => {
+            let core = open_core(cli.data_dir)?;
+            let cmd = match cmd {
+                ContactsCmd::List {
+                    text,
+                    group,
+                    offset,
+                    limit,
+                } => {
+                    match dispatch(
+                        &core,
+                        Command::ListContacts {
+                            text,
+                            group,
+                            offset,
+                            limit,
+                        },
+                    )
+                    .await?
+                    {
+                        Response::Contacts(l) => {
+                            println!("{} contacts", l.total);
+                            for c in l.contacts {
+                                let addrs: Vec<&str> =
+                                    c.addresses.iter().map(|a| a.address.as_str()).collect();
+                                println!(
+                                    "{}  {:28} {}",
+                                    c.id,
+                                    clip(&c.display_name, 28),
+                                    addrs.join(", ")
+                                );
+                            }
+                        }
+                        r => bail!("unexpected response {r:?}"),
+                    }
+                    return Ok(());
+                }
+                ContactsCmd::Show { id } => Command::GetContact { id },
+                ContactsCmd::Add {
+                    name,
+                    emails,
+                    groups,
+                    notes,
+                } => Command::SaveContact(ContactInput {
+                    id: None,
+                    display_name: name,
+                    notes,
+                    addresses: emails
+                        .into_iter()
+                        .map(|address| ContactAddress {
+                            address,
+                            label: String::new(),
+                        })
+                        .collect(),
+                    groups,
+                    extra: Vec::new(),
+                }),
+                ContactsCmd::Delete { id } => Command::DeleteContact { id },
+                ContactsCmd::Merge { target, others } => Command::MergeContacts { target, others },
+                ContactsCmd::Candidates => Command::MergeCandidates,
+                ContactsCmd::Groups => Command::ListContactGroups,
+                ContactsCmd::SaveGroup { name, id } => Command::SaveContactGroup { id, name },
+                ContactsCmd::DeleteGroup { group } => Command::DeleteContactGroup { id: group },
+                ContactsCmd::Members {
+                    group,
+                    contact_ids,
+                    remove,
+                } => Command::SetGroupMembers {
+                    group,
+                    contact_ids,
+                    remove,
+                },
+                ContactsCmd::Suggestions { limit } => Command::ContactSuggestions { limit },
+                ContactsCmd::Accept { address } => Command::AcceptSuggestion { address },
+                ContactsCmd::Dismiss { address } => Command::DismissSuggestion { address },
+                ContactsCmd::Harvest => Command::HarvestAddresses,
+                ContactsCmd::Import { path, dry_run } => Command::ImportVcards {
+                    path: path.to_string_lossy().into_owned(),
+                    dry_run,
+                },
+                ContactsCmd::Export { path, replace } => Command::ExportVcards {
+                    path: path.to_string_lossy().into_owned(),
+                    ids: None,
+                    replace,
+                },
             };
             dispatch_print(&core, cmd).await?;
         }
