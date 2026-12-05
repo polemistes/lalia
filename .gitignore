@@ -1,0 +1,27 @@
+# Build output
+target/
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Test output
+test-results/
+playwright-report/
+
+# Local development data: imported mail, indexes, thumbnails. Never commit.
+.devdata/
+
+# Secrets and local settings
+.env
+.env.*
+.claude/settings.local.json
+
+# Packaging output
+packaging/arch/pkg/
+packaging/arch/src/
+*.pkg.tar.zst
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
