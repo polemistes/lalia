@@ -388,7 +388,7 @@ impl Core {
                 report.messages += 1;
                 report.bytes += raw.len() as u64;
                 // Check that the parser copes, without storing anything.
-                if std::panic::catch_unwind(|| crate::mail::parse::parse(&raw)).is_err() {
+                if std::panic::catch_unwind(|| crate::mail::parse::parse_unguarded(&raw)).is_err() {
                     report.error("parser_panic");
                 }
                 if find_by_hash(&conn, &hash)?.is_some() || !seen_now.insert(hash) {

@@ -115,7 +115,7 @@ Login is pluggable from the start. Each account has an auth method behind one in
 - Commits use the GitHub no-reply address as author email. No personal email address appears in commits, code, documentation or package metadata.
 - Commit after every completed unit of work; push after every milestone and whenever a CI result is needed, so nothing is lost if a session is interrupted.
 - CI has two workflows:
-  - **check**: formatting, lints, licence check, core tests on Linux. Runs on push.
+  - **check**: formatting, lints, licence check, core tests, the UI scenarios (Playwright) and the 200,000-message scale check, on Linux. Runs on push.
   - **build**: packages for deb, rpm, AppImage, Windows, macOS and Android, with tests on each platform and an Android emulator smoke test. Runs on manual trigger and on version tags.
 - The repository is public, so CI minutes are not limited. The **build** workflow is still run at milestones and not on every push, because a full run on all platforms is slow.
 - Because the repository is public, everything pushed is visible at once. Copyright lines say `Copyright (C) 2026 Robert Emil Berge`.
@@ -178,6 +178,11 @@ Then the real-mail pass from section 7.
 Check: Playwright scenarios for each of the 15 workflows, with screenshots reviewed.
 
 **M3. Scale and robustness.** 200,000-mail fixture: import time, query time, list scrolling, memory. Malformed-mail corpus must not crash the parser or importer.
+Check, on the 200,000-mail fixture with a release build (`cargo test --release -p lalia-cli --test scale -- --ignored`, also run by the **check** workflow):
+- Import takes under 4 minutes and under 300 MB of memory; a second import adds nothing.
+- Every case of `lalia dev bench` (lists, views, searches, conversations, attachment views, opening a message) takes under 300 ms, and duplicate detection under 3 s. CI allows three times as long, because its machines vary.
+- In the UI (Playwright), the first rows show within 2 s, the list scrolls to the last message, conversations open, and the page uses under 300 MB of JavaScript memory.
+- Malformed mail: `lalia dev gen-malformed` writes mail broken in known ways (truncated messages and headers, broken MIME boundaries and encodings, deep nesting, huge header lines, NUL bytes, unknown charsets, bad dates, broken pictures and PDFs), and a seeded test damages fixture mail at random. Import, the reader, attachment extraction and thumbnails get through all of it without a crash, and every message is either imported or counted as an error.
 
 **M4. Linux packages.** Arch package built locally; deb, rpm and AppImage built by the **build** workflow. Check: the built app starts and passes a smoke test through WebDriver, locally and in CI.
 
@@ -207,7 +212,7 @@ Checklist:
 - [x] M1 Core modules
 - [x] M1 Real-mail pass
 - [x] M2 Desktop UI
-- [ ] M3 Scale and robustness
+- [x] M3 Scale and robustness
 - [ ] M4 Linux packages
 - [ ] M5 Windows and macOS
 - [ ] M6 Android

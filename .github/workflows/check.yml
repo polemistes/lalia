@@ -82,6 +82,16 @@ jobs:
       - name: UI scenarios (Playwright against the dev bridge)
         run: runuser -u builder -- env CI=1 PW_CHROMIUM=/usr/bin/chromium sh -c 'cd app && pnpm exec playwright test'
 
+      - name: Scale (200,000 messages; PLAN.md, M3)
+        run: runuser -u builder -- env LALIA_SCALE_SLACK=3 cargo test --release -p lalia-cli --test scale -- --ignored --nocapture
+
+      - name: UI at scale
+        run: runuser -u builder -- env CI=1 PW_CHROMIUM=/usr/bin/chromium LALIA_SCALE_SLACK=3 LALIA_SCALE_DATA=../target/tmp/scale/data sh -c 'cd app && pnpm exec playwright test scale'
+
+      - name: Remove the scale data (it must not go into the cache)
+        if: always()
+        run: rm -rf target/tmp/scale
+
       - name: Keep the Playwright report
         if: failure()
         uses: actions/upload-artifact@v7

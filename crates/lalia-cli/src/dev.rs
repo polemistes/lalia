@@ -87,6 +87,18 @@ pub enum DevCmd {
         #[arg(long)]
         utf8_names: bool,
     },
+    /// Write mail broken in known ways (and, with --damaged, fixture mail
+    /// damaged at random) as `mail.mbox` and a Maildir in `maildir/`, for
+    /// testing that nothing crashes on it.
+    GenMalformed {
+        #[arg(long)]
+        out: PathBuf,
+        /// Also write this many randomly damaged fixture messages.
+        #[arg(long, default_value_t = 0)]
+        damaged: usize,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+    },
     /// Append a fixture to an IMAP account on this machine (test servers
     /// only: the host must be a loopback address).
     ImapFill {
@@ -162,6 +174,19 @@ fn is_loopback(host: &str) -> bool {
 
 pub async fn run(cmd: DevCmd) -> Result<()> {
     match cmd {
+        DevCmd::GenMalformed { out, damaged, seed } => {
+            use lalia_testkit::fixtures::malformed;
+            let corpus = malformed::corpus();
+            let mut raws: Vec<Vec<u8>> = corpus.iter().map(|b| b.raw.clone()).collect();
+            raws.extend(malformed::damaged(damaged, seed));
+            malformed::write(&out, &raws)?;
+            println!(
+                "wrote {} broken messages ({} kinds, {damaged} damaged) to {}",
+                raws.len(),
+                corpus.len(),
+                out.display()
+            );
+        }
         DevCmd::GenMbox {
             gen_args,
             out,

@@ -141,6 +141,17 @@ fn write_new(path: &Path, data: &[u8]) -> Result<()> {
 /// Make a thumbnail: JPEG for opaque images, PNG for ones with
 /// transparency. Returns the bytes and the file extension.
 pub fn make_thumbnail(data: &[u8]) -> Result<(Vec<u8>, &'static str)> {
+    // Image decoders see whatever a sender attached; a panic in one is an
+    // unreadable picture, not a failed import.
+    std::panic::catch_unwind(|| make_thumbnail_unguarded(data)).unwrap_or_else(|_| {
+        Err(Error::new(
+            ErrorKind::Parse,
+            "unreadable image: the decoder failed",
+        ))
+    })
+}
+
+fn make_thumbnail_unguarded(data: &[u8]) -> Result<(Vec<u8>, &'static str)> {
     let bad = |e: image::ImageError| Error::new(ErrorKind::Parse, format!("unreadable image: {e}"));
     let mut reader = image::ImageReader::new(Cursor::new(data))
         .with_guessed_format()

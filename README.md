@@ -10,7 +10,7 @@ An email client built for organizing, sorting and filtering large amounts of mai
 - Duplicate detection, bulk archive and purge with preview and undo
 - Import from mbox and Maildir
 
-**Status:** the core is built and tested (milestone M1): import, search and views, categories and rules, duplicates, bulk actions with undo, attachments, the address book, two-way IMAP sync and sending all work from the command line (`lalia --help`). The desktop app is built too (M2), with every one of the fifteen workflows in [PLAN.md](PLAN.md) tested in a browser by Playwright. Next is testing at scale (M3); there are no packages to install yet.
+**Status:** the core is built and tested (milestone M1): import, search and views, categories and rules, duplicates, bulk actions with undo, attachments, the address book, two-way IMAP sync and sending all work from the command line (`lalia --help`). The desktop app is built too (M2), with every one of the fifteen workflows in [PLAN.md](PLAN.md) tested in a browser by Playwright. It stays fast with 200,000 messages (M3): they import in about two minutes, and every list and search answers in under a quarter of a second. Linux packages (M4) come next; there are no packages to install yet.
 
 ## Running from source
 

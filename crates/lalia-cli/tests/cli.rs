@@ -923,3 +923,42 @@ fn dev_bridge_guards_the_core() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn malformed_mail_is_written_and_imported() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("broken");
+    let msg = run_ok(
+        lalia()
+            .args([
+                "dev",
+                "gen-malformed",
+                "--damaged",
+                "40",
+                "--seed",
+                "5",
+                "--out",
+            ])
+            .arg(&out),
+    );
+    assert!(msg.starts_with("wrote "), "{msg}");
+    let report = run_ok(
+        lalia()
+            .arg("--data-dir")
+            .arg(dir.path().join("data"))
+            .arg("import")
+            .arg(out.join("maildir")),
+    );
+    let v: serde_json::Value = serde_json::from_str(&report).unwrap();
+    let errors: u64 = v["errors"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|n| n.as_u64().unwrap())
+        .sum();
+    assert_eq!(
+        v["imported"].as_u64().unwrap() + v["already_present"].as_u64().unwrap() + errors,
+        v["messages"].as_u64().unwrap()
+    );
+    assert!(v["messages"].as_u64().unwrap() > 40);
+}

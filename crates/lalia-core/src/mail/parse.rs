@@ -152,8 +152,19 @@ fn normalize_ws(s: &str) -> String {
 }
 
 /// Parse a message. Never fails: unparsable input yields empty fields, so
-/// that every message can still be stored and found by its hash.
+/// that every message can still be stored and found by its hash. A panic in
+/// the parser (none is known; the malformed-mail tests look for them) is
+/// caught, and the message keeps its raw Subject and Date.
 pub fn parse(raw: &[u8]) -> Parsed {
+    std::panic::catch_unwind(|| parse_unguarded(raw)).unwrap_or_else(|_| Parsed {
+        subject: raw_header(raw, "subject").unwrap_or_default(),
+        bad_date: Some(raw_header(raw, "date").unwrap_or_default()),
+        ..Parsed::default()
+    })
+}
+
+/// [`parse`] without the guard: the import's dry run counts panics.
+pub(crate) fn parse_unguarded(raw: &[u8]) -> Parsed {
     let Some(msg) = MessageParser::default().parse(raw) else {
         return Parsed::default();
     };

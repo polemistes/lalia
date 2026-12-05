@@ -7,7 +7,7 @@
 // system keyring.
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -73,13 +73,20 @@ export interface Lalia {
   smtp: () => Promise<{ port: number; delivered: () => string[] }>;
 }
 
-export const test = base.extend<{ lalia: Lalia; fresh: boolean; count: number }>({
+export const test = base.extend<{ lalia: Lalia; fresh: boolean; count: number; scaleData: string | null }>({
   fresh: [false, { option: true }],
   count: [400, { option: true }],
-  lalia: async ({ fresh, count }, use, info) => {
+  /** A large data directory to use instead of the base data: its database
+   * is copied and its message store linked, which is too big to copy. */
+  scaleData: [null, { option: true }],
+  lalia: async ({ fresh, count, scaleData }, use, info) => {
     const dir = mkdtempSync(join(tmpdir(), "lalia-e2e-"));
     const dataDir = join(dir, "data");
-    if (!fresh) cpSync(join(baseData(count), "data"), dataDir, { recursive: true });
+    if (scaleData) {
+      mkdirSync(dataDir);
+      for (const f of ["lalia.db", "lalia.db-wal", "lalia.db-shm"]) if (existsSync(join(scaleData, f))) cpSync(join(scaleData, f), join(dataDir, f));
+      for (const d of ["messages", "thumbnails"]) if (existsSync(join(scaleData, d))) symlinkSync(join(scaleData, d), join(dataDir, d));
+    } else if (!fresh) cpSync(join(baseData(count), "data"), dataDir, { recursive: true });
     const env = { LALIA_TEST_SECRETS_FILE: join(dir, "secrets.json") };
     const bridge = await startAndWait(lalia, ["--data-dir", dataDir, "dev", "bridge", "--static", dist], /^bridge (\S+) token (\S+)$/, env);
     const url = bridge.match[1];

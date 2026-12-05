@@ -14,6 +14,7 @@ pub mod content;
 pub mod encode;
 pub mod files;
 pub mod maildir;
+pub mod malformed;
 pub mod mbox;
 
 use std::collections::{BTreeSet, HashSet};
