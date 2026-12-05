@@ -39,7 +39,7 @@ tauri-plugin-dialog = "2.9"
 mail-builder = { version = "2", default-features = false }
 keyring-core = "1"
 secret-service = { version = "6", features = ["crypto-rust"] }
-apple-native-keyring-store = "1"
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
 windows-native-keyring-store = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }

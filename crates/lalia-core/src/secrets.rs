@@ -197,8 +197,11 @@ mod platform {
             let store = apple_native_keyring_store::keychain::Store::new();
             #[cfg(windows)]
             let store = windows_native_keyring_store::Store::new();
+            // A closure, so that the store becomes the trait object that
+            // keyring-core takes.
+            #[allow(clippy::redundant_closure)]
             store
-                .map(keyring_core::set_default_store)
+                .map(|s| keyring_core::set_default_store(s))
                 .map_err(|e| e.to_string())
         })
         .clone()
