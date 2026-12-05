@@ -55,7 +55,7 @@ packaging/           Arch PKGBUILD, package metadata
 
 ## 4. Core model
 
-**Message.** Identified by the SHA-256 of its raw bytes. Indexed fields: Message-ID, thread, date, addresses, subject, size, flags, body text, attachment summary.
+**Message.** Identified by the SHA-256 of its raw bytes in canonical form: CRLF line endings, mbox escaping undone, and mbox-only status headers (`X-Mozilla-Status`, `X-Mozilla-Status2`, `X-Mozilla-Keys`, `Status`, `X-Status`) left out, so the same mail from mbox, Maildir or IMAP gets the same hash. A message known only from server headers has no hash until it is downloaded. Indexed fields: Message-ID, thread, date, addresses, subject, size, flags, body text, attachment summary.
 
 **Location.** A message has zero or more server locations (account, folder, UID) and optionally a kept copy on this device. The UI shows one of three states: Server, This device, Both. A downloaded body that is only cache does not count as a kept copy. All queries work across locations, and `location:` can restrict them.
 

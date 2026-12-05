@@ -68,7 +68,8 @@ impl Store {
         fs::create_dir_all(dir).map_err(|e| Error::io("create store directory", e))?;
         let tmp = dir.join(format!(".{hash}.tmp{}", std::process::id()));
         {
-            let mut f = fs::File::create(&tmp).map_err(|e| Error::io("create temporary file", e))?;
+            let mut f =
+                fs::File::create(&tmp).map_err(|e| Error::io("create temporary file", e))?;
             f.write_all(bytes)
                 .map_err(|e| Error::io("write message", e))?;
             f.sync_all().map_err(|e| Error::io("sync message", e))?;
