@@ -25,7 +25,7 @@ Lalia is a desktop and mobile email client whose strength is organizing, sorting
 | Core | Rust, one library crate `lalia-core` |
 | Storage | One `.eml` file per message, named by SHA-256, plus a SQLite index with FTS5 full-text search |
 | Mail parsing and building | `mail-parser`, `mail-builder` |
-| IMAP, SMTP | `async-imap` or `imap-next` (decide at start), `lettre` |
+| IMAP, SMTP | `async-imap` (chosen at the start of the build: mature, pluggable authenticators for XOAUTH2 and OAUTHBEARER), `lettre` |
 | Import | Own streaming parsers for mbox (with Thunderbird status and tag headers) and Maildir (with Evolution's layout) |
 | Thumbnails | `image` crate for pictures; PDF pages rendered in the UI with pdf.js |
 | Passwords and tokens | OS keyring, never in the database or logs |
@@ -43,7 +43,9 @@ Crate versions and maintenance status are checked at the start of the build, and
 crates/lalia-core/   store, index, query, categories, views, import, dedup,
                      attachments, sync, send, contacts, auth
 crates/lalia-api/    command and result types, the dispatch function
-crates/lalia-cli/    CLI over the API, dev HTTP bridge, fixture generator
+crates/lalia-cli/    CLI over the API, dev HTTP bridge
+crates/lalia-testkit/ fixture generator, Dovecot harness, test SMTP sink
+                     (used by tests and by the CLI's dev commands)
 app/src-tauri/       Tauri shell (thin)
 app/src/             UI
 tests/               end-to-end tests, Dovecot test config

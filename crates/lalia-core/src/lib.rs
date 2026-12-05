@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Robert Emil Berge
+
+//! Lalia's core library. All program logic lives here; the UI and the CLI
+//! only call into it through `lalia-api`.
+
+pub mod db;
+pub mod error;
+pub mod store;
+pub mod time;
+
+use std::path::{Path, PathBuf};
+
+pub use error::{Error, ErrorKind, Result};
+
+/// An open Lalia data directory: the SQLite index and the message store.
+pub struct Core {
+    data_dir: PathBuf,
+    db: db::Db,
+    store: store::Store,
+}
+
+/// Counts that describe the state of a data directory.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Status {
+    pub schema_version: u32,
+    pub messages: u64,
+    pub stored_messages: u64,
+    pub accounts: u64,
+    pub categories: u64,
+}
+
+impl Core {
+    /// Open the data directory, creating it and running migrations if needed.
+    pub fn open(data_dir: impl AsRef<Path>) -> Result<Self> {
+        let data_dir = data_dir.as_ref().to_path_buf();
+        std::fs::create_dir_all(&data_dir)
+            .map_err(|e| Error::io(format!("create data directory {}", data_dir.display()), e))?;
+        let db = db::Db::open(&data_dir.join("lalia.db"))?;
+        let store = store::Store::open(data_dir.join("messages"))?;
+        Ok(Self {
+            data_dir,
+            db,
+            store,
+        })
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn db(&self) -> &db::Db {
+        &self.db
+    }
+
+    pub fn store(&self) -> &store::Store {
+        &self.store
+    }
+
+    pub fn status(&self) -> Result<Status> {
+        let conn = self.db.conn();
+        let count = |sql: &str| -> Result<u64> {
+            Ok(conn.query_row(sql, [], |r| r.get::<_, i64>(0))? as u64)
+        };
+        Ok(Status {
+            schema_version: db::schema_version(&conn)?,
+            messages: count("SELECT count(*) FROM messages")?,
+            stored_messages: count("SELECT count(*) FROM messages WHERE stored = 1")?,
+            accounts: count("SELECT count(*) FROM accounts")?,
+            categories: count("SELECT count(*) FROM categories")?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_creates_and_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path().join("data")).unwrap();
+        let s = core.status().unwrap();
+        assert_eq!(s.schema_version, db::LATEST_VERSION);
+        assert_eq!(s.messages, 0);
+        drop(core);
+        let core = Core::open(dir.path().join("data")).unwrap();
+        assert_eq!(core.status().unwrap().schema_version, db::LATEST_VERSION);
+    }
+}

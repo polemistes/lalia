@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Robert Emil Berge
+
+[workspace]
+resolver = "3"
+members = ["crates/lalia-core", "crates/lalia-api", "crates/lalia-cli", "crates/lalia-testkit"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "GPL-3.0-or-later"
+authors = ["Robert Emil Berge"]
+repository = "https://github.com/polemistes/lalia"
+publish = false
+
+[workspace.dependencies]
+lalia-core = { path = "crates/lalia-core" }
+lalia-api = { path = "crates/lalia-api" }
+lalia-testkit = { path = "crates/lalia-testkit" }
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.43", features = ["bundled"] }
+sha2 = "0.11"
+hex = "0.4"
+uuid = { version = "1", features = ["v4", "serde"] }
+ts-rs = { version = "12", features = ["serde-json-impl", "uuid-impl"] }
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "process", "fs"] }
+async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
+mail-parser = "1"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.dev.package."*"]
+opt-level = 2
