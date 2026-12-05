@@ -1,0 +1,195 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Robert Emil Berge
+#
+# Packages for the platforms that are not built on the development machine,
+# each one tested where it is built. Started by hand or by a version tag,
+# not on every push, because a full run is slow.
+#
+# Linux (PLAN.md, M4): deb, rpm and AppImage are built on the oldest Ubuntu
+# that GitHub offers, so that they run on older systems too. Then every
+# package is installed on a clean system and driven through WebDriver by
+# packaging/smoke/webdriver-smoke.mjs. Nothing is published: the packages
+# are kept as workflow artifacts.
+
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux packages
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config file \
+            libwebkit2gtk-4.1-dev librsvg2-dev libfuse2 xdg-utils \
+            webkit2gtk-driver xvfb
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      - name: Install pnpm and Rust
+        run: |
+          npm install --global pnpm@12
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Restore cargo cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: build-linux-${{ hashFiles('Cargo.lock') }}
+          restore-keys: build-linux-
+
+      - name: Build the UI
+        run: cd app && pnpm install --frozen-lockfile && pnpm build
+
+      # Without Dovecot 2.4 the IMAP tests skip here; the check workflow
+      # runs them.
+      - name: Tests
+        run: cargo test --release --workspace
+
+      - name: Build the command line without the development bridge
+        run: |
+          cargo build --release -p lalia-cli --no-default-features
+          if target/release/lalia dev bridge --help >/dev/null 2>&1; then
+            echo "the packaged command line has the development bridge"
+            exit 1
+          fi
+
+      - name: Build deb, rpm and AppImage
+        run: cd app && pnpm tauri build --bundles deb,rpm,appimage
+
+      - name: Collect the packages
+        run: |
+          mkdir packages
+          cp target/release/bundle/deb/*.deb target/release/bundle/rpm/*.rpm \
+            target/release/bundle/appimage/*.AppImage packages/
+          ls -l packages
+          (cd packages && sha256sum * > SHA256SUMS)
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-packages
+          path: packages
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove the bundles (they must not go into the cache)
+        if: always()
+        run: rm -rf target/release/bundle
+
+  deb:
+    name: deb on ${{ matrix.os }}
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-packages
+          path: packages
+      - name: Install the package
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./packages/*.deb webkit2gtk-driver xvfb
+          dpkg -L lalia
+          desktop-file-validate /usr/share/applications/Lalia.desktop || true
+      - name: Smoke test
+        run: xvfb-run -a node packaging/smoke/webdriver-smoke.mjs /usr/bin/lalia-app /usr/bin/lalia smoke.png
+      - name: Keep the screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-deb-${{ matrix.os }}
+          path: smoke.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+  rpm:
+    name: rpm on Fedora
+    needs: linux
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - name: Install packages
+        run: dnf install -y git nodejs xorg-x11-server-Xvfb /usr/bin/WebKitWebDriver
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-packages
+          path: packages
+      - name: Install the package
+        run: |
+          dnf install -y ./packages/*.rpm
+          rpm -ql lalia
+      - name: Smoke test
+        run: xvfb-run -a node packaging/smoke/webdriver-smoke.mjs /usr/bin/lalia-app /usr/bin/lalia smoke.png
+      - name: Keep the screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-rpm-fedora
+          path: smoke.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+  appimage:
+    name: AppImage on ${{ matrix.os }}
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-packages
+          path: packages
+      # Nothing of Lalia is installed: the AppImage brings its own WebKitGTK.
+      # The command line that fills the test mailbox comes out of the deb.
+      - name: Prepare
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y webkit2gtk-driver xvfb
+          chmod +x packages/*.AppImage
+          dpkg-deb -x packages/*.deb unpacked
+      - name: Smoke test
+        run: |
+          APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a node packaging/smoke/webdriver-smoke.mjs \
+            "$(ls packages/*.AppImage)" unpacked/usr/bin/lalia smoke.png
+      - name: Keep the screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-appimage-${{ matrix.os }}
+          path: smoke.png
+          if-no-files-found: ignore
+          retention-days: 7

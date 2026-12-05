@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Robert Emil Berge
+#
+# Arch Linux package of Lalia, built from the commit that is checked out in
+# this repository (not from the working tree, so nothing uncommitted and
+# nothing git-ignored can get into the package):
+#
+#   cd packaging/arch && makepkg -f
+#   ../smoke/arch-package.sh lalia-*.pkg.tar.zst    # test it without installing
+#   sudo pacman -U lalia-*.pkg.tar.zst
+#
+# It installs the desktop app (lalia-app) and the command line (lalia, built
+# without the development HTTP bridge).
+
+pkgname=lalia
+pkgver=0.1.0 # the version in Cargo.toml; prepare() checks that they agree
+pkgrel=1
+pkgdesc="Mail client for organizing, sorting and filtering mail, with a good address book"
+arch=('x86_64' 'aarch64')
+url="https://github.com/polemistes/lalia"
+license=('GPL-3.0-or-later')
+depends=('webkit2gtk-4.1' 'gtk3' 'glib2' 'libsoup3' 'cairo' 'gdk-pixbuf2' 'dbus' 'gcc-libs' 'glibc'
+         'hicolor-icon-theme' 'xdg-utils')
+makedepends=('cargo' 'git' 'nodejs' 'pnpm')
+optdepends=('gnome-keyring: keep account passwords (any Secret Service provider will do)'
+            'kwallet: keep account passwords on KDE'
+            'keepassxc: keep account passwords in a KeePass database')
+# ring and the bundled SQLite are C code that does not link with makepkg's LTO flags.
+options=('!lto')
+source=()
+sha256sums=()
+
+_repo() {
+  git -C "$startdir" rev-parse --show-toplevel
+}
+
+prepare() {
+  rm -rf "$srcdir/lalia"
+  mkdir -p "$srcdir/lalia"
+  git -C "$(_repo)" archive --format=tar HEAD | tar -x -C "$srcdir/lalia"
+  cd "$srcdir/lalia"
+
+  local v
+  v=$(sed -n '/^\[workspace\.package\]/,/^$/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+  if [[ $v != "$pkgver" ]]; then
+    error "pkgver is %s, but Cargo.toml says %s" "$pkgver" "$v"
+    return 1
+  fi
+
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+  (cd app && pnpm install --frozen-lockfile)
+}
+
+build() {
+  cd "$srcdir/lalia"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+
+  # The UI first: the app embeds app/dist.
+  (cd app && pnpm build)
+  cargo build --frozen --release -p lalia-app
+  # On its own line: --no-default-features would also take the embedded UI
+  # out of the app.
+  cargo build --frozen --release -p lalia-cli --no-default-features
+}
+
+check() {
+  cd "$srcdir/lalia"
+  target/release/lalia --version
+  # The development bridge must not be in a packaged build.
+  if target/release/lalia dev bridge --help >/dev/null 2>&1; then
+    error "the packaged command line has the development bridge"
+    return 1
+  fi
+}
+
+package() {
+  cd "$srcdir/lalia"
+  install -Dm755 target/release/lalia-app "$pkgdir/usr/bin/lalia-app"
+  install -Dm755 target/release/lalia "$pkgdir/usr/bin/lalia"
+  install -Dm644 packaging/linux/lalia.desktop "$pkgdir/usr/share/applications/lalia.desktop"
+
+  local icons=app/src-tauri/icons
+  install -Dm644 $icons/32x32.png "$pkgdir/usr/share/icons/hicolor/32x32/apps/lalia-app.png"
+  install -Dm644 $icons/64x64.png "$pkgdir/usr/share/icons/hicolor/64x64/apps/lalia-app.png"
+  install -Dm644 $icons/128x128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/lalia-app.png"
+  install -Dm644 $icons/128x128@2x.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/lalia-app.png"
+  install -Dm644 $icons/icon.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/lalia-app.png"
+  install -Dm644 $icons/icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/lalia-app.svg"
+
+  install -Dm644 README.md "$pkgdir/usr/share/doc/lalia/README.md"
+}

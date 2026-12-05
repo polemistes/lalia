@@ -30,6 +30,22 @@
     "shortDescription": "Mail client for organizing, sorting and filtering",
     "longDescription": "Lalia is an email client built for organizing, sorting and filtering large amounts of mail, with a good address book.",
     "licenseFile": "../../LICENSE",
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "homepage": "https://github.com/polemistes/lalia",
+    "copyright": "Copyright (C) 2026 Robert Emil Berge",
+    "license": "GPL-3.0-or-later",
+    "linux": {
+      "deb": {
+        "section": "mail",
+        "depends": ["xdg-utils"],
+        "desktopTemplate": "../../packaging/linux/lalia.desktop",
+        "files": { "/usr/bin/lalia": "../../target/release/lalia" }
+      },
+      "rpm": {
+        "depends": ["xdg-utils"],
+        "desktopTemplate": "../../packaging/linux/lalia.desktop",
+        "files": { "/usr/bin/lalia": "../../target/release/lalia" }
+      }
+    }
   }
 }

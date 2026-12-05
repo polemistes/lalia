@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Robert Emil Berge
+[Desktop Entry]
+Type=Application
+Name=Lalia
+GenericName=Mail Client
+Comment=Mail client for organizing, sorting and filtering
+Exec=lalia-app
+Icon=lalia-app
+Terminal=false
+Categories=Network;Email;
+Keywords=mail;email;e-mail;imap;smtp;
+StartupNotify=true
+StartupWMClass=lalia-app
