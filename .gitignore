@@ -25,3 +25,4 @@ packaging/arch/src/
 .idea/
 .vscode/
 .DS_Store
+app/src-tauri/gen/

@@ -30,7 +30,8 @@ jobs:
     steps:
       - name: Install packages
         run: |
-          pacman -Syu --noconfirm --needed base-devel git rust dovecot
+          pacman -Syu --noconfirm --needed base-devel git rust dovecot \
+            webkit2gtk-4.1 librsvg nodejs pnpm chromium
           pacman -S --noconfirm --needed cargo-deny || true
           useradd -m builder
 
@@ -42,8 +43,9 @@ jobs:
           path: |
             /home/builder/.cargo/registry
             /home/builder/.cargo/git
+            /home/builder/.local/share/pnpm/store
             target
-          key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'app/pnpm-lock.yaml') }}
           restore-keys: check-${{ runner.os }}-
 
       - name: Prepare workspace
@@ -56,6 +58,9 @@ jobs:
 
       - name: Licence headers
         run: scripts/check-headers.sh
+
+      - name: Build the UI (type check included; the app shell embeds it)
+        run: runuser -u builder -- sh -c 'cd app && pnpm install --frozen-lockfile && pnpm build'
 
       - name: Formatting
         run: runuser -u builder -- cargo fmt --all --check
@@ -73,3 +78,14 @@ jobs:
         run: |
           git diff --exit-code -- app/src/generated
           test -z "$(git status --porcelain -- app/src/generated)"
+
+      - name: UI scenarios (Playwright against the dev bridge)
+        run: runuser -u builder -- env CI=1 PW_CHROMIUM=/usr/bin/chromium sh -c 'cd app && pnpm exec playwright test'
+
+      - name: Keep the Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: app/playwright-report
+          retention-days: 7
