@@ -1012,6 +1012,7 @@ impl Gen {
                 orig.folder.clone()
             };
             e.index = idx;
+            e.received = orig.received + 60;
             e.sha256 = sha256_hex(&raw);
             e.size = raw.len();
             e.folder = folder.clone();

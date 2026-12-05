@@ -94,6 +94,38 @@ fn generates_10000_mail_mbox() {
 }
 
 #[test]
+fn import_mbox_from_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("data");
+    let mbox = dir.path().join("f.mbox");
+    run_ok(
+        lalia()
+            .args(["dev", "gen-mbox", "--count", "400", "--out"])
+            .arg(&mbox),
+    );
+    let out = run_ok(
+        lalia()
+            .arg("--data-dir")
+            .arg(&d)
+            .arg("import")
+            .arg(&mbox)
+            .arg("--dry-run"),
+    );
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["dry_run"], true);
+    assert_eq!(v["messages"], 400);
+    let out = run_ok(lalia().arg("--data-dir").arg(&d).arg("import").arg(&mbox));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["kind"], "mbox");
+    assert_eq!(v["skipped_expunged"], 2);
+    let imported = v["imported"].as_u64().unwrap();
+    assert!(imported > 380 && imported <= 400);
+    let out = run_ok(lalia().arg("--data-dir").arg(&d).arg("status"));
+    let s: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(s["messages"].as_u64().unwrap(), imported);
+}
+
+#[test]
 fn generates_maildir_and_thunderbird_tree() {
     let dir = tempfile::tempdir().unwrap();
     let md = dir.path().join("md");

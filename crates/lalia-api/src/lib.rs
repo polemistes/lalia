@@ -12,21 +12,54 @@ mod types;
 
 pub use types::*;
 
+use std::sync::Arc;
+
 use lalia_core::Core;
 
+/// Run blocking core work (disk, database) off the async executor.
+async fn blocking<T, F>(core: &Arc<Core>, f: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce(&Core) -> lalia_core::Result<T> + Send + 'static,
+{
+    let core = core.clone();
+    tokio::task::spawn_blocking(move || f(&core))
+        .await
+        .map_err(|e| ApiError {
+            kind: ErrorKind::Internal,
+            message: format!("task failed: {e}"),
+        })?
+        .map_err(Into::into)
+}
+
 /// Run one command against the core.
-pub async fn dispatch(core: &Core, cmd: Command) -> Result<Response, ApiError> {
+pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiError> {
     match cmd {
         Command::Ping => Ok(Response::Pong {
             version: env!("CARGO_PKG_VERSION").to_owned(),
         }),
-        Command::Status => Ok(Response::Status(core.status()?.into())),
+        Command::Status => Ok(Response::Status(
+            blocking(core, |c| c.status()).await?.into(),
+        )),
+        Command::Import {
+            path,
+            kind,
+            dry_run,
+        } => {
+            let opts = lalia_core::import::ImportOptions {
+                kind: kind.map(Into::into),
+                dry_run,
+            };
+            let report =
+                blocking(core, move |c| c.import(std::path::Path::new(&path), &opts)).await?;
+            Ok(Response::Import(report.into()))
+        }
     }
 }
 
 /// Run a command given as JSON and return the [`Reply`] as JSON. Used by the
 /// dev HTTP bridge and by `lalia api`.
-pub async fn dispatch_json(core: &Core, json: &str) -> String {
+pub async fn dispatch_json(core: &Arc<Core>, json: &str) -> String {
     let reply = match serde_json::from_str::<Command>(json) {
         Ok(cmd) => match dispatch(core, cmd).await {
             Ok(r) => Reply::Ok(r),
@@ -46,9 +79,9 @@ pub async fn dispatch_json(core: &Core, json: &str) -> String {
 mod tests {
     use super::*;
 
-    fn core() -> (tempfile::TempDir, Core) {
+    fn core() -> (tempfile::TempDir, Arc<Core>) {
         let dir = tempfile::tempdir().unwrap();
-        let core = Core::open(dir.path()).unwrap();
+        let core = Arc::new(Core::open(dir.path()).unwrap());
         (dir, core)
     }
 
@@ -74,6 +107,20 @@ mod tests {
         let out = dispatch_json(&core, r#"{"cmd":"no_such_thing"}"#).await;
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["err"]["kind"], "invalid_input");
+    }
+
+    #[tokio::test]
+    async fn import_dry_run_over_json() {
+        let (d, core) = core();
+        let mbox = d.path().join("x.mbox");
+        std::fs::write(&mbox, "From - Sat Dec  5 10:40:38 2026\nSubject: a\n\nb\n").unwrap();
+        let cmd = serde_json::json!({"cmd": "import", "args": {"path": mbox, "dry_run": true}});
+        let out = dispatch_json(&core, &cmd.to_string()).await;
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["ok"]["type"], "import", "{out}");
+        assert_eq!(v["ok"]["data"]["imported"], 1);
+        assert_eq!(v["ok"]["data"]["kind"], "mbox");
+        assert_eq!(core.status().unwrap().messages, 0);
     }
 
     #[test]

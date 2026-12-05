@@ -6,6 +6,8 @@
 
 pub mod db;
 pub mod error;
+pub mod import;
+pub mod mail;
 pub mod paths;
 pub mod store;
 pub mod time;

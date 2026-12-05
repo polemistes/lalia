@@ -590,6 +590,8 @@ name = "lalia-core"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "lalia-testkit",
+ "mail-parser",
  "rusqlite",
  "serde",
  "serde_json",

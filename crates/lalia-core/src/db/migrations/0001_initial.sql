@@ -45,7 +45,7 @@ CREATE TABLE messages (
     hash            TEXT UNIQUE,                -- SHA-256 hex of the raw bytes
     message_id      TEXT,                       -- Message-ID without angle brackets
     in_reply_to     TEXT,
-    thread_id       INTEGER,                    -- id of the thread root message
+    thread_id       INTEGER,                    -- smallest message id in the thread
     date            INTEGER,                    -- Date header, or arrival time if missing
     subject         TEXT NOT NULL DEFAULT '',
     base_subject    TEXT NOT NULL DEFAULT '',   -- subject without Re:/Fwd: prefixes

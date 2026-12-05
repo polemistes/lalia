@@ -15,6 +15,18 @@ pub enum Command {
     Ping,
     /// Counts describing the data directory.
     Status,
+    /// Import mail from an mbox file, a Thunderbird-style folder tree or a
+    /// Maildir. The source is only read.
+    Import {
+        path: String,
+        /// Detected from the path when left out.
+        #[serde(default)]
+        #[ts(optional)]
+        kind: Option<ImportKind>,
+        /// Count what would be imported without writing anything.
+        #[serde(default)]
+        dry_run: bool,
+    },
 }
 
 /// A successful result. Wire format: `{"type": "<name>", "data": ...}`.
@@ -24,6 +36,7 @@ pub enum Command {
 pub enum Response {
     Pong { version: String },
     Status(StatusInfo),
+    Import(ImportReport),
 }
 
 /// The reply to one command, as sent over JSON transports.
@@ -57,6 +70,84 @@ impl From<lalia_core::Status> for StatusInfo {
             stored_messages: s.stored_messages,
             accounts: s.accounts,
             categories: s.categories,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ImportKind {
+    /// One mbox file.
+    Mbox,
+    /// A directory of mbox files with `.sbd` subfolders (Thunderbird).
+    MboxTree,
+    /// A Maildir or Maildir++ tree.
+    Maildir,
+}
+
+impl From<ImportKind> for lalia_core::import::ImportKind {
+    fn from(k: ImportKind) -> Self {
+        match k {
+            ImportKind::Mbox => Self::Mbox,
+            ImportKind::MboxTree => Self::MboxTree,
+            ImportKind::Maildir => Self::Maildir,
+        }
+    }
+}
+
+impl From<lalia_core::import::ImportKind> for ImportKind {
+    fn from(k: lalia_core::import::ImportKind) -> Self {
+        use lalia_core::import::ImportKind as K;
+        match k {
+            K::Mbox => Self::Mbox,
+            K::MboxTree => Self::MboxTree,
+            K::Maildir => Self::Maildir,
+        }
+    }
+}
+
+/// What an import did, or would do in a dry run. Counts only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ImportReport {
+    pub kind: Option<ImportKind>,
+    pub dry_run: bool,
+    #[ts(type = "number")]
+    pub folders: u64,
+    #[ts(type = "number")]
+    pub messages: u64,
+    #[ts(type = "number")]
+    pub imported: u64,
+    #[ts(type = "number")]
+    pub already_present: u64,
+    #[ts(type = "number")]
+    pub skipped_expunged: u64,
+    #[ts(type = "number")]
+    pub skipped_partial: u64,
+    #[ts(type = "number")]
+    pub skipped_trashed: u64,
+    #[ts(type = "number")]
+    pub bytes: u64,
+    /// Error counts by category.
+    #[ts(type = "Record<string, number>")]
+    pub errors: std::collections::BTreeMap<String, u64>,
+}
+
+impl From<lalia_core::import::ImportReport> for ImportReport {
+    fn from(r: lalia_core::import::ImportReport) -> Self {
+        Self {
+            kind: r.kind.map(Into::into),
+            dry_run: r.dry_run,
+            folders: r.folders,
+            messages: r.messages,
+            imported: r.imported,
+            already_present: r.already_present,
+            skipped_expunged: r.skipped_expunged,
+            skipped_partial: r.skipped_partial,
+            skipped_trashed: r.skipped_trashed,
+            bytes: r.bytes,
+            errors: r.errors,
         }
     }
 }

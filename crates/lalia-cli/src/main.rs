@@ -8,10 +8,11 @@ mod dev;
 
 use std::io::Read;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use lalia_api::{Command, Reply, Response, dispatch, dispatch_json};
+use lalia_api::{Command, ImportKind, Reply, Response, dispatch, dispatch_json};
 use lalia_core::Core;
 
 #[derive(Parser)]
@@ -31,6 +32,17 @@ enum Cmd {
     Ping,
     /// Show counts for the data directory.
     Status,
+    /// Import mail from an mbox file, a Thunderbird folder tree or a
+    /// Maildir. The source is only read. Prints a report with counts.
+    Import {
+        path: PathBuf,
+        /// mbox, mbox-tree or maildir. Detected when left out.
+        #[arg(long, value_parser = parse_kind)]
+        kind: Option<ImportKind>,
+        /// Count what would be imported without writing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Send a raw API command as JSON (or "-" to read it from stdin) and
     /// print the reply as JSON.
     Api { json: String },
@@ -39,13 +51,22 @@ enum Cmd {
     Dev(dev::DevCmd),
 }
 
-fn open_core(data_dir: Option<PathBuf>) -> Result<Core> {
+fn parse_kind(s: &str) -> Result<ImportKind, String> {
+    match s {
+        "mbox" => Ok(ImportKind::Mbox),
+        "mbox-tree" | "thunderbird" => Ok(ImportKind::MboxTree),
+        "maildir" => Ok(ImportKind::Maildir),
+        _ => Err("expected mbox, mbox-tree or maildir".into()),
+    }
+}
+
+fn open_core(data_dir: Option<PathBuf>) -> Result<Arc<Core>> {
     let dir = match data_dir {
         Some(d) => d,
         None => lalia_core::paths::default_data_dir()
             .context("no data directory: pass --data-dir or set LALIA_DATA_DIR")?,
     };
-    Ok(Core::open(&dir)?)
+    Ok(Arc::new(Core::open(&dir)?))
 }
 
 fn print_json<T: serde::Serialize>(v: &T) -> Result<()> {
@@ -66,6 +87,22 @@ async fn run(cli: Cli) -> Result<()> {
             let core = open_core(cli.data_dir)?;
             match dispatch(&core, Command::Status).await? {
                 Response::Status(s) => print_json(&s)?,
+                r => bail!("unexpected response {r:?}"),
+            }
+        }
+        Cmd::Import {
+            path,
+            kind,
+            dry_run,
+        } => {
+            let core = open_core(cli.data_dir)?;
+            let cmd = Command::Import {
+                path: path.to_string_lossy().into_owned(),
+                kind,
+                dry_run,
+            };
+            match dispatch(&core, cmd).await? {
+                Response::Import(r) => print_json(&r)?,
                 r => bail!("unexpected response {r:?}"),
             }
         }
