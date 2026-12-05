@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Robert Emil Berge
+
+import { useEffect, useRef } from "react";
+
+import { ask } from "./api";
+import { AccountsDialog } from "./components/AccountsDialog";
+import { AddressBook } from "./components/AddressBook";
+import { AttachmentGrid } from "./components/AttachmentGrid";
+import { AttachmentViewer } from "./components/AttachmentViewer";
+import { BulkDialog } from "./components/BulkDialog";
+import { CategoryDialog } from "./components/CategoryDialog";
+import { Compose } from "./components/Compose";
+import { FilterDialog } from "./components/FilterDialog";
+import { ImportWizard } from "./components/ImportWizard";
+import { LayoutEditor } from "./components/LayoutEditor";
+import { MessageList, type ListHandle } from "./components/MessageList";
+import { DuplicatesDialog, HelpDialog, OpsDialog, SettingsDialog } from "./components/MiscDialogs";
+import { Reader } from "./components/Reader";
+import { Sidebar } from "./components/Sidebar";
+import { MODES, Toolbar } from "./components/Toolbar";
+import { ViewBuilder } from "./components/ViewBuilder";
+import { fullQuery } from "./results";
+import { useStore, type Dialog } from "./store";
+import { andQuery, idsQuery, layoutOf } from "./util";
+
+function DialogHost({ d }: { d: Dialog }) {
+  switch (d.kind) {
+    case "filter":
+      return <FilterDialog messageId={d.messageId} />;
+    case "category":
+      return <CategoryDialog id={d.id} />;
+    case "view":
+      return <ViewBuilder id={d.id} query={d.query} />;
+    case "layout":
+      return <LayoutEditor />;
+    case "accounts":
+      return <AccountsDialog />;
+    case "import":
+      return <ImportWizard />;
+    case "contacts":
+      return <AddressBook />;
+    case "compose":
+      return <Compose draft={d.draft} />;
+    case "bulk":
+      return <BulkDialog query={d.query} action={d.action} label={d.label} />;
+    case "duplicates":
+      return <DuplicatesDialog />;
+    case "viewer":
+      return <AttachmentViewer items={d.items} index={d.index} />;
+    case "settings":
+      return <SettingsDialog />;
+    case "help":
+      return <HelpDialog />;
+    case "ops":
+      return <OpsDialog />;
+  }
+}
+
+function SelectionBar() {
+  const s = useStore();
+  if (s.selection.length < 2) return null;
+  const query = idsQuery(s.selection);
+  const quick = async (action: "mark_read" | "mark_unread" | "flag" | "trash") => {
+    const r = await s.attempt(() => ask({ cmd: "bulk", args: { action: { action }, query, dry_run: false } }, "bulk"));
+    if (r?.action_id != null) {
+      const id = r.action_id;
+      s.notify(`${r.changed} changed`, {
+        undo: async () => {
+          await ask({ cmd: "undo_bulk", args: { action_id: id } }, "bulk");
+          s.refresh();
+        },
+      });
+    }
+    s.refresh();
+  };
+  return (
+    <div className="selection-bar" data-testid="selection-bar">
+      <strong>{s.selection.length} selected</strong>
+      <button onClick={() => void quick("mark_read")}>Mark read</button>
+      <button onClick={() => void quick("flag")}>Flag</button>
+      <button onClick={() => void quick("trash")}>Trash</button>
+      <button onClick={() => s.open({ kind: "bulk", query, action: "assign_category", label: `${s.selection.length} messages` })}>Category…</button>
+      <button onClick={() => s.open({ kind: "bulk", query, action: "move_to_device", label: `${s.selection.length} messages` })}>Move…</button>
+      <button className="link" onClick={() => s.setSelection([])}>
+        Clear
+      </button>
+    </div>
+  );
+}
+
+export function App() {
+  const s = useStore();
+  const { view, scope, search, dialog } = s;
+  const layout = layoutOf(view);
+  const list = useRef<ListHandle>(null);
+  const pendingG = useRef(false);
+
+  const filter = andQuery(view?.query, scope.filter, search);
+  const conversation = layout.mode === "conversation";
+  const grid = layout.mode === "grid";
+  const grouping = conversation ? "thread" : (view?.grouping ?? null);
+  const sort = conversation ? "date" : (view?.sort ?? null);
+  // Attachment views sorted by message fields need a message sort key.
+  const query = view ? fullQuery(filter, grouping, sort) : null;
+
+  // Keyboard shortcuts (see the help dialog).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (t.closest("input, textarea, select, [contenteditable]") || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (s.dialog) return;
+      const go = (builtin: string) => {
+        const v = s.views.find((x) => x.builtin === builtin);
+        if (v) s.setScope({ viewId: v.id, filter: "", label: v.name });
+      };
+      if (pendingG.current) {
+        pendingG.current = false;
+        if (e.key === "i") return go("inbox");
+        if (e.key === "a") return go("all");
+        if (e.key === "t") return go("attachments");
+      }
+      const cur = s.current;
+      const replyTo = async (kind: "reply" | "reply_all" | "forward") => {
+        if (cur === null) return;
+        const draft = await s.attempt(() => ask({ cmd: "reply_draft", args: { message: cur, kind } }, "draft"));
+        if (draft) s.open({ kind: "compose", draft });
+      };
+      switch (e.key) {
+        case "j":
+        case "ArrowDown":
+          list.current?.move(1);
+          break;
+        case "k":
+        case "ArrowUp":
+          list.current?.move(-1);
+          break;
+        case "/":
+          document.getElementById("search")?.focus();
+          break;
+        case "c":
+          s.open({ kind: "compose" });
+          break;
+        case "r":
+          void replyTo("reply");
+          break;
+        case "a":
+          void replyTo("reply_all");
+          break;
+        case "f":
+          void replyTo("forward");
+          break;
+        case "l":
+          if (cur !== null) s.open({ kind: "filter", messageId: cur });
+          break;
+        case "s":
+        case "u": {
+          const ids = s.selection.length ? s.selection : cur !== null ? [cur] : [];
+          if (!ids.length) break;
+          void (async () => {
+            const r = await s.attempt(() => ask({ cmd: "search", args: { query: idsQuery(ids), target: "messages", limit: 1 } }, "search"));
+            const m = r?.messages[0];
+            if (!m) return;
+            await s.attempt(() => ask({ cmd: "set_flags", args: e.key === "s" ? { ids, flagged: !m.is_flagged } : { ids, read: !m.is_read } }, "count"));
+            s.refresh();
+          })();
+          break;
+        }
+        case "Delete":
+        case "#": {
+          const ids = s.selection.length ? s.selection : cur !== null ? [cur] : [];
+          if (!ids.length) break;
+          void (async () => {
+            const r = await s.attempt(() => ask({ cmd: "bulk", args: { action: { action: "trash" }, query: idsQuery(ids), dry_run: false } }, "bulk"));
+            if (r?.action_id != null) {
+              const id = r.action_id;
+              s.notify(`Moved ${r.changed} to the trash`, {
+                undo: async () => {
+                  await ask({ cmd: "undo_bulk", args: { action_id: id } }, "bulk");
+                  s.refresh();
+                },
+              });
+            }
+            list.current?.move(1);
+            s.refresh();
+          })();
+          break;
+        }
+        case "1":
+        case "2":
+        case "3":
+        case "4":
+          if (view) void s.saveView({ ...view, layout: { ...layout, mode: MODES[Number(e.key) - 1] } });
+          break;
+        case "g":
+          pendingG.current = true;
+          window.setTimeout(() => (pendingG.current = false), 1200);
+          break;
+        case "b":
+          s.open({ kind: "bulk", query: filter, label: scope.label || view?.name });
+          break;
+        case "?":
+          s.open({ kind: "help" });
+          break;
+        case "Escape":
+          s.setSelection([]);
+          break;
+        default:
+          return;
+      }
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const showReader = layout.reader !== "off" && (!grid || s.current !== null);
+
+  return (
+    <div className="app">
+      <Toolbar />
+      <div className="body">
+        <Sidebar />
+        <main className={`main reader-${showReader ? layout.reader : "off"}`}>
+          <div className="pane-list">
+            <div className="scope-title">
+              <h2>{scope.filter && scope.label ? scope.label : (view?.name ?? "")}</h2>
+              {search && (
+                <span className="chip">
+                  {search}
+                  <button aria-label="Clear search" onClick={() => s.setSearch("")}>
+                    ×
+                  </button>
+                </span>
+              )}
+              {view && !view.builtin && (
+                <button className="link" onClick={() => s.open({ kind: "view", id: view.id })}>
+                  Edit view
+                </button>
+              )}
+            </div>
+            <SelectionBar />
+            {grid ? (
+              <AttachmentGrid query={view ? fullQuery(filter, grouping, sort) : null} grouping={grouping} filterForMail={filter} />
+            ) : (
+              <MessageList query={view?.target === "attachments" ? fullQuery(filter, null, null) : query} layout={layout} grouping={view?.target === "attachments" ? null : grouping} handle={list} />
+            )}
+          </div>
+          {showReader && <Reader layout={layout} />}
+        </main>
+      </div>
+      <div className="notices" aria-live="polite">
+        {s.notices.map((n) => (
+          <div key={n.id} className={`notice ${n.error ? "error" : ""}`} role={n.error ? "alert" : "status"}>
+            <span>{n.text}</span>
+            {n.undo && (
+              <button
+                className="link"
+                onClick={async () => {
+                  s.dismiss(n.id);
+                  await s.attempt(n.undo!);
+                  s.notify("Undone");
+                }}
+              >
+                Undo
+              </button>
+            )}
+            <button className="link" aria-label="Dismiss" onClick={() => s.dismiss(n.id)}>
+              ×
+            </button>
+          </div>
+        ))}
+      </div>
+      {dialog && <DialogHost d={dialog} />}
+    </div>
+  );
+}

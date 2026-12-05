@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Robert Emil Berge
+
+import { useEffect, useMemo, useState } from "react";
+
+import { ask, attachmentUrl, inTauri, thumbUrl } from "../api";
+import type { HeaderAddress } from "../generated/HeaderAddress";
+import type { MessageDetail } from "../generated/MessageDetail";
+import { useStore, type BulkKind } from "../store";
+import { formatSize, idsQuery, longDate, type Layout } from "../util";
+import { AsyncButton, Icon, LocationBadge, locationOf } from "./common";
+
+function addrs(list: HeaderAddress[]) {
+  return list.map((a, i) => (
+    <span key={i} className="addr" title={a.address}>
+      {a.name ? `${a.name} <${a.address}>` : a.address}
+      {i < list.length - 1 ? ", " : ""}
+    </span>
+  ));
+}
+
+/** The HTML for the sandboxed frame: the cleaned mail plus a strict policy. */
+export function frameDoc(html: string, remote: boolean): string {
+  const assetOrigin = inTauri ? "lalia: http://lalia.localhost" : window.location.origin;
+  const img = `img-src ${assetOrigin} data:${remote ? " https: http:" : ""}`;
+  const csp = `default-src 'none'; ${img}; style-src 'unsafe-inline'${remote ? " https: http:" : ""}; font-src data:`;
+  const body = html.replace(/lalia-att:(\d+)/g, (_, id: string) => attachmentUrl(Number(id)));
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>body{font:14px/1.5 system-ui,sans-serif;margin:12px;color:#222;background:#fff;overflow-wrap:anywhere}img{max-width:100%;height:auto}</style></head><body>${body}</body></html>`;
+}
+
+/** One message (workflows 1, 2, 4, 5, 14). */
+export function Reader({ layout }: { layout: Layout }) {
+  const s = useStore();
+  const { current, categories, open } = s;
+  const [msg, setMsg] = useState<MessageDetail | null>(null);
+  const [allowRemote, setAllowRemote] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => setAllowRemote(false), [current]);
+  useEffect(() => {
+    let live = true;
+    if (current === null) {
+      setMsg(null);
+      return;
+    }
+    ask({ cmd: "read_message", args: { id: current, allow_remote: allowRemote } }, "message")
+      .then(async (m) => {
+        if (!live) return;
+        setMsg(m);
+        setError(null);
+        if (!m.is_read) {
+          await ask({ cmd: "set_flags", args: { ids: [m.id], read: true } }, "count");
+          if (live) {
+            setMsg({ ...m, is_read: true });
+            s.refresh();
+          }
+        }
+      })
+      .catch((e) => live && setError(String(e.message ?? e)));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current, allowRemote, reload]);
+
+  const doc = useMemo(() => (msg?.html ? frameDoc(msg.html, msg.remote_allowed || allowRemote) : null), [msg, allowRemote]);
+
+  if (current === null) return <section className="reader empty-reader">Select a message to read it.</section>;
+  if (error) return <section className="reader error">{error}</section>;
+  if (!msg) return <section className="reader">Loading…</section>;
+
+  const f = new Set(layout.header);
+  const state = locationOf(msg.kept, msg.places.length > 0);
+  const self = idsQuery([msg.id]);
+  const changed = () => {
+    setReload((r) => r + 1);
+    s.refresh();
+  };
+  const setFlag = async (args: { read?: boolean; flagged?: boolean }) => {
+    await s.attempt(() => ask({ cmd: "set_flags", args: { ids: [msg.id], ...args } }, "count"));
+    changed();
+  };
+  const reply = async (kind: "reply" | "reply_all" | "forward") => {
+    const draft = await s.attempt(() => ask({ cmd: "reply_draft", args: { message: msg.id, kind } }, "draft"));
+    if (draft) open({ kind: "compose", draft });
+  };
+  const bulk = (action: BulkKind) => open({ kind: "bulk", query: self, action, label: "this message" });
+  const trash = async () => {
+    const r = await s.attempt(() => ask({ cmd: "bulk", args: { action: { action: msg.trashed ? "restore" : "trash" }, query: self, dry_run: false } }, "bulk"));
+    if (r?.action_id != null) {
+      const id = r.action_id;
+      s.notify(msg.trashed ? "Restored from the trash" : "Moved to the trash", {
+        undo: async () => {
+          await ask({ cmd: "undo_bulk", args: { action_id: id } }, "bulk");
+          s.refresh();
+        },
+      });
+    }
+    s.setCurrent(null);
+    s.refresh();
+  };
+  const inCats = new Set(msg.categories.map((c) => c.category_id));
+
+  return (
+    <section className="reader" data-testid="reader" aria-label="Message">
+      <div className="reader-actions" role="toolbar" aria-label="Message actions">
+        <button onClick={() => void reply("reply")} title="Reply (r)">
+          Reply
+        </button>
+        <button onClick={() => void reply("reply_all")} title="Reply to all (a)">
+          Reply all
+        </button>
+        <button onClick={() => void reply("forward")} title="Forward (f)">
+          Forward
+        </button>
+        <button className="primary" onClick={() => open({ kind: "filter", messageId: msg.id })} title="Make a filter from this mail (l)">
+          Filter mail like this…
+        </button>
+        <AsyncButton onClick={() => setFlag({ flagged: !msg.is_flagged })} title="Flag (s)">
+          {msg.is_flagged ? "Unflag" : "Flag"}
+        </AsyncButton>
+        <AsyncButton onClick={() => setFlag({ read: !msg.is_read })} title="Mark unread (u)">
+          {msg.is_read ? "Mark unread" : "Mark read"}
+        </AsyncButton>
+        <AsyncButton onClick={trash} title="Move to the trash (Delete)">
+          {msg.trashed ? "Restore" : "Trash"}
+        </AsyncButton>
+      </div>
+
+      <header className="reader-head">
+        {f.has("subject") && <h1 className="subject">{msg.subject || "(no subject)"}</h1>}
+        <dl>
+          {f.has("from") && msg.from.length > 0 && (
+            <>
+              <dt>From</dt>
+              <dd>{addrs(msg.from)}</dd>
+            </>
+          )}
+          {f.has("to") && msg.to.length > 0 && (
+            <>
+              <dt>To</dt>
+              <dd>{addrs(msg.to)}</dd>
+            </>
+          )}
+          {f.has("cc") && msg.cc.length > 0 && (
+            <>
+              <dt>Cc</dt>
+              <dd>{addrs(msg.cc)}</dd>
+            </>
+          )}
+          {f.has("date") && (
+            <>
+              <dt>Date</dt>
+              <dd>{longDate(msg.date)}</dd>
+            </>
+          )}
+          {f.has("list") && msg.list_id && (
+            <>
+              <dt>List</dt>
+              <dd>{msg.list_id}</dd>
+            </>
+          )}
+          {f.has("message_id") && msg.message_id && (
+            <>
+              <dt>Message-ID</dt>
+              <dd className="mono">{msg.message_id}</dd>
+            </>
+          )}
+          {f.has("location") && (
+            <>
+              <dt>Where</dt>
+              <dd className="where" data-testid="where">
+                <LocationBadge state={state} text />
+                {msg.places.map((p, i) => (
+                  <span key={i} className="place">
+                    {p.account_name} / {p.folder}
+                  </span>
+                ))}
+                <span className="move-actions">
+                  {msg.places.length > 0 && (
+                    <button className="link" onClick={() => bulk("move_to_device")} title="Keep a copy here and remove it from the server">
+                      Keep on this device only
+                    </button>
+                  )}
+                  {msg.kept && s.accounts.length > 0 && (
+                    <button className="link" onClick={() => bulk("move_to_server")}>
+                      Put on the server…
+                    </button>
+                  )}
+                  {msg.places.length > 0 && (
+                    <button className="link" onClick={() => bulk("move_on_server")}>
+                      Move to folder…
+                    </button>
+                  )}
+                  {msg.places.length > 0 && msg.kept && (
+                    <button className="link" onClick={() => bulk("delete_from_server")}>
+                      Delete from server
+                    </button>
+                  )}
+                </span>
+              </dd>
+            </>
+          )}
+          {f.has("categories") && (
+            <>
+              <dt>Categories</dt>
+              <dd className="cats" data-testid="message-categories">
+                {msg.categories.map((c) => (
+                  <span key={c.category_id} className={`chip chip-${c.source}`} title={c.source === "rule" ? "Put here by a rule" : "Put here by hand"}>
+                    {c.name}
+                    <button
+                      aria-label={`Remove from ${c.name}`}
+                      onClick={async () => {
+                        await s.attempt(() => ask({ cmd: "unassign_category", args: { category: c.category_id, message_ids: [msg.id] } }, "count"));
+                        changed();
+                      }}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                <select
+                  aria-label="Add to category"
+                  value=""
+                  onChange={async (e) => {
+                    const id = e.target.value;
+                    if (!id) return;
+                    await s.attempt(() => ask({ cmd: "assign_category", args: { category: id, message_ids: [msg.id] } }, "count"));
+                    changed();
+                  }}
+                >
+                  <option value="">+ Category</option>
+                  {categories
+                    .filter((c) => !inCats.has(c.id))
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                </select>
+              </dd>
+            </>
+          )}
+        </dl>
+        {f.has("all_headers") && msg.headers.length > 0 && (
+          <details className="all-headers">
+            <summary>All header fields ({msg.headers.length})</summary>
+            <table>
+              <tbody>
+                {msg.headers.map(([k, v], i) => (
+                  <tr key={i}>
+                    <th>{k}</th>
+                    <td>{v}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </details>
+        )}
+      </header>
+
+      {msg.remote_blocked > 0 && !allowRemote && !msg.remote_allowed && (
+        <div className="banner" data-testid="remote-banner">
+          {msg.remote_blocked} remote picture{msg.remote_blocked === 1 ? "" : "s"} blocked to protect your privacy.
+          <button className="link" onClick={() => setAllowRemote(true)}>
+            Load them
+          </button>
+          {msg.from[0] && (
+            <AsyncButton
+              className="link"
+              onClick={async () => {
+                if (!s.settings) return;
+                await s.attempt(() =>
+                  ask({ cmd: "save_settings", args: { ...s.settings!, remote_content_senders: [...s.settings!.remote_content_senders, msg.from[0].address] } }, "done"),
+                );
+                await s.reloadMeta();
+                setReload((r) => r + 1);
+              }}
+            >
+              Always for {msg.from[0].address}
+            </AsyncButton>
+          )}
+        </div>
+      )}
+
+      <div className="reader-body">
+        {!msg.available ? (
+          <p className="muted">The body of this message has not been downloaded yet. Sync to get it.</p>
+        ) : doc ? (
+          <iframe title="Message body" className="mail-frame" sandbox="allow-popups allow-popups-to-escape-sandbox" srcDoc={doc} />
+        ) : (
+          <pre className="mail-text">{msg.text}</pre>
+        )}
+      </div>
+
+      {msg.attachments.filter((a) => !a.is_inline || !msg.html).length > 0 && (
+        <footer className="reader-attachments" aria-label="Attachments">
+          {msg.attachments
+            .filter((a) => !a.is_inline || !msg.html)
+            .map((a, i, list) => (
+              <button key={a.id} className="att" onClick={() => open({ kind: "viewer", items: list.map((x) => ({ ...x, message_id: msg.id })), index: i })} title={a.copies > 1 ? `The same file is in ${a.copies} messages` : a.filename}>
+                {a.thumbnail ? <img src={thumbUrl(a.thumbnail)} alt="" /> : <Icon name="clip" />}
+                <span className="name">{a.filename || "(no name)"}</span>
+                <span className="meta">{formatSize(a.size)}</span>
+                {a.copies > 1 && <span className="copies">×{a.copies}</span>}
+              </button>
+            ))}
+        </footer>
+      )}
+    </section>
+  );
+}

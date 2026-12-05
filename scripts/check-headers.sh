@@ -4,7 +4,7 @@
 #
 # Check that every tracked source file starts with the licence header:
 # an SPDX line and a copyright line within the first five lines.
-# Generated files (app/src/generated/) are skipped.
+# Generated files (app/src/generated/, pnpm-lock.yaml) are skipped.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 status=0
 while IFS= read -r -d '' f; do
     case "$f" in
-        app/src/generated/*) continue ;;
+        app/src/generated/*|*/pnpm-lock.yaml|pnpm-lock.yaml) continue ;;
     esac
     head5=$(head -n 5 -- "$f")
     if ! grep -q "SPDX-License-Identifier: GPL-3.0-or-later" <<<"$head5" \

@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Robert Emil Berge
+
+import { useState } from "react";
+
+import { ask } from "../api";
+import type { Account } from "../generated/Account";
+import type { Security } from "../generated/Security";
+import { useStore } from "../store";
+import { plural } from "../util";
+import { AsyncButton, Field, Modal } from "./common";
+
+interface Form {
+  id?: string;
+  name: string;
+  email: string;
+  username: string;
+  password: string;
+  imapHost: string;
+  imapPort: string;
+  imapSec: Security;
+  smtpHost: string;
+  smtpPort: string;
+  smtpSec: Security;
+  pin: string;
+}
+
+const blank: Form = { name: "", email: "", username: "", password: "", imapHost: "", imapPort: "993", imapSec: "tls", smtpHost: "", smtpPort: "465", smtpSec: "tls", pin: "" };
+
+function fromAccount(a: Account): Form {
+  return {
+    id: a.id,
+    name: a.name,
+    email: a.email,
+    username: a.username,
+    password: "",
+    imapHost: a.imap?.host ?? "",
+    imapPort: String(a.imap?.port ?? 993),
+    imapSec: a.imap?.security ?? "tls",
+    smtpHost: a.smtp?.host ?? "",
+    smtpPort: String(a.smtp?.port ?? 465),
+    smtpSec: a.smtp?.security ?? "tls",
+    pin: a.tls_pin ?? "",
+  };
+}
+
+const PORTS: Record<"imap" | "smtp", Record<Security, string>> = {
+  imap: { tls: "993", starttls: "143", none: "143" },
+  smtp: { tls: "465", starttls: "587", none: "25" },
+};
+
+/** Mail accounts: add, change, test, remove. Passwords go to the system keyring. */
+export function AccountsDialog() {
+  const s = useStore();
+  const [form, setForm] = useState<Form | null>(s.accounts.length ? null : { ...blank });
+  const [status, setStatus] = useState<string | null>(null);
+  const set = (patch: Partial<Form>) => setForm((f) => (f ? { ...f, ...patch } : f));
+
+  const save = async (): Promise<Account | undefined> => {
+    if (!form) return;
+    const a = await s.attempt(() =>
+      ask(
+        {
+          cmd: "save_account",
+          args: {
+            id: form.id,
+            name: form.name || form.email,
+            email: form.email,
+            username: form.username || form.email,
+            auth_method: "password",
+            imap: form.imapHost ? { host: form.imapHost, port: Number(form.imapPort), security: form.imapSec } : undefined,
+            smtp: form.smtpHost ? { host: form.smtpHost, port: Number(form.smtpPort), security: form.smtpSec } : undefined,
+            tls_pin: form.pin || undefined,
+            password: form.password ? form.password : undefined,
+          },
+        },
+        "account",
+      ),
+    );
+    if (a) {
+      setForm(fromAccount(a));
+      await s.reloadMeta();
+    }
+    return a;
+  };
+
+  const server = (kind: "imap" | "smtp") => {
+    if (!form) return null;
+    const host = kind === "imap" ? form.imapHost : form.smtpHost;
+    const port = kind === "imap" ? form.imapPort : form.smtpPort;
+    const sec = kind === "imap" ? form.imapSec : form.smtpSec;
+    const label = kind === "imap" ? "Incoming (IMAP)" : "Outgoing (SMTP)";
+    return (
+      <fieldset>
+        <legend>{label}</legend>
+        <div className="cols">
+          <Field label="Server">
+            <input value={host} onChange={(e) => set(kind === "imap" ? { imapHost: e.target.value } : { smtpHost: e.target.value })} aria-label={`${kind} server`} spellCheck={false} />
+          </Field>
+          <Field label="Security">
+            <select
+              value={sec}
+              aria-label={`${kind} security`}
+              onChange={(e) => {
+                const v = e.target.value as Security;
+                set(kind === "imap" ? { imapSec: v, imapPort: PORTS.imap[v] } : { smtpSec: v, smtpPort: PORTS.smtp[v] });
+              }}
+            >
+              <option value="tls">TLS</option>
+              <option value="starttls">STARTTLS</option>
+              <option value="none">None (this machine only)</option>
+            </select>
+          </Field>
+          <Field label="Port">
+            <input value={port} inputMode="numeric" onChange={(e) => set(kind === "imap" ? { imapPort: e.target.value } : { smtpPort: e.target.value })} aria-label={`${kind} port`} />
+          </Field>
+        </div>
+      </fieldset>
+    );
+  };
+
+  return (
+    <Modal title="Accounts" onClose={s.close} wide testId="accounts-dialog">
+      <div className="split">
+        <ul className="pick-list">
+          {s.accounts.map((a) => (
+            <li key={a.id}>
+              <button className={form?.id === a.id ? "active" : ""} onClick={() => (setForm(fromAccount(a)), setStatus(null))}>
+                {a.name}
+                <small>{a.email}</small>
+              </button>
+            </li>
+          ))}
+          <li>
+            <button className={form && !form.id ? "active" : ""} onClick={() => (setForm({ ...blank }), setStatus(null))}>
+              + Add an account
+            </button>
+          </li>
+        </ul>
+        {form ? (
+          <div className="grow">
+            <p className="muted">Gmail and Microsoft accounts need a sign-in method that comes in a later version. Other providers work with a password or app password.</p>
+            <div className="cols">
+              <Field label="Email address">
+                <input value={form.email} onChange={(e) => set({ email: e.target.value })} aria-label="Email address" spellCheck={false} />
+              </Field>
+              <Field label="Name shown">
+                <input value={form.name} onChange={(e) => set({ name: e.target.value })} aria-label="Account name" placeholder={form.email} />
+              </Field>
+            </div>
+            <div className="cols">
+              <Field label="User name">
+                <input value={form.username} onChange={(e) => set({ username: e.target.value })} aria-label="User name" placeholder={form.email} spellCheck={false} />
+              </Field>
+              <Field label="Password" hint={form.id && s.accounts.find((a) => a.id === form.id)?.has_password ? "Stored in the system keyring. Leave empty to keep it." : "Stored in the system keyring, never in Lalia's files."}>
+                <input type="password" value={form.password} onChange={(e) => set({ password: e.target.value })} aria-label="Password" autoComplete="new-password" />
+              </Field>
+            </div>
+            {server("imap")}
+            {server("smtp")}
+            <Field label="Trusted certificate (SHA-256), for a server with a self-signed certificate" hint="Leave empty for normal servers.">
+              <input value={form.pin} onChange={(e) => set({ pin: e.target.value })} aria-label="Certificate fingerprint" spellCheck={false} />
+            </Field>
+            {status && (
+              <p className="outcome" data-testid="account-status">
+                {status}
+              </p>
+            )}
+            <div className="row">
+              {form.id && (
+                <AsyncButton
+                  className="danger"
+                  onClick={async () => {
+                    const dry = await s.attempt(() => ask({ cmd: "delete_account", args: { id: form.id!, dry_run: true } }, "account_removal"));
+                    if (!dry) return;
+                    const ok = window.confirm(
+                      `Remove this account from Lalia? The server is not touched.\n\n${plural(dry.to_trash, "message")} known only from its server go to the trash; ${plural(dry.kept, "message")} kept on this device stay.`,
+                    );
+                    if (!ok) return;
+                    await s.attempt(() => ask({ cmd: "delete_account", args: { id: form.id!, dry_run: false } }, "account_removal"));
+                    setForm(null);
+                    s.refresh();
+                  }}
+                >
+                  Remove account
+                </AsyncButton>
+              )}
+              <span className="grow" />
+              <AsyncButton
+                disabled={!form.email}
+                onClick={async () => {
+                  const a = await save();
+                  if (!a) return;
+                  setStatus("Connecting…");
+                  try {
+                    const r = await ask({ cmd: "test_account", args: { id: a.id } }, "count");
+                    setStatus(`Connected: ${plural(r.count, "folder")} on the server.`);
+                  } catch (e) {
+                    setStatus(`Could not connect: ${e instanceof Error ? e.message : String(e)}`);
+                  }
+                }}
+              >
+                Save and test
+              </AsyncButton>
+              <AsyncButton
+                className="primary"
+                disabled={!form.email}
+                onClick={async () => {
+                  if (await save()) setStatus("Saved.");
+                }}
+              >
+                Save
+              </AsyncButton>
+            </div>
+          </div>
+        ) : (
+          <p className="muted grow">Choose an account, or add one.</p>
+        )}
+      </div>
+    </Modal>
+  );
+}

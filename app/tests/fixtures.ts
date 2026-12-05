@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Robert Emil Berge
+
+// Test fixtures: every test gets its own data directory (a copy of one
+// made from a generated mailbox) and its own dev bridge, and can start a
+// private Dovecot and SMTP sink. Nothing here touches real mail or the
+// system keyring.
+
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+
+import { test as base, expect, type Page } from "@playwright/test";
+
+const here = dirname(fileURLToPath(import.meta.url));
+export const root = resolve(here, "../..");
+export const lalia = process.env.LALIA_BIN ?? join(root, "target/release/lalia");
+const dist = join(root, "app/dist");
+const work = join(root, ".devdata/e2e");
+export const shots = join(root, ".devdata/e2e/shots");
+
+/** The base data directory: a generated mailbox of `count` messages, imported once per run. */
+export function baseData(count = 400): string {
+  const dir = join(work, `base-${count}`);
+  if (existsSync(join(dir, "ready"))) return dir;
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const mbox = join(dir, "fixture.mbox");
+  const run = (args: string[]) => {
+    const r = spawnSync(lalia, args, { encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`lalia ${args.join(" ")}: ${r.stderr}`);
+    return r.stdout;
+  };
+  run(["dev", "gen-mbox", "--count", String(count), "--seed", "7", "--large-every", "0", "--out", mbox]);
+  run(["--data-dir", join(dir, "data"), "import", mbox]);
+  writeFileSync(join(dir, "ready"), "");
+  return dir;
+}
+
+/** Start a process and wait for a line matching `ready`; returns the process and the match. */
+async function startAndWait(cmd: string, args: string[], ready: RegExp, env: NodeJS.ProcessEnv = {}): Promise<{ proc: ChildProcess; match: RegExpMatchArray; lines: string[] }> {
+  const proc = spawn(cmd, args, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+  const lines: string[] = [];
+  const rl = createInterface({ input: proc.stdout! });
+  let stderr = "";
+  proc.stderr!.on("data", (d) => (stderr += d));
+  const match = await new Promise<RegExpMatchArray>((res, rej) => {
+    const t = setTimeout(() => rej(new Error(`${cmd} did not start: ${stderr}`)), 30_000);
+    rl.on("line", (l) => {
+      lines.push(l);
+      const m = l.match(ready);
+      if (m) {
+        clearTimeout(t);
+        res(m);
+      }
+    });
+    proc.on("exit", (c) => rej(new Error(`${cmd} exited with ${c}: ${stderr}`)));
+  });
+  return { proc, match, lines };
+}
+
+export interface Lalia {
+  url: string;
+  dataDir: string;
+  /** Run an API command through the bridge. */
+  api: (cmd: unknown) => Promise<any>;
+  /** Start a private Dovecot filled with `fill` messages. */
+  dovecot: (fill?: number) => Promise<{ port: number; user: string; password: string }>;
+  /** Start the SMTP sink; `delivered()` returns the lines it printed about deliveries. */
+  smtp: () => Promise<{ port: number; delivered: () => string[] }>;
+}
+
+export const test = base.extend<{ lalia: Lalia; fresh: boolean; count: number }>({
+  fresh: [false, { option: true }],
+  count: [400, { option: true }],
+  lalia: async ({ fresh, count }, use, info) => {
+    const dir = mkdtempSync(join(tmpdir(), "lalia-e2e-"));
+    const dataDir = join(dir, "data");
+    if (!fresh) cpSync(join(baseData(count), "data"), dataDir, { recursive: true });
+    const env = { LALIA_TEST_SECRETS_FILE: join(dir, "secrets.json") };
+    const bridge = await startAndWait(lalia, ["--data-dir", dataDir, "dev", "bridge", "--static", dist], /^bridge (\S+) token (\S+)$/, env);
+    const url = bridge.match[1];
+    const token = bridge.match[2];
+    const others: ChildProcess[] = [];
+    const api = async (cmd: unknown) => {
+      const r = await fetch(`${url}api`, { method: "POST", headers: { "content-type": "application/json", "x-lalia-token": token }, body: JSON.stringify(cmd) });
+      const reply = await r.json();
+      if (reply.err) throw new Error(`${reply.err.kind}: ${reply.err.message}`);
+      return reply.ok.data;
+    };
+    const dovecot = async (fill = 30) => {
+      const d = await startAndWait(lalia, ["dev", "dovecot", "--fill", String(fill)], /^press Ctrl-C/);
+      others.push(d.proc);
+      const port = Number(/IMAP [^:]+:(\d+)/.exec(d.lines.join("\n"))![1]);
+      const [, user, password] = /user (\S+) password (\S+)/.exec(d.lines.join("\n"))!;
+      return { port, user, password };
+    };
+    const smtp = async () => {
+      const d = await startAndWait(lalia, ["dev", "smtp-sink"], /^press Ctrl-C/);
+      others.push(d.proc);
+      const port = Number(/SMTP [^:]+:(\d+)/.exec(d.lines.join("\n"))![1]);
+      return { port, delivered: () => d.lines.filter((l) => l.startsWith("delivered")) };
+    };
+    await use({ url, dataDir, api, dovecot, smtp });
+    for (const p of others) p.kill("SIGINT");
+    bridge.proc.kill("SIGTERM");
+    await Promise.all(others.map((p) => new Promise((r) => (p.exitCode !== null ? r(null) : p.on("exit", r)))));
+    if (info.status === info.expectedStatus) rmSync(dir, { recursive: true, force: true });
+  },
+});
+
+export { expect };
+
+/** Open the app and wait until the views have loaded. */
+export async function openApp(page: Page, l: Lalia) {
+  await page.goto(l.url);
+  await expect(page.locator(".sidebar [data-view=inbox]")).toBeVisible();
+}
+
+/** A screenshot for review, kept out of the repository. */
+export async function shot(page: Page, name: string) {
+  mkdirSync(shots, { recursive: true });
+  await page.screenshot({ path: join(shots, `${name}.png`) });
+}
+
+/** The list rows currently rendered. */
+export const rows = (page: Page) => page.locator("[data-testid=message-list] .msg");
