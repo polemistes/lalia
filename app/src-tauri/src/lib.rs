@@ -166,3 +166,21 @@ pub fn run() {
         std::process::exit(1);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// Android takes the app's version from tauri.conf.json only (the
+    /// desktop bundles from Cargo.toml), so the two must agree, and the
+    /// UI's package.json with them.
+    #[test]
+    fn versions_agree() {
+        let cargo = env!("CARGO_PKG_VERSION");
+        for (file, text) in [
+            ("tauri.conf.json", include_str!("../tauri.conf.json")),
+            ("package.json", include_str!("../../package.json")),
+        ] {
+            let v: serde_json::Value = serde_json::from_str(text).expect("valid JSON");
+            assert_eq!(v["version"].as_str(), Some(cargo), "version in {file}");
+        }
+    }
+}

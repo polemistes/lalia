@@ -64,6 +64,10 @@ imported=$("$cli" --data-dir "$work/data" import "$work/m.mbox" | python3 -c 'im
 if [ "$imported" = 1 ]; then want="1 message"; else want="$imported messages"; fi
 
 adb install -r "$apk" > /dev/null
+# Android shows the version the APK carries: it must be this release's.
+version=$("$cli" --version | awk '{print $2}')
+installed=$(adb shell dumpsys package "$pkg" | tr -d '\r' | sed -n 's/^ *versionName=//p' | head -n 1)
+[ "$installed" = "$version" ] || fail "the APK says version $installed, not $version"
 adb logcat -c || true
 
 # 1. A first start makes the data directory.
