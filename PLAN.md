@@ -32,6 +32,7 @@ Lalia is a desktop and mobile email client whose strength is organizing, sorting
 | Passwords and tokens | OS keyring, never in the database or logs: `keyring-core` with the native stores on macOS and Windows, `secret-service` 6 (Secret Service over D-Bus) on Linux. The `keyring` 4 bundle is not used because its Linux store pulls in zbus 5 parts that RustSec marks as unmaintained |
 | TLS | `rustls` with `ring` through `tokio-rustls`; trust roots from the OS plus `webpki-roots`; an account can pin a server certificate by SHA-256 for self-signed servers |
 | App shell | Tauri 2 |
+| Desktop notifications | `notify-rust`, called from the shell. Not Tauri's notification plugin: on Linux it pulls in the zbus 5 parts that RustSec marks as unmaintained, while `notify-rust` alone uses the zbus 6 the keyring code already has |
 | UI | TypeScript, React, virtualized lists |
 | Types across the boundary | TypeScript types generated from the Rust API types |
 | UI tests | Playwright against the dev bridge |
@@ -72,6 +73,8 @@ packaging/           Arch PKGBUILD, package metadata
 **Contact.** Name, several addresses, notes, groups, vCard fields. Collected automatically from mail headers as suggestions, confirmed or edited by the user. Contacts and groups can be used in queries.
 
 **Pending operations.** Changes to the server (flag, move, delete, upload) are queued, survive restarts and are replayed when online.
+
+**Checking mail and notifications.** Each account says whether its mail is checked automatically, how often (in minutes), and whether new mail is announced. The core decides which accounts are due (`lalia sync --due`) and which new mail is worth announcing: mail not known before, unread, not sent by the user, in a folder that has been synced before (so the first sync of an account is quiet), and not in sent, drafts, trash or junk. A rule can turn the announcement off for the mail it matches. Checks of one data directory never run at the same time. The app asks for the due checks while it is open, and once at start for every account that is checked automatically; it shows the result as a desktop notification, or as a notice in the window where there is none (Android, the development bridge).
 
 **Identifiers.** Categories, rules, views and contacts have UUIDs from the start, so they can be synced between devices in M6.
 
@@ -235,3 +238,4 @@ Checklist:
 - [x] M4 Linux packages
 - [x] M5 Windows and macOS
 - [x] M6 Android
+- [x] After the owner's first test (Arch package): every pane resizable, senders bold and unread mail grey in the list, plain Write and filter buttons, the More menu under its button, "Check mail", automatic checks and notifications per account, notifications off per rule

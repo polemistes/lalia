@@ -37,6 +37,7 @@ export function FilterDialog({ messageId }: { messageId: number }) {
   const [policy, setPolicy] = useState<InboxPolicy>("until_read");
   const [existing, setExisting] = useState<string[]>([]);
   const [applyNow, setApplyNow] = useState(true);
+  const [notify, setNotify] = useState(true);
   const [preview, setPreview] = useState<{ matches: number; perCategory: Record<string, number> } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -92,7 +93,7 @@ export function FilterDialog({ messageId }: { messageId: number }) {
       }
       let added = 0;
       for (const id of ids) {
-        await ask({ cmd: "save_rule", args: { category_id: id, query: text, enabled: true } }, "rule");
+        await ask({ cmd: "save_rule", args: { category_id: id, query: text, enabled: true, notify } }, "rule");
         if (applyNow) {
           const run = await ask({ cmd: "run_rules", args: { category: id, dry_run: false } }, "rule_run");
           added += run.categories.reduce((n, c) => n + c.added, 0);
@@ -200,6 +201,9 @@ export function FilterDialog({ messageId }: { messageId: number }) {
       </fieldset>
       <label className="check">
         <input type="checkbox" checked={applyNow} onChange={(e) => setApplyNow(e.target.checked)} /> Also sort the mail I already have
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} /> Show a notification when new mail like this arrives
       </label>
     </Modal>
   );

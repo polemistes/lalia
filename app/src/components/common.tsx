@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Emil Berge
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { inTauri } from "../api";
 import type { LocationState } from "../generated/LocationState";
@@ -159,5 +159,129 @@ export function Field({ label, children, hint }: { label: string; children: Reac
       {children}
       {hint && <small className="hint">{hint}</small>}
     </label>
+  );
+}
+
+/** A button that opens a menu under itself. The items are buttons with `role="menuitem"`. */
+export function Menu({ label, children }: { label: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const [end, setEnd] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const items = useRef<HTMLDivElement>(null);
+
+  // Under the button, from its left edge; from its right edge when the
+  // window has no room for that.
+  useLayoutEffect(() => {
+    if (!open || !root.current || !items.current) return;
+    setEnd(root.current.getBoundingClientRect().left + items.current.offsetWidth > document.documentElement.clientWidth - 8);
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => {
+      if (!root.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", away, true);
+    return () => document.removeEventListener("pointerdown", away, true);
+  }, [open]);
+
+  const entries = () => [...(items.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
+  return (
+    <div
+      className="menu"
+      ref={root}
+      onKeyDown={(e) => {
+        if (!open) return;
+        const list = entries();
+        const at = list.indexOf(document.activeElement as HTMLElement);
+        if (e.key === "Escape") {
+          setOpen(false);
+          root.current?.querySelector<HTMLElement>("button")?.focus();
+        } else if (e.key === "ArrowDown") list[(at + 1) % list.length]?.focus();
+        else if (e.key === "ArrowUp") list[(at - 1 + list.length) % list.length]?.focus();
+        else return;
+        // Not for the list behind the menu.
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+    >
+      <button aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {label}
+      </button>
+      {open && (
+        <div className={`menu-items ${end ? "end" : ""}`} role="menu" aria-label={label} ref={items} onClick={() => setOpen(false)}>
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The line between two panes; dragging it resizes them. `dir` is how the
+ * panes lie: "col" for side by side, "row" for one above the other.
+ * `onDrag` gets where the line is dragged to (its left or top edge, in
+ * the window), and `onStep` moves it one step from the keyboard; both show
+ * the size without saving it. `onEnd` saves the last size shown, and
+ * `onReset` (double click, Enter) goes back to the usual size.
+ */
+export function Splitter({
+  dir,
+  label,
+  onDrag,
+  onStep,
+  onEnd,
+  onReset,
+}: {
+  dir: "col" | "row";
+  label: string;
+  onDrag: (at: number) => void;
+  onStep: (by: number) => void;
+  onEnd: () => void;
+  onReset: () => void;
+}) {
+  const [dragging, setDragging] = useState(false);
+  // Where on the line it was taken hold of, so that it does not jump.
+  const grip = useRef(0);
+  const stop = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragging) return;
+    setDragging(false);
+    document.body.classList.remove("resizing", `resizing-${dir}`);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    onEnd();
+  };
+  const [less, more] = dir === "col" ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
+  return (
+    <div
+      className={`splitter splitter-${dir} ${dragging ? "dragging" : ""}`}
+      role="separator"
+      aria-orientation={dir === "col" ? "vertical" : "horizontal"}
+      aria-label={label}
+      title="Drag to resize; double-click for the usual size"
+      tabIndex={0}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        e.currentTarget.focus();
+        const r = e.currentTarget.getBoundingClientRect();
+        grip.current = dir === "col" ? e.clientX - r.left : e.clientY - r.top;
+        // The message frame would swallow the pointer; see styles.css.
+        document.body.classList.add("resizing", `resizing-${dir}`);
+        setDragging(true);
+      }}
+      onPointerMove={(e) => dragging && onDrag((dir === "col" ? e.clientX : e.clientY) - grip.current)}
+      onPointerUp={stop}
+      onPointerCancel={stop}
+      onDoubleClick={onReset}
+      onKeyDown={(e) => {
+        if (e.key === less) onStep(-1);
+        else if (e.key === more) onStep(1);
+        else if (e.key === "Enter") onReset();
+        else return;
+        if (e.key !== "Enter") onEnd();
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+    />
   );
 }

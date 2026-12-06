@@ -88,7 +88,10 @@ impl Device {
                 c.id, c.name, c.color, c.inbox_policy
             ));
             for r in c.rules {
-                out.push(format!("rule {} {} {} {}", r.id, c.id, r.query, r.enabled));
+                out.push(format!(
+                    "rule {} {} {} {} {}",
+                    r.id, c.id, r.query, r.enabled, r.notify
+                ));
             }
         }
         for v in self.core.list_views().unwrap() {
@@ -149,6 +152,16 @@ fn parts(messages: &[(u32, Vec<u8>)]) -> Vec<String> {
     v
 }
 
+/// The format number of the message that carries a part.
+fn format_of(messages: &[(u32, Vec<u8>)], part: &str) -> Option<String> {
+    messages.iter().find_map(|(_, raw)| {
+        let text = String::from_utf8_lossy(raw);
+        let line = text.lines().find(|l| l.starts_with("X-Lalia-Settings:"))?;
+        let (format, p) = line.split_once(':')?.1.split_once("; part=")?;
+        (p.trim() == part).then(|| format.trim().to_string())
+    })
+}
+
 /// More than a second, so that change times (whole seconds) differ.
 async fn tick() {
     tokio::time::sleep(Duration::from_millis(1100)).await;
@@ -189,6 +202,7 @@ async fn two_devices_share_organizing_and_contacts() {
             category_id: work.id.clone(),
             query: "is:read OR is:unread".into(),
             enabled: true,
+            notify: true,
         })
         .unwrap();
     a.core
@@ -289,6 +303,38 @@ async fn two_devices_share_organizing_and_contacts() {
     assert!(a.category("Job").is_none());
     assert_eq!(b.state(), a.state());
 
+    // A rule that keeps quiet about its mail goes to the other device
+    // too. Until there is one, the folder is written in the first format,
+    // which an older program reads; after that in the second.
+    assert_eq!(
+        format_of(&folder(&mut s).await, "organizing").as_deref(),
+        Some("1")
+    );
+    tick().await;
+    let rule = a.category("Office").unwrap().rules[0].clone();
+    assert!(rule.notify);
+    a.core
+        .save_rule(&RuleInput {
+            id: Some(rule.id.clone()),
+            category_id: rule.category_id.clone(),
+            query: rule.query.clone(),
+            enabled: true,
+            notify: false,
+        })
+        .unwrap();
+    a.sync().await;
+    b.sync().await;
+    assert!(!b.category("Office").unwrap().rules[0].notify);
+    assert_eq!(b.state(), a.state());
+    assert_eq!(
+        format_of(&folder(&mut s).await, "organizing").as_deref(),
+        Some("2")
+    );
+    assert_eq!(
+        format_of(&folder(&mut s).await, "contacts").as_deref(),
+        Some("1")
+    );
+
     // A deletion on one device and a change on the other, to other items.
     let big = b
         .core
@@ -368,6 +414,7 @@ async fn two_devices_share_organizing_and_contacts() {
                 category_id: c.id,
                 query: query.into(),
                 enabled: true,
+                notify: true,
             })
             .unwrap();
     }
@@ -439,12 +486,12 @@ async fn two_devices_share_organizing_and_contacts() {
     // A newer program's message: sync between devices stops with an error
     // and leaves it alone; mail sync goes on.
     let newer = "From: Lalia <lalia@lalia.invalid>\r\nSubject: Lalia settings: organizing\r\n\
-         Message-ID: <newer@lalia.invalid>\r\nX-Lalia-Settings: 2; part=organizing\r\n\
+         Message-ID: <newer@lalia.invalid>\r\nX-Lalia-Settings: 3; part=organizing\r\n\
          MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
          --b\r\nContent-Type: text/plain\r\n\r\nnewer\r\n\
          --b\r\nContent-Type: application/json\r\n\
          Content-Disposition: attachment; filename=\"lalia-settings.json\"\r\n\r\n\
-         {\"format\":2,\"part\":\"organizing\",\"device\":\"x\",\"written\":0,\"items\":{}}\r\n\
+         {\"format\":3,\"part\":\"organizing\",\"device\":\"x\",\"written\":0,\"items\":{}}\r\n\
          --b--\r\n";
     s.append("Lalia-Settings", None, None, newer.as_bytes())
         .await

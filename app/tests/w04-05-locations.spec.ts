@@ -5,9 +5,9 @@
 
 import type { Page } from "@playwright/test";
 
-import { expect, listStatus, menu, openApp, rows, search, shot, test, type Lalia } from "./fixtures";
+import { count, expect, listStatus, menu, openApp, rows, search, shot, test, type Lalia } from "./fixtures";
 
-/** Add the test account through the accounts dialog and sync it. */
+/** Add the test account through the accounts dialog and check its mail. */
 async function addAccountAndSync(page: Page, lalia: Lalia) {
   const dv = await lalia.dovecot(30);
   await menu(page, "Accounts…");
@@ -22,8 +22,11 @@ async function addAccountAndSync(page: Page, lalia: Lalia) {
   await expect(dlg.getByTestId("account-status")).toHaveText(/Connected: \d+ folders on the server\./);
   await shot(page, "w04-account");
   await dlg.getByRole("button", { name: "Close dialog" }).click();
-  await page.getByRole("button", { name: "Sync" }).click();
-  await expect(page.getByText(/Synced: \d+ new messages/)).toBeVisible({ timeout: 30_000 });
+  // The account is new, so an automatic check may come first; either way
+  // its mail is here after this.
+  await page.getByRole("button", { name: "Check mail" }).click();
+  await expect(page.getByText(/Mail checked: (\d+ new messages|no new mail)/)).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => count(lalia, "location:server-only")).toBeGreaterThan(0);
 }
 
 /** The id of the message open in the reader. */
@@ -53,8 +56,8 @@ test("4. move mail from the server to this device and back", async ({ page, lali
   await bulk.getByRole("button", { name: "Do it" }).click();
   await expect(bulk.getByTestId("bulk-outcome")).toContainText("Queued");
   await bulk.getByRole("button", { name: "Close", exact: true }).click();
-  await page.getByRole("button", { name: "Sync" }).click();
-  await expect(page.getByText(/Synced:/)).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Check mail" }).click();
+  await expect(page.getByText(/Mail checked:/)).toBeVisible({ timeout: 30_000 });
 
   await page.locator("[data-location-filter=device]").click();
   await search(page, `id:${id}`);
@@ -71,8 +74,8 @@ test("4. move mail from the server to this device and back", async ({ page, lali
   await bulk.getByRole("button", { name: "Do it" }).click();
   await expect(bulk.getByTestId("bulk-outcome")).toContainText("Queued");
   await bulk.getByRole("button", { name: "Close", exact: true }).click();
-  await page.getByRole("button", { name: "Sync" }).click();
-  await expect(page.getByText(/Synced:/).last()).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Check mail" }).click();
+  await expect(page.getByText(/Mail checked:/).last()).toBeVisible({ timeout: 30_000 });
   await expect.poll(async () => (await lalia.api({ cmd: "read_message", args: { id } })).places.length, { timeout: 30_000 }).toBeGreaterThan(0);
 });
 
@@ -122,8 +125,8 @@ test("M6. sync between devices is turned on for an account", async ({ page, lali
   await dlg.getByRole("button", { name: "Close dialog" }).click();
 
   // It runs with mail sync; the settings folder is not a mail folder.
-  await page.getByRole("button", { name: "Sync" }).click();
-  await expect(page.getByText(/Synced: 0 new messages/)).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Check mail" }).click();
+  await expect(page.getByText(/Mail checked: no new mail/)).toBeVisible({ timeout: 30_000 });
   const accounts = await lalia.api({ cmd: "list_accounts" });
   const folders = await lalia.api({ cmd: "list_folders", args: { account: accounts[0].id } });
   expect(folders.map((f: { path: string }) => f.path)).not.toContain("Lalia-Settings");

@@ -4,4 +4,8 @@ export type Rule = { id: string, category_id: string,
 /**
  * Query text (a filter, without directives).
  */
-query: string, enabled: boolean, position: number, };
+query: string, enabled: boolean, 
+/**
+ * Off: new mail this rule matches is not announced.
+ */
+notify: boolean, position: number, };

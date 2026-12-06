@@ -64,8 +64,8 @@ test("phone: list, drawer, reader and back", async ({ page, lalia }) => {
   await expect(page.locator(".thumb, [data-testid=attachment-grid]").first()).toBeVisible();
   await page.getByRole("radio", { name: "List" }).tap();
 
-  // Sync keeps its name without its label.
-  await expect(page.getByRole("button", { name: "Sync", exact: true })).toBeInViewport();
+  // "Check mail" keeps its name without its label.
+  await expect(page.getByRole("button", { name: "Check mail", exact: true })).toBeInViewport();
   expect(errors).toEqual([]);
 });
 

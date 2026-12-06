@@ -41,6 +41,8 @@ pub struct Core {
     store: store::Store,
     secrets: Arc<dyn secrets::SecretStore>,
     faults: Mutex<sync::Faults>,
+    /// Held by the sync that is running: syncs take turns.
+    sync_turn: tokio::sync::Mutex<()>,
 }
 
 /// Counts that describe the state of a data directory.
@@ -75,6 +77,7 @@ impl Core {
             store,
             secrets,
             faults: Mutex::new(sync::Faults::default()),
+            sync_turn: tokio::sync::Mutex::new(()),
         };
         core.ensure_builtin_views()?;
         Ok(core)

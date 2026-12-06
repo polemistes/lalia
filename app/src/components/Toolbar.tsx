@@ -4,9 +4,10 @@
 import { useEffect, useState } from "react";
 
 import { ask } from "../api";
+import { summarize } from "../checkmail";
 import { useStore } from "../store";
 import { andQuery, layoutOf, MODE_LABEL, plural, type Mode } from "../util";
-import { AsyncButton, Icon } from "./common";
+import { AsyncButton, Icon, Menu } from "./common";
 
 export const MODES: Mode[] = ["list", "table", "conversation", "grid"];
 
@@ -23,18 +24,18 @@ export function Toolbar({ onMenu }: { onMenu?: () => void }) {
   };
   const currentFilter = andQuery(view?.query, scope.filter, search);
 
-  const sync = async () => {
+  // Check every account now (a sync with its server), whatever its own
+  // settings for automatic checks say.
+  const checkMail = async () => {
     const out = await s.attempt(() => ask({ cmd: "sync", args: {} }, "sync"));
     if (!out) return;
-    const errors = out.filter((o) => o.error);
-    const fresh = out.reduce((n, o) => n + (o.report?.new_messages ?? 0), 0);
-    const deviceError = out.find((o) => o.report?.device_sync_error)?.report?.device_sync_error;
-    const received = out.reduce((n, o) => n + (o.report?.device_sync?.received ?? 0), 0);
-    const fromDevices = received ? `; ${plural(received, "change")} from your other devices` : "";
-    if (out.length === 0) s.notify("No accounts to sync. Add one under Accounts.");
-    else if (errors.length) s.notify(`Sync failed for ${errors.length} account(s): ${errors[0].error?.message}`, { error: true });
-    else if (deviceError) s.notify(`Synced: ${plural(fresh, "new message")}. Sync between devices failed: ${deviceError}`, { error: true });
-    else s.notify(`Synced: ${plural(fresh, "new message")}${fromDevices}`);
+    const sum = summarize(out);
+    const fresh = sum.fresh ? plural(sum.fresh, "new message") : "no new mail";
+    const fromDevices = sum.received ? `; ${plural(sum.received, "change")} from your other devices` : "";
+    if (out.length === 0) s.notify("No accounts to check. Add one under Accounts.");
+    else if (sum.failed.length) s.notify(`Could not check ${plural(sum.failed.length, "account")}: ${sum.failed[0].error?.message}`, { error: true });
+    else if (sum.deviceError) s.notify(`Mail checked: ${fresh}. Sync between devices failed: ${sum.deviceError}`, { error: true });
+    else s.notify(`Mail checked: ${fresh}${fromDevices}`);
     s.refresh();
   };
 
@@ -85,25 +86,38 @@ export function Toolbar({ onMenu }: { onMenu?: () => void }) {
       </div>
 
       <div className="actions">
-        <button className="primary" onClick={() => open({ kind: "compose" })} title="Write a message (c)">
+        <button onClick={() => open({ kind: "compose" })} title="Write a message (c)">
           Write
         </button>
-        <AsyncButton onClick={sync} title="Sync all accounts" label="Sync">
-          <Icon name="sync" /> <span className="wide-only">Sync</span>
+        <AsyncButton onClick={checkMail} title="Check all accounts for new mail" label="Check mail">
+          <Icon name="sync" /> <span className="wide-only">Check mail</span>
         </AsyncButton>
-        <details className="menu">
-          <summary>More</summary>
-          <div className="menu-items" onClick={(e) => (e.currentTarget.parentElement as HTMLDetailsElement).removeAttribute("open")}>
-            <button onClick={() => open({ kind: "bulk", query: currentFilter, label: scope.label || view?.name })}>Bulk actions…</button>
-            <button onClick={() => open({ kind: "duplicates" })}>Duplicates…</button>
-            <button onClick={() => open({ kind: "import" })}>Import mail…</button>
-            <button onClick={() => open({ kind: "contacts" })}>Address book</button>
-            <button onClick={() => open({ kind: "accounts" })}>Accounts…</button>
-            <button onClick={() => open({ kind: "ops" })}>Server changes ({s.pendingOps})</button>
-            <button onClick={() => open({ kind: "settings" })}>Settings…</button>
-            <button onClick={() => open({ kind: "help" })}>Keyboard shortcuts</button>
-          </div>
-        </details>
+        <Menu label="More">
+          <button role="menuitem" onClick={() => open({ kind: "bulk", query: currentFilter, label: scope.label || view?.name })}>
+            Bulk actions…
+          </button>
+          <button role="menuitem" onClick={() => open({ kind: "duplicates" })}>
+            Duplicates…
+          </button>
+          <button role="menuitem" onClick={() => open({ kind: "import" })}>
+            Import mail…
+          </button>
+          <button role="menuitem" onClick={() => open({ kind: "contacts" })}>
+            Address book
+          </button>
+          <button role="menuitem" onClick={() => open({ kind: "accounts" })}>
+            Accounts…
+          </button>
+          <button role="menuitem" onClick={() => open({ kind: "ops" })}>
+            Server changes ({s.pendingOps})
+          </button>
+          <button role="menuitem" onClick={() => open({ kind: "settings" })}>
+            Settings…
+          </button>
+          <button role="menuitem" onClick={() => open({ kind: "help" })}>
+            Keyboard shortcuts
+          </button>
+        </Menu>
       </div>
     </header>
   );

@@ -21,6 +21,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0004_sync.sql"),
     include_str!("migrations/0005_scale.sql"),
     include_str!("migrations/0006_device_sync.sql"),
+    include_str!("migrations/0007_check_and_notify.sql"),
 ];
 
 /// The schema version a fresh database ends up at.

@@ -33,9 +33,19 @@ use crate::{Core, Error, Result};
 pub const FOLDER: &str = "Lalia-Settings";
 /// The role the folder gets in the folder table. Mail sync skips it.
 pub const FOLDER_ROLE: &str = "lalia-settings";
-/// The format this program writes. Messages with a higher number are left
-/// alone.
-const FORMAT: u64 = 1;
+/// The newest format this program reads and writes. Messages with a higher
+/// number are left alone. Format 2: a rule can say `"notify": false`.
+const FORMAT: u64 = 2;
+
+/// The format a snapshot needs: the oldest that can say what is in it, so
+/// that a device with an older program is shut out only by content it
+/// would lose.
+fn format_of(items: &Items) -> u64 {
+    let quiet_rule = items.get("rule").is_some_and(|rules| {
+        live(rules).any(|(_, d)| d.get("notify").and_then(Value::as_bool) == Some(false))
+    });
+    if quiet_rule { 2 } else { 1 }
+}
 const HEADER: &str = "X-Lalia-Settings";
 const ATTACHMENT: &str = "lalia-settings.json";
 
@@ -308,20 +318,22 @@ fn read_kind(conn: &Connection, kind: &str) -> Result<BTreeMap<String, Local>> {
         }
         "rule" => {
             let mut st = conn.prepare(
-                "SELECT id, category_id, query, enabled, position, updated_at FROM rules",
+                "SELECT id, category_id, query, enabled, position, updated_at, notify FROM rules",
             )?;
             let mut rows = st.query([])?;
             while let Some(r) = rows.next()? {
-                put(
-                    r.get(0)?,
-                    json!({
-                        "category": r.get::<_, String>(1)?,
-                        "query": r.get::<_, String>(2)?,
-                        "enabled": r.get::<_, bool>(3)?,
-                        "position": r.get::<_, i64>(4)?,
-                    }),
-                    r.get(5)?,
-                );
+                let mut data = json!({
+                    "category": r.get::<_, String>(1)?,
+                    "query": r.get::<_, String>(2)?,
+                    "enabled": r.get::<_, bool>(3)?,
+                    "position": r.get::<_, i64>(4)?,
+                });
+                // Only when it is off, so that rules written before there
+                // was such a setting stay as they were.
+                if !r.get::<_, bool>(6)? {
+                    data["notify"] = json!(false);
+                }
+                put(r.get(0)?, data, r.get(5)?);
             }
         }
         "view" => {
@@ -550,11 +562,20 @@ fn upsert(conn: &Connection, kind: &str, id: &str, d: &Value, stamp: i64) -> Res
                 return Ok(false);
             }
             conn.execute(
-                "INSERT INTO rules (id, category_id, query, enabled, position, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+                "INSERT INTO rules (id, category_id, query, enabled, position, created_at, updated_at, notify)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)
                  ON CONFLICT (id) DO UPDATE SET category_id = excluded.category_id, query = excluded.query,
-                     enabled = excluded.enabled, position = excluded.position, updated_at = excluded.updated_at",
-                params![id, cat, query, enabled, position, stamp],
+                     enabled = excluded.enabled, position = excluded.position,
+                     updated_at = excluded.updated_at, notify = excluded.notify",
+                params![
+                    id,
+                    cat,
+                    query,
+                    enabled,
+                    position,
+                    stamp,
+                    d.get("notify").and_then(Value::as_bool).unwrap_or(true)
+                ],
             )?;
         }
         "view" => {
@@ -813,7 +834,10 @@ fn build_message(snapshot: &Snapshot) -> Result<Vec<u8>> {
         .date(snapshot.written)
         .header(
             HEADER,
-            mail_builder::headers::raw::Raw::new(format!("{FORMAT}; part={}", snapshot.part)),
+            mail_builder::headers::raw::Raw::new(format!(
+                "{}; part={}",
+                snapshot.format, snapshot.part
+            )),
         )
         .text_body(
             "Lalia keeps your categories, rules, views and contacts the same on all your \
@@ -930,8 +954,10 @@ impl Core {
     }
 
     /// Sync categories, rules, views and contacts with the settings folder
-    /// now, on a connection of its own.
+    /// now, on a connection of its own. Waits for a mail sync that is
+    /// running.
     pub async fn device_sync(&self) -> Result<DeviceSyncReport> {
+        let _turn = self.sync_turn.lock().await;
         let Some(id) = self.device_sync_status()?.account else {
             return Err(Error::invalid("sync between devices is not turned on"));
         };
@@ -1058,7 +1084,7 @@ impl Core {
                 if !same {
                     uploads.push((
                         Snapshot {
-                            format: FORMAT,
+                            format: format_of(&merged),
                             part: (*part).to_string(),
                             device: device.clone(),
                             written: now,

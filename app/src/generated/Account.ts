@@ -10,4 +10,20 @@ tls_pin: string | null,
 /**
  * A password is stored in the keyring.
  */
-has_password: boolean, created_at: number, updated_at: number, };
+has_password: boolean, 
+/**
+ * Check for new mail without being asked, while the app is open.
+ */
+check_automatically: boolean, 
+/**
+ * Minutes between automatic checks.
+ */
+check_interval_minutes: number, 
+/**
+ * Announce new mail (see [`crate::sync::NewMail`]).
+ */
+notify_new_mail: boolean, 
+/**
+ * When the account was last checked, by hand or automatically.
+ */
+last_check: number | null, created_at: number, updated_at: number, };

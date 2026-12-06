@@ -317,6 +317,13 @@ pub enum Command {
         #[ts(optional)]
         account: Option<String>,
     },
+    /// Check the accounts whose automatic check is due; at `startup` (the
+    /// app has just been opened) every account that is checked
+    /// automatically. Answers like `sync`, with the accounts it checked.
+    SyncDue {
+        #[serde(default)]
+        startup: bool,
+    },
     ListFolders {
         account: String,
     },

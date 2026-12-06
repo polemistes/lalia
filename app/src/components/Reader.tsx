@@ -115,7 +115,7 @@ export function Reader({ layout }: { layout: Layout }) {
         <button onClick={() => void reply("forward")} title="Forward (f)">
           Forward
         </button>
-        <button className="primary" onClick={() => open({ kind: "filter", messageId: msg.id })} title="Make a filter from this mail (l)">
+        <button onClick={() => open({ kind: "filter", messageId: msg.id })} title="Make a filter from this mail (l)">
           Filter mail like this…
         </button>
         <AsyncButton onClick={() => setFlag({ flagged: !msg.is_flagged })} title="Flag (s)">
@@ -287,7 +287,7 @@ export function Reader({ layout }: { layout: Layout }) {
 
       <div className="reader-body">
         {!msg.available ? (
-          <p className="muted">The body of this message has not been downloaded yet. Sync to get it.</p>
+          <p className="muted">The body of this message has not been downloaded yet. Check mail to get it.</p>
         ) : doc ? (
           <iframe title="Message body" className="mail-frame" sandbox="allow-popups allow-popups-to-escape-sandbox" srcDoc={doc} />
         ) : (

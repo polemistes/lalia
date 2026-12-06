@@ -113,6 +113,25 @@ pub enum DevCmd {
         #[arg(long)]
         password: String,
     },
+    /// Append one message (a file as it would be sent: headers, an empty
+    /// line, the body) to a folder of an IMAP account on this machine, as
+    /// new mail arriving. Test servers only.
+    ImapAppend {
+        file: PathBuf,
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long)]
+        port: u16,
+        #[arg(long)]
+        user: String,
+        #[arg(long)]
+        password: String,
+        #[arg(long, default_value = "INBOX")]
+        folder: String,
+        /// Mark it as read.
+        #[arg(long)]
+        seen: bool,
+    },
     /// Run the test Dovecot until interrupted. Users are NAME:PASSWORD.
     Dovecot {
         #[arg(long = "user", default_value = "tester:test-password")]
@@ -249,6 +268,33 @@ pub async fn run(cmd: DevCmd) -> Result<()> {
                 r.folders.len(),
                 t.elapsed().as_secs_f64()
             );
+        }
+        DevCmd::ImapAppend {
+            file,
+            host,
+            port,
+            user,
+            password,
+            folder,
+            seen,
+        } => {
+            if !is_loopback(&host) {
+                bail!("imap-append only works against a test server on this machine");
+            }
+            let raw = std::fs::read(&file).with_context(|| format!("read {}", file.display()))?;
+            // IMAP wants CRLF line ends.
+            let raw = lalia_core::mail::canonicalize(&raw);
+            let mut s = imap_fill::login(&host, port, &user, &password).await?;
+            s.append(
+                imap_fill::mailbox_name(&folder),
+                seen.then_some("(\\Seen)"),
+                None,
+                &raw,
+            )
+            .await
+            .context("append")?;
+            s.logout().await.ok();
+            eprintln!("appended 1 message to {folder}");
         }
         DevCmd::Dovecot { users, fill } => {
             let users: Vec<User> = users

@@ -86,10 +86,15 @@ enum Cmd {
     /// Mail accounts. Passwords go to the OS keyring.
     #[command(subcommand)]
     Accounts(AccountsCmd),
-    /// Sync with the IMAP server: one account, or all.
+    /// Check mail: sync with the IMAP server, one account or all. The
+    /// report says which new mail is worth announcing (`new_mail`).
     Sync {
-        #[arg(long)]
+        #[arg(long, conflicts_with = "due")]
         account: Option<String>,
+        /// Only the accounts whose automatic check is due (see `accounts
+        /// add --check-interval`).
+        #[arg(long)]
+        due: bool,
     },
     /// List an account's folders.
     Folders { account: String },
@@ -236,6 +241,9 @@ enum CategoriesCmd {
         query: String,
         #[arg(long)]
         disabled: bool,
+        /// Do not announce new mail this rule matches.
+        #[arg(long)]
+        no_notify: bool,
     },
     /// Delete a rule.
     DeleteRule {
@@ -535,6 +543,15 @@ struct AccountArgs {
     /// never taken from the command line.
     #[arg(long)]
     password_stdin: bool,
+    /// Do not check this account's mail automatically.
+    #[arg(long)]
+    no_auto_check: bool,
+    /// Minutes between automatic checks.
+    #[arg(long, default_value_t = lalia_core::accounts::DEFAULT_CHECK_INTERVAL)]
+    check_interval: u32,
+    /// Do not announce this account's new mail.
+    #[arg(long)]
+    no_notify: bool,
 }
 
 #[derive(Subcommand)]
@@ -669,6 +686,9 @@ fn account_input(id: Option<String>, a: AccountArgs) -> Result<lalia_api::Accoun
         auth_method: Default::default(),
         tls_pin: a.tls_pin,
         password,
+        check_automatically: !a.no_auto_check,
+        check_interval_minutes: a.check_interval,
+        notify_new_mail: !a.no_notify,
     })
 }
 
@@ -1045,11 +1065,13 @@ async fn run(cli: Cli) -> Result<()> {
                     category,
                     query,
                     disabled,
+                    no_notify,
                 } => Command::SaveRule(RuleInput {
                     id: None,
                     category_id: category,
                     query,
                     enabled: !disabled,
+                    notify: !no_notify,
                 }),
                 CategoriesCmd::DeleteRule { id, remove_members } => {
                     Command::DeleteRule { id, remove_members }
@@ -1226,9 +1248,14 @@ async fn run(cli: Cli) -> Result<()> {
             };
             dispatch_print(&core, cmd).await?;
         }
-        Cmd::Sync { account } => {
+        Cmd::Sync { account, due } => {
             let core = open_core(cli.data_dir)?;
-            let r = dispatch(&core, Command::Sync { account }).await?;
+            let cmd = if due {
+                Command::SyncDue { startup: false }
+            } else {
+                Command::Sync { account }
+            };
+            let r = dispatch(&core, cmd).await?;
             let failed = matches!(&r, Response::Sync(v) if v.iter().any(|o| o.error.is_some()));
             let v = serde_json::to_value(&r)?;
             print_json(&v["data"])?;

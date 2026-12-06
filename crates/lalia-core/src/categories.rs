@@ -13,6 +13,8 @@
 //! Rules are filters: they cannot refer to categories or the inbox (which
 //! depend on rules themselves), and they have no `group:` or `sort:`.
 
+use std::collections::HashSet;
+
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};
@@ -58,6 +60,8 @@ pub struct Rule {
     /// Query text (a filter, without directives).
     pub query: String,
     pub enabled: bool,
+    /// Off: new mail this rule matches is not announced.
+    pub notify: bool,
     pub position: i64,
 }
 
@@ -99,6 +103,13 @@ pub struct RuleInput {
     pub category_id: String,
     pub query: String,
     pub enabled: bool,
+    /// Announce new mail the rule matches. Default: yes.
+    #[serde(default = "yes")]
+    pub notify: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// What running rules did to one category, or would do in a dry run.
@@ -280,6 +291,38 @@ pub(crate) fn apply_rules(
     Ok(out)
 }
 
+/// Of the messages with the given ids, those that an enabled rule with the
+/// announcement turned off matches: new mail the user does not want to be
+/// told about.
+pub(crate) fn silenced(conn: &Connection, ids: &[i64]) -> Result<HashSet<i64>> {
+    let mut out = HashSet::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let ids_json = serde_json::to_string(ids).expect("ids encode");
+    let now = crate::time::now();
+    let queries: Vec<String> = conn
+        .prepare("SELECT query FROM rules WHERE enabled = 1 AND notify = 0")?
+        .query_map([], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    for text in queries {
+        // As in apply_rules: a rule that no longer compiles is skipped.
+        let Ok(sql) = compile_rule(&text, now) else {
+            continue;
+        };
+        let mut params: Vec<Value> = sql.params;
+        params.push(ids_json.clone().into());
+        let mut st = conn.prepare_cached(&format!(
+            "SELECT m.id FROM messages m WHERE ({}) AND m.id IN (SELECT value FROM json_each(?))",
+            sql.condition
+        ))?;
+        for id in st.query_map(params_from_iter(params), |r| r.get::<_, i64>(0))? {
+            out.insert(id?);
+        }
+    }
+    Ok(out)
+}
+
 /// Count, without writing, how many messages the enabled rules of each
 /// category would add.
 fn count_rule_additions(conn: &Connection, category: Option<&str>) -> Result<Vec<(String, u64)>> {
@@ -387,10 +430,11 @@ fn row_to_rule(r: &rusqlite::Row) -> rusqlite::Result<Rule> {
         query: r.get(2)?,
         enabled: r.get(3)?,
         position: r.get(4)?,
+        notify: r.get(5)?,
     })
 }
 
-const RULE_COLUMNS: &str = "id, category_id, query, enabled, position";
+const RULE_COLUMNS: &str = "id, category_id, query, enabled, position, notify";
 
 impl Core {
     pub fn list_categories(&self) -> Result<Vec<Category>> {
@@ -529,8 +573,8 @@ impl Core {
         let id = match &input.id {
             Some(id) => {
                 let n = conn.execute(
-                    "UPDATE rules SET category_id = ?2, query = ?3, enabled = ?4, updated_at = ?5 WHERE id = ?1",
-                    params![id, cat, text, input.enabled, now],
+                    "UPDATE rules SET category_id = ?2, query = ?3, enabled = ?4, updated_at = ?5, notify = ?6 WHERE id = ?1",
+                    params![id, cat, text, input.enabled, now, input.notify],
                 )?;
                 if n == 0 {
                     return Err(Error::not_found("no such rule"));
@@ -540,9 +584,9 @@ impl Core {
             None => {
                 let id = uuid::Uuid::new_v4().to_string();
                 conn.execute(
-                    "INSERT INTO rules (id, category_id, query, enabled, position, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, (SELECT coalesce(max(position), 0) + 1 FROM rules WHERE category_id = ?2), ?5, ?5)",
-                    params![id, cat, text, input.enabled, now],
+                    "INSERT INTO rules (id, category_id, query, enabled, position, created_at, updated_at, notify)
+                     VALUES (?1, ?2, ?3, ?4, (SELECT coalesce(max(position), 0) + 1 FROM rules WHERE category_id = ?2), ?5, ?5, ?6)",
+                    params![id, cat, text, input.enabled, now, input.notify],
                 )?;
                 id
             }

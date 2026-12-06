@@ -62,13 +62,21 @@ async function startAndWait(cmd: string, args: string[], ready: RegExp, env: Nod
   return { proc, match, lines };
 }
 
+export interface Dovecot {
+  port: number;
+  user: string;
+  password: string;
+  /** New mail arrives: a message (headers and body as text) is put in a folder. */
+  deliver: (message: string, folder?: string) => void;
+}
+
 export interface Lalia {
   url: string;
   dataDir: string;
   /** Run an API command through the bridge. */
   api: (cmd: unknown) => Promise<any>;
   /** Start a private Dovecot filled with `fill` messages. */
-  dovecot: (fill?: number) => Promise<{ port: number; user: string; password: string }>;
+  dovecot: (fill?: number) => Promise<Dovecot>;
   /** Start the SMTP sink; `delivered()` returns the lines it printed about deliveries. */
   smtp: () => Promise<{ port: number; delivered: () => string[] }>;
 }
@@ -103,7 +111,13 @@ export const test = base.extend<{ lalia: Lalia; fresh: boolean; count: number; s
       others.push(d.proc);
       const port = Number(/IMAP [^:]+:(\d+)/.exec(d.lines.join("\n"))![1]);
       const [, user, password] = /user (\S+) password (\S+)/.exec(d.lines.join("\n"))!;
-      return { port, user, password };
+      const deliver = (message: string, folder = "INBOX") => {
+        const file = join(dir, `new-${Date.now()}-${Math.random().toString(36).slice(2)}.eml`);
+        writeFileSync(file, message);
+        const r = spawnSync(lalia, ["dev", "imap-append", file, "--port", String(port), "--user", user, "--password", password, "--folder", folder], { encoding: "utf8" });
+        if (r.status !== 0) throw new Error(`imap-append: ${r.stderr}`);
+      };
+      return { port, user, password, deliver };
     };
     const smtp = async () => {
       const d = await startAndWait(lalia, ["dev", "smtp-sink"], /^press Ctrl-C/);
@@ -147,8 +161,8 @@ export const listStatus = (page: Page) => page.locator("[data-testid=message-lis
 
 /** Open the "More" menu and pick an item. */
 export async function menu(page: Page, item: string | RegExp) {
-  await page.locator(".menu summary").click();
-  await page.locator(".menu-items").getByRole("button", { name: item }).click();
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menu", { name: "More" }).getByRole("menuitem", { name: item }).click();
 }
 
 /** A category in the sidebar. */

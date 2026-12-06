@@ -11,6 +11,7 @@ use std::sync::Arc;
 use futures_util::TryStreamExt;
 use lalia_core::accounts::{AccountInput, Security, ServerSettings};
 use lalia_core::bulk::{BulkAction, BulkRequest};
+use lalia_core::categories::{CategoryInput, InboxPolicy, RuleInput};
 use lalia_core::mail::canonicalize;
 use lalia_core::query::parse;
 use lalia_core::secrets::{MemorySecrets, SecretStore};
@@ -787,4 +788,264 @@ async fn accounts_keep_passwords_out_of_the_database() {
     let mut s = env.session().await;
     let n: usize = server_state(&mut s).await.values().map(Vec::len).sum();
     assert_eq!(n, fx.messages.len());
+}
+
+/// A small message for the tests of new mail.
+fn mail(from: &str, subject: &str) -> Vec<u8> {
+    format!(
+        "From: {from}\r\nTo: tester@example.org\r\nSubject: {subject}\r\n\
+         Date: Sat, 05 Dec 2026 10:00:00 +0000\r\n\
+         Message-ID: <{}@new.example>\r\n\r\nHello.\r\n",
+        subject.replace(' ', "-")
+    )
+    .into_bytes()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_mail_is_announced_once_and_only_when_wanted() {
+    let fx = fixture(60, 30);
+    let Some(env) = setup(&fx, None).await else {
+        return;
+    };
+    // The first sync brings in old mail: nothing to announce.
+    let r = env.core.sync_account(&env.account).await.unwrap();
+    assert!(r.new_messages > 0);
+    assert_eq!(r.new_mail, Default::default());
+
+    // A rule that keeps quiet about a newsletter.
+    let cat = env
+        .core
+        .save_category(&CategoryInput {
+            id: None,
+            name: "News".into(),
+            color: None,
+            inbox_policy: InboxPolicy::UntilRead,
+        })
+        .unwrap();
+    let rule = env
+        .core
+        .save_rule(&RuleInput {
+            id: None,
+            category_id: cat.id.clone(),
+            query: "from:news@shop.example".into(),
+            enabled: true,
+            notify: false,
+        })
+        .unwrap();
+    assert!(!rule.notify);
+    assert!(!env.core.get_category(&cat.id).unwrap().rules[0].notify);
+
+    let mut s = env.session().await;
+    let anna = mail("Anna Berg <anna@friends.example>", "Lunch on Friday");
+    for (folder, flags, raw) in [
+        ("INBOX", None, anna.clone()),
+        ("INBOX", None, mail("bo@friends.example", "No name here")),
+        // Not announced: read elsewhere, the user's own, quiet by rule,
+        // and mail in the folders for sent mail, trash and junk.
+        ("INBOX", Some("(\\Seen)"), mail("c@friends.example", "Seen")),
+        ("INBOX", None, mail("Tester <tester@example.org>", "My own")),
+        ("INBOX", None, mail("News <news@shop.example>", "Offers")),
+        ("Sent", None, mail("d@friends.example", "In sent")),
+        ("Trash", None, mail("e@friends.example", "In trash")),
+        ("Junk", None, mail("f@friends.example", "In junk")),
+    ] {
+        s.append(folder, flags, None, &raw).await.unwrap();
+    }
+    let r = env.core.sync_account(&env.account).await.unwrap();
+    assert_eq!(r.new_messages, 8);
+    assert_eq!(r.new_mail.count, 2, "{:?}", r.new_mail);
+    let mut told: Vec<(&str, &str)> = r
+        .new_mail
+        .messages
+        .iter()
+        .map(|m| (m.from.as_str(), m.subject.as_str()))
+        .collect();
+    told.sort_unstable();
+    assert_eq!(
+        told,
+        [
+            ("Anna Berg", "Lunch on Friday"),
+            ("bo@friends.example", "No name here")
+        ]
+    );
+    // The rule still sorted the newsletter.
+    assert_eq!(env.ids("category:News").len(), 1);
+    // Told once: the next sync has nothing new.
+    let r = env.core.sync_account(&env.account).await.unwrap();
+    assert_eq!(r.new_mail, Default::default());
+
+    // With the rule's announcement on again, its mail is announced.
+    env.core
+        .save_rule(&RuleInput {
+            id: Some(rule.id.clone()),
+            category_id: cat.id.clone(),
+            query: rule.query.clone(),
+            enabled: true,
+            notify: true,
+        })
+        .unwrap();
+    s.append(
+        "INBOX",
+        None,
+        None,
+        &mail("news@shop.example", "More offers"),
+    )
+    .await
+    .unwrap();
+    let r = env.core.sync_account(&env.account).await.unwrap();
+    assert_eq!(r.new_mail.count, 1);
+    assert_eq!(r.new_mail.messages[0].subject, "More offers");
+
+    // Many at once: all counted, the newest few described.
+    for i in 0..7 {
+        s.append(
+            "INBOX",
+            None,
+            None,
+            &mail("g@friends.example", &format!("Many {i}")),
+        )
+        .await
+        .unwrap();
+    }
+    let r = env.core.sync_account(&env.account).await.unwrap();
+    assert_eq!(r.new_mail.count, 7);
+    assert_eq!(r.new_mail.messages.len(), lalia_core::sync::NEW_MAIL_SHOWN);
+
+    // An account that does not want new mail announced.
+    let mut i = input(env.dv.port, Security::None);
+    i.id = Some(env.account.clone());
+    i.password = None;
+    i.notify_new_mail = false;
+    assert!(!env.core.save_account(&i).unwrap().notify_new_mail);
+    s.append(
+        "INBOX",
+        None,
+        None,
+        &mail("h@friends.example", "Quiet account"),
+    )
+    .await
+    .unwrap();
+    let r = env.core.sync_account(&env.account).await.unwrap();
+    assert_eq!(r.new_messages, 1);
+    assert_eq!(r.new_mail, Default::default());
+    s.logout().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn automatic_checks_come_when_due() {
+    let fx = fixture(20, 31);
+    let Some(env) = setup(&fx, None).await else {
+        return;
+    };
+    let now = lalia_core::time::now();
+    // The defaults: checked automatically, every ten minutes, announced.
+    let a = env.core.get_account(&env.account).unwrap();
+    assert!(a.check_automatically && a.notify_new_mail);
+    assert_eq!((a.check_interval_minutes, a.last_check), (10, None));
+    // Never checked: due.
+    assert_eq!(
+        env.core.accounts_due(now, false).unwrap(),
+        std::slice::from_ref(&env.account)
+    );
+
+    let out = env.core.sync_due(false).await.unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].0, env.account);
+    assert!(out[0].1.as_ref().unwrap().new_messages > 0);
+    let checked = env
+        .core
+        .get_account(&env.account)
+        .unwrap()
+        .last_check
+        .unwrap();
+    assert!(checked >= now);
+    // Just checked: not due, so nothing is synced, except at start-up.
+    assert!(env.core.sync_due(false).await.unwrap().is_empty());
+    assert!(
+        env.core
+            .accounts_due(checked + 599, false)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        env.core.accounts_due(checked + 600, false).unwrap().len(),
+        1
+    );
+    assert_eq!(env.core.accounts_due(checked, true).unwrap().len(), 1);
+    assert_eq!(env.core.sync_due(true).await.unwrap().len(), 1);
+
+    // Another interval; a check by hand counts as a check too.
+    let save = |change: &dyn Fn(&mut AccountInput)| {
+        let mut i = input(env.dv.port, Security::None);
+        i.id = Some(env.account.clone());
+        i.password = None;
+        change(&mut i);
+        env.core.save_account(&i)
+    };
+    save(&|i| i.check_interval_minutes = 1).unwrap();
+    env.core.sync_account(&env.account).await.unwrap();
+    let checked = env
+        .core
+        .get_account(&env.account)
+        .unwrap()
+        .last_check
+        .unwrap();
+    assert!(
+        env.core
+            .accounts_due(checked + 59, false)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(env.core.accounts_due(checked + 60, false).unwrap().len(), 1);
+    for bad in [0, 1441] {
+        assert!(save(&|i| i.check_interval_minutes = bad).is_err());
+    }
+
+    // Not checked automatically: never due, not even at start-up. A check
+    // by hand still works.
+    save(&|i| i.check_automatically = false).unwrap();
+    assert!(
+        env.core
+            .accounts_due(checked + 86_400, false)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(env.core.accounts_due(checked, true).unwrap().is_empty());
+    env.core.sync_account(&env.account).await.unwrap();
+
+    // A server that cannot be reached counts as checked: it is asked
+    // again at the next turn, not at once.
+    save(&|i| i.check_automatically = true).unwrap();
+    let dead = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    env.use_port(dead);
+    let before = lalia_core::time::now();
+    let out = env.core.sync_due(true).await.unwrap();
+    assert_eq!(out[0].1.as_ref().unwrap_err().kind, ErrorKind::Network);
+    let checked = env
+        .core
+        .get_account(&env.account)
+        .unwrap()
+        .last_check
+        .unwrap();
+    assert!(checked >= before);
+    assert!(env.core.sync_due(false).await.unwrap().is_empty());
+
+    // An account without a server is never due.
+    env.core
+        .save_account(&AccountInput {
+            email: "local@example.org".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        env.core
+            .accounts_due(checked + 86_400, false)
+            .unwrap()
+            .len(),
+        1
+    );
 }

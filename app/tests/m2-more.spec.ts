@@ -172,8 +172,8 @@ test("a narrow window (the smallest the app allows): every toolbar button is on 
   await openApp(page, lalia);
   for (const [name, el] of [
     ["Write", page.getByRole("button", { name: "Write", exact: true })],
-    ["Sync", page.getByRole("button", { name: "Sync", exact: true })],
-    ["More", page.locator(".toolbar summary", { hasText: "More" })],
+    ["Check mail", page.getByRole("button", { name: "Check mail", exact: true })],
+    ["More", page.getByRole("button", { name: "More", exact: true })],
   ] as const) {
     const box = await el.boundingBox();
     expect(box, name).not.toBeNull();

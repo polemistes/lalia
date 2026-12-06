@@ -24,9 +24,29 @@ interface Form {
   smtpPort: string;
   smtpSec: Security;
   pin: string;
+  /** Check for new mail without being asked, every `interval` minutes. */
+  auto: boolean;
+  interval: string;
+  /** Show a notification when new mail arrives. */
+  notify: boolean;
 }
 
-const blank: Form = { name: "", email: "", username: "", password: "", imapHost: "", imapPort: "993", imapSec: "tls", smtpHost: "", smtpPort: "465", smtpSec: "tls", pin: "" };
+const blank: Form = {
+  name: "",
+  email: "",
+  username: "",
+  password: "",
+  imapHost: "",
+  imapPort: "993",
+  imapSec: "tls",
+  smtpHost: "",
+  smtpPort: "465",
+  smtpSec: "tls",
+  pin: "",
+  auto: true,
+  interval: "10",
+  notify: true,
+};
 
 function fromAccount(a: Account): Form {
   return {
@@ -42,6 +62,9 @@ function fromAccount(a: Account): Form {
     smtpPort: String(a.smtp?.port ?? 465),
     smtpSec: a.smtp?.security ?? "tls",
     pin: a.tls_pin ?? "",
+    auto: a.check_automatically,
+    interval: String(a.check_interval_minutes),
+    notify: a.notify_new_mail,
   };
 }
 
@@ -89,8 +112,8 @@ function DeviceSync({ account }: { account: Account }) {
           ? st.last_error
             ? `The last sync failed: ${st.last_error}`
             : st.last_sync
-              ? `Last synced ${new Date(st.last_sync * 1000).toLocaleString()}. It runs with every mail sync of this account.`
-              : "Not synced yet. It runs with every mail sync of this account."
+              ? `Last synced ${new Date(st.last_sync * 1000).toLocaleString()}. It runs every time this account's mail is checked.`
+              : "Not synced yet. It runs every time this account's mail is checked."
           : other
             ? `On through ${other.name}. Turning it on here moves it to this account.`
             : "Lalia keeps them in a folder named Lalia-Settings on the server. Mail and passwords are not part of it."}
@@ -105,6 +128,7 @@ export function AccountsDialog() {
   const [form, setForm] = useState<Form | null>(s.accounts.length ? null : { ...blank });
   const [status, setStatus] = useState<string | null>(null);
   const set = (patch: Partial<Form>) => setForm((f) => (f ? { ...f, ...patch } : f));
+  const saved = form?.id ? s.accounts.find((a) => a.id === form.id) : undefined;
 
   const save = async (): Promise<Account | undefined> => {
     if (!form) return;
@@ -122,6 +146,9 @@ export function AccountsDialog() {
             smtp: form.smtpHost ? { host: form.smtpHost, port: Number(form.smtpPort), security: form.smtpSec } : undefined,
             tls_pin: form.pin || undefined,
             password: form.password ? form.password : undefined,
+            check_automatically: form.auto,
+            check_interval_minutes: Number(form.interval),
+            notify_new_mail: form.notify,
           },
         },
         "account",
@@ -211,6 +238,34 @@ export function AccountsDialog() {
             <Field label="Trusted certificate (SHA-256), for a server with a self-signed certificate" hint="Leave empty for normal servers.">
               <input value={form.pin} onChange={(e) => set({ pin: e.target.value })} aria-label="Certificate fingerprint" spellCheck={false} />
             </Field>
+            <fieldset data-testid="checking-mail">
+              <legend>Checking mail</legend>
+              <div className="row wrap">
+                <label className="check">
+                  <input type="checkbox" checked={form.auto} onChange={(e) => set({ auto: e.target.checked })} />
+                  Check for new mail automatically, every
+                </label>
+                <input
+                  type="number"
+                  className="minutes"
+                  min={1}
+                  max={1440}
+                  value={form.interval}
+                  disabled={!form.auto}
+                  onChange={(e) => set({ interval: e.target.value })}
+                  aria-label="Minutes between checks"
+                />
+                <span>minutes</span>
+              </div>
+              <label className="check">
+                <input type="checkbox" checked={form.notify} onChange={(e) => set({ notify: e.target.checked })} />
+                Show a notification when new mail arrives
+              </label>
+              <p className="hint">
+                Mail is checked while Lalia is open, and when it starts. A filter can turn the notification off for the mail it matches.
+                {saved?.last_check ? ` Last checked ${new Date(saved.last_check * 1000).toLocaleString()}.` : ""}
+              </p>
+            </fieldset>
             {form.id && s.accounts.find((a) => a.id === form.id) && <DeviceSync account={s.accounts.find((a) => a.id === form.id)!} />}
             {status && (
               <p className="outcome" data-testid="account-status">

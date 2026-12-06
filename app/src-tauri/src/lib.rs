@@ -4,7 +4,8 @@
 //! The app: a thin Tauri shell, for the desktop and for Android. The UI
 //! calls `dispatch` with a JSON command, which goes to the core through
 //! `lalia_api`, the same way as from the CLI. Attachment content and
-//! thumbnails are served over the `lalia:` protocol. No logic lives here.
+//! thumbnails are served over the `lalia:` protocol, and new mail is shown
+//! as a desktop notification. No logic lives here.
 
 mod smoke;
 
@@ -40,6 +41,83 @@ fn smoke_report(
     let written = smoke.write(&report);
     app.exit(i32::from(written.is_err()));
     written.map_err(|e| e.to_string())
+}
+
+/// Show a desktop notification, for new mail: the core decides whether
+/// there is anything to announce, this shows it. Answers whether the
+/// platform has such notifications; where it has not (Android, and during
+/// a self-check, which must not disturb the desktop), the page shows a
+/// notice of its own.
+#[tauri::command]
+fn notify(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    title: String,
+    body: String,
+) -> bool {
+    if state.smoke.is_some() {
+        return false;
+    }
+    #[cfg(desktop)]
+    {
+        notify_desktop(app.config().identifier.clone(), title, body);
+        true
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, title, body);
+        false
+    }
+}
+
+/// Text for a notification on Linux and the BSDs, where the body may hold
+/// markup: mail subjects must not be read as such.
+#[cfg(any(test, all(unix, not(target_os = "macos"), not(target_os = "android"))))]
+fn plain_markup(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+#[cfg(desktop)]
+fn notify_desktop(identifier: String, title: String, body: String) {
+    // On a thread of its own: talking to the notification service blocks,
+    // and its D-Bus client cannot be started from inside the async runtime.
+    std::thread::spawn(move || {
+        let mut n = notify_rust::Notification::new();
+        n.summary(&title);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let _ = &identifier;
+            n.body(&plain_markup(&body))
+                .appname("Lalia")
+                .icon("lalia-app");
+        }
+        #[cfg(target_os = "macos")]
+        {
+            n.body(&body);
+            // Fails when it is already set, which is fine.
+            let _ = notify_rust::set_application(&identifier);
+        }
+        #[cfg(windows)]
+        {
+            n.body(&body);
+            // Windows shows a notification under an application id only
+            // for an installed app (the installer registers the id).
+            let installed = std::env::current_exe().ok().is_some_and(|exe| {
+                let dir = exe.parent().map(|d| d.display().to_string());
+                !dir.is_some_and(|d| {
+                    d.ends_with("\\target\\debug") || d.ends_with("\\target\\release")
+                })
+            });
+            if installed {
+                n.app_id(&identifier);
+            }
+        }
+        if let Err(e) = n.show() {
+            eprintln!("cannot show a notification: {e}");
+        }
+    });
 }
 
 /// Open a web or mail link from a message in the system's handler. Only
@@ -116,7 +194,7 @@ pub fn try_run() -> anyhow::Result<()> {
                 responder.respond(response.expect("valid response"));
             });
         })
-        .invoke_handler(tauri::generate_handler![dispatch, smoke_report])
+        .invoke_handler(tauri::generate_handler![dispatch, smoke_report, notify])
         .setup(|app| {
             let dir = data_dir(app)?;
             let core = Arc::new(
@@ -169,6 +247,14 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn notification_text_is_not_markup() {
+        assert_eq!(
+            super::plain_markup("<b>Sale</b> & more"),
+            "&lt;b&gt;Sale&lt;/b&gt; &amp; more"
+        );
+    }
+
     /// Android takes the app's version from tauri.conf.json only (the
     /// desktop bundles from Cargo.toml), so the two must agree, and the
     /// UI's package.json with them.

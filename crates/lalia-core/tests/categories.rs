@@ -65,6 +65,7 @@ fn rule(core: &Core, cat: &str, q: &str) -> String {
         category_id: cat.into(),
         query: q.into(),
         enabled: true,
+        notify: true,
     })
     .unwrap()
     .id
@@ -406,6 +407,7 @@ fn validation() {
             category_id: cat.clone(),
             query: bad.into(),
             enabled: true,
+            notify: true,
         });
         assert!(r.is_err(), "rule {bad:?} accepted");
         assert!(core.preview_rule(&cat, bad).is_err());
@@ -415,7 +417,8 @@ fn validation() {
             id: None,
             category_id: "nope".into(),
             query: "from:x".into(),
-            enabled: true
+            enabled: true,
+            notify: true,
         })
         .is_err()
     );
@@ -426,6 +429,7 @@ fn validation() {
             category_id: "ære".into(),
             query: "  from:Anna   (a OR  b) ".into(),
             enabled: true,
+            notify: true,
         })
         .unwrap();
     assert_eq!(r.query, "from:Anna (a OR b)");
@@ -435,6 +439,7 @@ fn validation() {
         category_id: cat.clone(),
         query: "".to_string() + "is:read OR is:unread",
         enabled: false,
+        notify: true,
     })
     .unwrap();
     assert_eq!(core.run_rules(None, false).unwrap().categories[0].added, 0);

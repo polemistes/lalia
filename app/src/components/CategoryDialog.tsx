@@ -33,13 +33,16 @@ export function CategoryDialog({ id }: { id?: string }) {
     }
   };
 
-  const saveRule = async (r: { id?: string; query: string; enabled: boolean }) => {
+  const saveRule = async (r: { id?: string; query: string; enabled: boolean; notify: boolean }) => {
     if (!cat) return;
-    const saved = await s.attempt(() => ask({ cmd: "save_rule", args: { id: r.id, category_id: cat.id, query: r.query, enabled: r.enabled } }, "rule"));
+    // A box follows the click at once; the core's answer replaces it.
+    const before = rules;
+    if (r.id) setRules((all) => all.map((x) => (x.id === r.id ? { ...x, ...r, id: x.id } : x)));
+    const saved = await s.attempt(() => ask({ cmd: "save_rule", args: { id: r.id, category_id: cat.id, query: r.query, enabled: r.enabled, notify: r.notify } }, "rule"));
     if (saved) {
       setRules((all) => (r.id ? all.map((x) => (x.id === saved.id ? saved : x)) : [...all, saved]));
       s.refresh();
-    }
+    } else setRules(before);
     return saved;
   };
 
@@ -94,7 +97,7 @@ export function CategoryDialog({ id }: { id?: string }) {
       {cat && (
         <fieldset>
           <legend>Rules</legend>
-          <p className="muted">Mail matching any rule is put in the category. Mail you take out by hand stays out.</p>
+          <p className="muted">Mail matching any rule is put in the category. Mail you take out by hand stays out. Without "Notify", new mail the rule matches arrives without a notification.</p>
           <ul className="rules">
             {rules.map((r) => (
               <li key={r.id} className="row">
@@ -106,6 +109,10 @@ export function CategoryDialog({ id }: { id?: string }) {
                   className="grow"
                   onBlur={(e) => e.target.value !== r.query && void saveRule({ ...r, query: e.target.value })}
                 />
+                <label className="check" title="Show a notification when new mail matches this rule">
+                  <input type="checkbox" checked={r.notify} aria-label="Notify about new mail" onChange={(e) => void saveRule({ ...r, notify: e.target.checked })} />
+                  Notify
+                </label>
                 <button
                   className="link"
                   onClick={async () => {
@@ -125,7 +132,7 @@ export function CategoryDialog({ id }: { id?: string }) {
             <AsyncButton
               disabled={!newRule.trim()}
               onClick={async () => {
-                if (await saveRule({ query: newRule, enabled: true })) setNewRule("");
+                if (await saveRule({ query: newRule, enabled: true, notify: true })) setNewRule("");
               }}
             >
               Add rule

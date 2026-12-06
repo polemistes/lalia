@@ -286,6 +286,16 @@ fn categories_from_cli() {
         "has:attachment",
     ])));
     let rule = v["id"].as_str().unwrap().to_owned();
+    assert_eq!(v["notify"], true);
+    // A rule can keep quiet about the mail it matches.
+    let v = json(run_ok(base().args([
+        "categories",
+        "add-rule",
+        "files",
+        "larger:100M",
+        "--no-notify",
+    ])));
+    assert_eq!(v["notify"], false);
     let v = json(run_ok(base().args(["categories", "run", "--dry-run"])));
     assert_eq!(v["categories"][0]["added"].as_u64(), Some(n));
     let v = json(run_ok(base().args(["categories", "run", "files"])));
@@ -625,9 +635,23 @@ fn accounts_sync_and_moves_from_cli() {
             .unwrap()
             > 0
     );
-    let out = run_ok(cmd().arg("sync"));
+    // Never checked: its automatic check is due. After that it is not,
+    // and a first sync announces nothing.
+    assert_eq!(v["check_automatically"], true);
+    assert_eq!(v["check_interval_minutes"], 10);
+    assert_eq!(v["notify_new_mail"], true);
+    let out = run_ok(cmd().args(["sync", "--due"]));
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert!(v[0]["report"]["new_messages"].as_u64().unwrap() > 0, "{v}");
+    assert_eq!(v[0]["report"]["new_mail"]["count"], 0, "{v}");
+    let out = run_ok(cmd().args(["sync", "--due"]));
+    assert_eq!(out.trim(), "[]");
+    let out = run_ok(cmd().arg("sync"));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v[0]["report"]["new_messages"], 0, "{v}");
+    let out = run_ok(cmd().args(["accounts", "show", &id]));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v["last_check"].as_i64().is_some(), "{v}");
     let out = run_ok(cmd().args(["folders", &id]));
     assert!(out.contains("\"INBOX\""));
 
@@ -691,6 +715,36 @@ fn accounts_sync_and_moves_from_cli() {
         serde_json::from_str(&run_ok(cmd().args(["device-sync", "status"]))).unwrap();
     assert!(v["last_sync"].as_i64().is_some(), "{v}");
     run_ok(cmd().args(["device-sync", "off"]));
+
+    // How often it is checked, and whether new mail is announced. The
+    // password is kept.
+    let port = dv.port.to_string();
+    let out = run_ok(cmd().args([
+        "accounts",
+        "set",
+        &id,
+        "--email",
+        "clitester@example.org",
+        "--username",
+        "clitester",
+        "--imap-host",
+        "127.0.0.1",
+        "--imap-port",
+        &port,
+        "--imap-security",
+        "none",
+        "--no-auto-check",
+        "--check-interval",
+        "45",
+        "--no-notify",
+    ]));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["check_automatically"], false, "{v}");
+    assert_eq!(v["check_interval_minutes"], 45);
+    assert_eq!(v["notify_new_mail"], false);
+    assert_eq!(v["has_password"], true);
+    assert_eq!(run_ok(cmd().args(["sync", "--due"])).trim(), "[]");
+    run_ok(cmd().arg("sync"));
 
     let out = run_ok(cmd().args(["accounts", "delete", &id, "--dry-run"]));
     assert!(out.contains("to_trash"));

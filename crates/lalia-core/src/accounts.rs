@@ -77,12 +77,33 @@ pub struct Account {
     pub tls_pin: Option<String>,
     /// A password is stored in the keyring.
     pub has_password: bool,
+    /// Check for new mail without being asked, while the app is open.
+    pub check_automatically: bool,
+    /// Minutes between automatic checks.
+    pub check_interval_minutes: u32,
+    /// Announce new mail (see [`crate::sync::NewMail`]).
+    pub notify_new_mail: bool,
+    /// When the account was last checked, by hand or automatically.
+    pub last_check: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
+/// Minutes between automatic checks, unless the account says otherwise.
+pub const DEFAULT_CHECK_INTERVAL: u32 = 10;
+/// The longest time between automatic checks: a day.
+pub const MAX_CHECK_INTERVAL: u32 = 1440;
+
+fn yes() -> bool {
+    true
+}
+
+fn default_check_interval() -> u32 {
+    DEFAULT_CHECK_INTERVAL
+}
+
 /// Account settings to save. `Debug` leaves out the password.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct AccountInput {
     /// Missing for a new account.
@@ -112,6 +133,34 @@ pub struct AccountInput {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub password: Option<String>,
+    /// Check for new mail without being asked. Default: yes.
+    #[serde(default = "yes")]
+    pub check_automatically: bool,
+    /// Minutes between automatic checks, 1 to 1440. Default: 10.
+    #[serde(default = "default_check_interval")]
+    pub check_interval_minutes: u32,
+    /// Announce new mail. Default: yes.
+    #[serde(default = "yes")]
+    pub notify_new_mail: bool,
+}
+
+impl Default for AccountInput {
+    fn default() -> Self {
+        Self {
+            id: None,
+            name: String::new(),
+            email: String::new(),
+            imap: None,
+            smtp: None,
+            username: String::new(),
+            auth_method: AuthMethod::default(),
+            tls_pin: None,
+            password: None,
+            check_automatically: true,
+            check_interval_minutes: DEFAULT_CHECK_INTERVAL,
+            notify_new_mail: true,
+        }
+    }
 }
 
 impl std::fmt::Debug for AccountInput {
@@ -126,6 +175,9 @@ impl std::fmt::Debug for AccountInput {
             .field("auth_method", &self.auth_method)
             .field("tls_pin", &self.tls_pin)
             .field("password", &self.password.as_ref().map(|_| "<hidden>"))
+            .field("check_automatically", &self.check_automatically)
+            .field("check_interval_minutes", &self.check_interval_minutes)
+            .field("notify_new_mail", &self.notify_new_mail)
             .finish()
     }
 }
@@ -242,6 +294,10 @@ fn row_to_account(r: &rusqlite::Row) -> rusqlite::Result<Account> {
         },
         tls_pin: r.get(11)?,
         has_password: false,
+        check_automatically: r.get(14)?,
+        check_interval_minutes: r.get::<_, i64>(15)?.clamp(1, i64::from(MAX_CHECK_INTERVAL)) as u32,
+        notify_new_mail: r.get(16)?,
+        last_check: r.get(17)?,
         created_at: r.get(12)?,
         updated_at: r.get(13)?,
     })
@@ -249,7 +305,8 @@ fn row_to_account(r: &rusqlite::Row) -> rusqlite::Result<Account> {
 
 const ACCOUNT_COLS: &str =
     "id, name, email, imap_host, imap_port, imap_security, smtp_host, smtp_port,
-     smtp_security, username, auth_method, tls_pin, created_at, updated_at";
+     smtp_security, username, auth_method, tls_pin, created_at, updated_at,
+     check_automatically, check_interval_minutes, notify_new_mail, last_check";
 
 pub(crate) fn load_account(conn: &Connection, id: &str) -> Result<Account> {
     conn.query_row(
@@ -316,6 +373,11 @@ impl Core {
             .as_ref()
             .map(|s| check_server("SMTP", s))
             .transpose()?;
+        if !(1..=MAX_CHECK_INTERVAL).contains(&input.check_interval_minutes) {
+            return Err(Error::invalid(format!(
+                "the time between checks is 1 to {MAX_CHECK_INTERVAL} minutes"
+            )));
+        }
         let pin = input
             .tls_pin
             .as_deref()
@@ -343,14 +405,19 @@ impl Core {
             conn.execute(
                 "INSERT INTO accounts (id, name, email, imap_host, imap_port, imap_security,
                      smtp_host, smtp_port, smtp_security, username, auth_method, tls_pin,
-                     created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'password', ?11, ?12, ?12)
+                     created_at, updated_at, check_automatically, check_interval_minutes,
+                     notify_new_mail)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'password', ?11, ?12, ?12,
+                     ?13, ?14, ?15)
                  ON CONFLICT (id) DO UPDATE SET name = excluded.name, email = excluded.email,
                      imap_host = excluded.imap_host, imap_port = excluded.imap_port,
                      imap_security = excluded.imap_security, smtp_host = excluded.smtp_host,
                      smtp_port = excluded.smtp_port, smtp_security = excluded.smtp_security,
                      username = excluded.username, auth_method = excluded.auth_method,
-                     tls_pin = excluded.tls_pin, updated_at = excluded.updated_at",
+                     tls_pin = excluded.tls_pin, updated_at = excluded.updated_at,
+                     check_automatically = excluded.check_automatically,
+                     check_interval_minutes = excluded.check_interval_minutes,
+                     notify_new_mail = excluded.notify_new_mail",
                 params![
                     id,
                     name,
@@ -363,7 +430,10 @@ impl Core {
                     sec(&smtp),
                     username,
                     pin,
-                    now
+                    now,
+                    input.check_automatically,
+                    input.check_interval_minutes,
+                    input.notify_new_mail
                 ],
             )?;
             id

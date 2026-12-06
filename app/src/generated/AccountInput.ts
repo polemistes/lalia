@@ -22,4 +22,16 @@ username: string, auth_method: AuthMethod, tls_pin?: string,
  * Write-only. Missing keeps the stored password; an empty string
  * removes it.
  */
-password?: string, };
+password?: string, 
+/**
+ * Check for new mail without being asked. Default: yes.
+ */
+check_automatically: boolean, 
+/**
+ * Minutes between automatic checks, 1 to 1440. Default: 10.
+ */
+check_interval_minutes: number, 
+/**
+ * Announce new mail. Default: yes.
+ */
+notify_new_mail: boolean, };

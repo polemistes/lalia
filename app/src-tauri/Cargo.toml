@@ -34,6 +34,12 @@ serde_json.workspace = true
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
 
+# Desktop notifications for new mail. Not Tauri's notification plugin: on
+# Linux it pulls in zbus 5 parts that RustSec marks as unmaintained, and
+# notify-rust alone uses the zbus the keyring code already has.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+notify-rust.workspace = true
+
 [features]
 # The built UI is embedded and served from the app (not the dev server).
 # `tauri build` turns this on by itself; as a default, a plain

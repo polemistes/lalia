@@ -4,12 +4,14 @@
 import { useEffect, useRef, useState } from "react";
 
 import { ask } from "./api";
+import { useAutoCheck } from "./checkmail";
 import { AccountsDialog } from "./components/AccountsDialog";
 import { AddressBook } from "./components/AddressBook";
 import { AttachmentGrid } from "./components/AttachmentGrid";
 import { AttachmentViewer } from "./components/AttachmentViewer";
 import { BulkDialog } from "./components/BulkDialog";
 import { CategoryDialog } from "./components/CategoryDialog";
+import { Splitter } from "./components/common";
 import { Compose } from "./components/Compose";
 import { FilterDialog } from "./components/FilterDialog";
 import { ImportWizard } from "./components/ImportWizard";
@@ -20,6 +22,7 @@ import { Reader } from "./components/Reader";
 import { Sidebar } from "./components/Sidebar";
 import { MODES, Toolbar } from "./components/Toolbar";
 import { ViewBuilder } from "./components/ViewBuilder";
+import { clamp, DEFAULT_PANES, MAX_SIDEBAR, MIN_LIST, MIN_READER, MIN_SIDEBAR, usePanes } from "./panes";
 import { fullQuery } from "./results";
 import { useStore, type Dialog } from "./store";
 import { andQuery, idsQuery, layoutOf } from "./util";
@@ -111,6 +114,30 @@ export function App() {
   const pendingG = useRef(false);
   const phone = usePhone();
   const [drawer, setDrawer] = useState(false);
+  useAutoCheck();
+
+  // Pane sizes. While a line between panes is dragged, the size is set
+  // on the frame directly, so the panes follow the pointer without the
+  // lists being rendered again; it is saved when the line is let go.
+  const { panes, save: savePanes } = usePanes();
+  const frameEl = useRef<HTMLDivElement>(null);
+  const mainEl = useRef<HTMLElement>(null);
+  const shown = useRef<{ sidebar?: number; list?: number }>({});
+  const showSidebar = (px: number) => {
+    const room = (frameEl.current?.clientWidth ?? 1400) - MIN_LIST.right - MIN_READER.right;
+    shown.current.sidebar = Math.round(clamp(px, MIN_SIDEBAR, Math.min(MAX_SIDEBAR, room)));
+    frameEl.current?.style.setProperty("--sidebar-w", `${shown.current.sidebar}px`);
+  };
+  /** The list's share of the main area, from a size in px along `side`. */
+  const showList = (side: "right" | "bottom", px: number) => {
+    const el = mainEl.current;
+    if (!el) return;
+    const total = side === "right" ? el.clientWidth : el.clientHeight;
+    if (total <= 0) return;
+    shown.current.list = clamp(px, MIN_LIST[side], total - MIN_READER[side]) / total;
+    frameEl.current?.style.setProperty("--list-size", `${(shown.current.list * 100).toFixed(2)}%`);
+  };
+  const listPx = () => (mainEl.current?.querySelector(".pane-list") as HTMLElement | null)?.getBoundingClientRect();
 
   const filter = andQuery(view?.query, scope.filter, search);
   const conversation = layout.mode === "conversation";
@@ -237,9 +264,12 @@ export function App() {
   const reading = phone && s.current !== null;
   const showReader = phone ? reading : layout.reader !== "off" && (!grid || s.current !== null);
   const frame = ["app", phone && "phone", reading && "reading", phone && drawer && "drawer"].filter(Boolean).join(" ");
+  const side = showReader && !phone && layout.reader !== "off" ? layout.reader : null;
+  const listSize = side ? panes[side] : null;
+  const vars = phone ? {} : { "--sidebar-w": `${panes.sidebar}px`, ...(listSize ? { "--list-size": `${(listSize * 100).toFixed(2)}%` } : {}) };
 
   return (
-    <div className={frame} data-testid="app">
+    <div className={frame} data-testid="app" ref={frameEl} style={vars as React.CSSProperties}>
       <Toolbar onMenu={phone ? () => setDrawer(true) : undefined} />
       <div className="body">
         {phone && drawer && <div className="drawer-backdrop" onClick={() => setDrawer(false)} />}
@@ -252,7 +282,20 @@ export function App() {
         >
           <Sidebar />
         </div>
-        <main className={`main reader-${showReader ? layout.reader : "off"}`}>
+        {!phone && (
+          <Splitter
+            dir="col"
+            label="Width of the sidebar"
+            onDrag={(at) => showSidebar(at - (frameEl.current?.getBoundingClientRect().left ?? 0))}
+            onStep={(by) => showSidebar((shown.current.sidebar ?? panes.sidebar) + by * 16)}
+            onEnd={() => shown.current.sidebar !== undefined && void savePanes({ sidebar: shown.current.sidebar })}
+            onReset={() => {
+              shown.current.sidebar = undefined;
+              void savePanes({ sidebar: DEFAULT_PANES.sidebar });
+            }}
+          />
+        )}
+        <main className={`main reader-${showReader ? layout.reader : "off"}`} ref={mainEl}>
           <div className="pane-list">
             <div className="scope-title">
               <h2>{scope.filter && scope.label ? scope.label : (view?.name ?? "")}</h2>
@@ -277,6 +320,26 @@ export function App() {
               <MessageList query={view?.target === "attachments" ? fullQuery(filter, null, null) : query} layout={layout} grouping={view?.target === "attachments" ? null : grouping} handle={list} />
             )}
           </div>
+          {side && (
+            <Splitter
+              dir={side === "right" ? "col" : "row"}
+              label={side === "right" ? "Width of the message list" : "Height of the message list"}
+              onDrag={(at) => {
+                const r = mainEl.current?.getBoundingClientRect();
+                if (r) showList(side, at - (side === "right" ? r.left : r.top));
+              }}
+              onStep={(by) => {
+                const r = listPx();
+                if (r) showList(side, (side === "right" ? r.width : r.height) + by * 16);
+              }}
+              onEnd={() => shown.current.list !== undefined && void savePanes({ [side]: shown.current.list })}
+              onReset={() => {
+                shown.current.list = undefined;
+                frameEl.current?.style.removeProperty("--list-size");
+                void savePanes({ [side]: null });
+              }}
+            />
+          )}
           {showReader && phone && (
             <div className="phone-back">
               <button onClick={() => s.setCurrent(null)} aria-label="Back to the list">

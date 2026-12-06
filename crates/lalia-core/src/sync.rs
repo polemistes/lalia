@@ -16,6 +16,17 @@
 //!    go to the trash (reason `server`). If they show up again (they were
 //!    moved by another client), they come back.
 //!
+//! A sync also says which of the mail it brought in is worth announcing
+//! ([`NewMail`]): mail not known before, unread, not sent by the user, in
+//! a folder that has been synced before (the first sync of an account is
+//! quiet) and that is not for sent mail, drafts, trash or junk, and not
+//! matched by a rule with the announcement turned off. An account can turn
+//! the announcement off altogether.
+//!
+//! Syncs of one data directory take turns ([`Core::sync_account`],
+//! [`Core::sync_due`]), so that an automatic check and one asked for by
+//! hand never work on the same account at once.
+//!
 //! Every server change is a row in `pending_ops`, so it survives restarts
 //! and is replayed when the server can be reached. A deletion is carried
 //! out only after the local kept copy has been verified against its hash.
@@ -89,6 +100,65 @@ pub struct SyncReport {
     pub device_sync: Option<crate::device_sync::DeviceSyncReport>,
     /// Why sync between devices failed; mail sync went on regardless.
     pub device_sync_error: Option<String>,
+    /// The new mail worth announcing. Empty when the account does not
+    /// want new mail announced.
+    pub new_mail: NewMail,
+}
+
+/// How many messages [`NewMail`] describes.
+pub const NEW_MAIL_SHOWN: usize = 5;
+
+/// New mail to tell the user about.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct NewMail {
+    pub count: u64,
+    /// The newest of them, at most [`NEW_MAIL_SHOWN`].
+    pub messages: Vec<NewMailMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct NewMailMessage {
+    pub id: i64,
+    /// The sender's name, or the address when there is no name.
+    pub from: String,
+    pub subject: String,
+}
+
+/// What a sync brought in that was not known before.
+#[derive(Default)]
+struct Arrived {
+    any: bool,
+    /// The messages in folders where new mail is worth announcing.
+    announce: Vec<i64>,
+}
+
+/// Folders whose new mail is never announced: sent mail, drafts, trash and
+/// junk, by role or, on servers that do not say what a folder is for, by
+/// the usual names.
+fn quiet_folder(role: Option<&str>, path: &str, delimiter: Option<&str>) -> bool {
+    if matches!(role, Some("sent" | "drafts" | "trash" | "junk")) {
+        return true;
+    }
+    let name = match delimiter.filter(|d| !d.is_empty()) {
+        Some(d) => path.rsplit(d).next().unwrap_or(path),
+        None => path,
+    };
+    matches!(
+        name.to_lowercase().as_str(),
+        "sent"
+            | "sent items"
+            | "sent messages"
+            | "sent mail"
+            | "drafts"
+            | "trash"
+            | "deleted items"
+            | "deleted messages"
+            | "junk"
+            | "junk e-mail"
+            | "spam"
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -532,10 +602,58 @@ impl Core {
         Ok(out)
     }
 
+    /// The accounts whose automatic check is due at `now`: those with an
+    /// IMAP server that are checked automatically and were last checked
+    /// their interval ago or longer, or never. At `startup` (the app has
+    /// just been opened) all that are checked automatically are due.
+    pub fn accounts_due(&self, now: i64, startup: bool) -> Result<Vec<String>> {
+        let conn = self.db().conn();
+        let ids = conn
+            .prepare(
+                "SELECT id FROM accounts
+                 WHERE imap_host IS NOT NULL AND check_automatically = 1
+                   AND (?2 OR last_check IS NULL OR last_check + check_interval_minutes * 60 <= ?1)
+                 ORDER BY id",
+            )?
+            .query_map(params![now, startup], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(ids)
+    }
+
+    /// Sync the accounts whose automatic check is due (see
+    /// [`Core::accounts_due`]). Waits for a sync that is running, and then
+    /// leaves out what that sync has just checked.
+    pub async fn sync_due(&self, startup: bool) -> Result<Vec<(String, Result<SyncReport>)>> {
+        let _turn = self.sync_turn.lock().await;
+        let mut out = Vec::new();
+        for id in self.accounts_due(crate::time::now(), startup)? {
+            let r = self.sync_account_now(&id).await;
+            out.push((id, r));
+        }
+        Ok(out)
+    }
+
     /// Sync one account: replay queued changes, then bring every folder up
     /// to date. Progress is committed in batches, so an interrupted sync
-    /// continues where it stopped.
+    /// continues where it stopped. Waits for a sync that is running.
     pub async fn sync_account(&self, id: &str) -> Result<SyncReport> {
+        let _turn = self.sync_turn.lock().await;
+        self.sync_account_now(id).await
+    }
+
+    /// The sync itself; the caller holds the turn.
+    async fn sync_account_now(&self, id: &str) -> Result<SyncReport> {
+        let r = self.sync_account_inner(id).await;
+        // Also after a failure: a server that is down is asked again at
+        // the account's next turn, not at once.
+        self.db().conn().execute(
+            "UPDATE accounts SET last_check = ?2 WHERE id = ?1",
+            params![id, crate::time::now()],
+        )?;
+        r
+    }
+
+    async fn sync_account_inner(&self, id: &str) -> Result<SyncReport> {
         let account = self.get_account(id)?;
         let mut session = self.open_session(&account).await?;
         let caps = cmd("CAPABILITY", session.capabilities()).await?;
@@ -552,10 +670,10 @@ impl Core {
         let folders = self
             .refresh_folders(&mut session, &account, &mut report)
             .await?;
-        let mut new_ids = Vec::new();
+        let mut arrived = Arrived::default();
         for (folder_id, path) in folders {
             match self
-                .sync_folder(&mut session, folder_id, &path, &mut report, &mut new_ids)
+                .sync_folder(&mut session, folder_id, &path, &mut report, &mut arrived)
                 .await
             {
                 Ok(()) => {}
@@ -582,10 +700,55 @@ impl Core {
                 [crate::time::now() - 7 * 86_400],
             )?;
         }
-        if !new_ids.is_empty() {
+        if arrived.any {
             self.harvest_addresses()?;
         }
+        if account.notify_new_mail {
+            report.new_mail = self.new_mail(&arrived.announce)?;
+        }
         Ok(report)
+    }
+
+    /// Which of the messages a sync brought in are worth announcing: the
+    /// unread ones that the user did not send and that no rule with the
+    /// announcement turned off matches.
+    fn new_mail(&self, ids: &[i64]) -> Result<NewMail> {
+        if ids.is_empty() {
+            return Ok(NewMail::default());
+        }
+        let own = self.own_addresses()?;
+        let conn = self.db().conn();
+        let silenced = crate::categories::silenced(&conn, ids)?;
+        let mut st = conn.prepare(
+            "SELECT id, from_name, from_addr, subject FROM messages
+             WHERE id IN (SELECT value FROM json_each(?1))
+               AND is_read = 0 AND is_draft = 0 AND trashed_at IS NULL
+             ORDER BY date DESC, id DESC",
+        )?;
+        let rows = st.query_map([ids_json(ids)], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = NewMail::default();
+        for row in rows {
+            let (id, name, addr, subject) = row?;
+            if silenced.contains(&id) || own.contains(&addr.to_lowercase()) {
+                continue;
+            }
+            out.count += 1;
+            if out.messages.len() < NEW_MAIL_SHOWN {
+                out.messages.push(NewMailMessage {
+                    id,
+                    from: if name.trim().is_empty() { addr } else { name },
+                    subject,
+                });
+            }
+        }
+        Ok(out)
     }
 
     /// LIST the folders and update the table. Returns the selectable ones.
@@ -659,18 +822,26 @@ impl Core {
         folder_id: i64,
         path: &str,
         report: &mut SyncReport,
-        new_ids: &mut Vec<i64>,
+        arrived: &mut Arrived,
     ) -> Result<()> {
         let mb = select(session, path).await?;
         let uidvalidity = mb.uid_validity.map(i64::from);
+        let announce;
         // A new UIDVALIDITY means the old UIDs mean nothing.
         {
             let conn = self.db().conn();
-            let old: Option<i64> = conn.query_row(
-                "SELECT uidvalidity FROM folders WHERE id = ?1",
+            let (old, synced_before, role, delimiter): (
+                Option<i64>,
+                bool,
+                Option<String>,
+                Option<String>,
+            ) = conn.query_row(
+                "SELECT uidvalidity, last_sync IS NOT NULL, role, delimiter FROM folders WHERE id = ?1",
                 [folder_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )?;
+            // The first sync of a folder brings in mail that is old news.
+            announce = synced_before && !quiet_folder(role.as_deref(), path, delimiter.as_deref());
             if old.is_some() && old != uidvalidity {
                 report.removed_locations +=
                     conn.execute("DELETE FROM locations WHERE folder_id = ?1", [folder_id])? as u64;
@@ -743,8 +914,13 @@ impl Core {
             batch_bytes += size;
             let last = i + 1 == new_uids.len();
             if batch.len() >= BATCH_MESSAGES || batch_bytes >= BATCH_BYTES || last {
-                self.download_batch(session, folder_id, &batch, report, new_ids)
+                let new = self
+                    .download_batch(session, folder_id, &batch, report)
                     .await?;
+                arrived.any |= !new.is_empty();
+                if announce {
+                    arrived.announce.extend(new);
+                }
                 batch.clear();
                 batch_bytes = 0;
             }
@@ -756,14 +932,14 @@ impl Core {
         Ok(())
     }
 
+    /// Download messages and add them. Returns those not known before.
     async fn download_batch(
         &self,
         session: &mut Session,
         folder_id: i64,
         uids: &[u32],
         report: &mut SyncReport,
-        new_ids: &mut Vec<i64>,
-    ) -> Result<()> {
+    ) -> Result<Vec<i64>> {
         let fetched = uid_fetch(
             session,
             &uid_set(uids),
@@ -820,10 +996,9 @@ impl Core {
         pending.sync()?;
         tx.commit()?;
         drop(conn);
-        new_ids.extend(batch_new);
         // See Db::optimize: a first sync can bring in a lot of mail.
         self.db().optimize()?;
-        Ok(())
+        Ok(batch_new)
     }
 
     // ----- Replaying queued changes -----
@@ -1512,6 +1687,23 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_whose_new_mail_is_not_announced() {
+        for role in ["sent", "drafts", "trash", "junk"] {
+            assert!(quiet_folder(Some(role), "Anything", Some("/")));
+        }
+        for role in [None, Some("inbox"), Some("archive"), Some("all")] {
+            assert!(!quiet_folder(role, "INBOX", Some("/")));
+            assert!(!quiet_folder(role, "Lists/rust", Some("/")));
+        }
+        // Servers that do not say what a folder is for: the usual names.
+        assert!(quiet_folder(None, "Spam", None));
+        assert!(quiet_folder(None, "INBOX.Sent Items", Some(".")));
+        assert!(quiet_folder(None, "INBOX/trash", Some("/")));
+        assert!(!quiet_folder(None, "Sent/Projects", Some("/")));
+        assert!(!quiet_folder(None, "Trashy", Some("/")));
+    }
 
     #[test]
     fn payload_round_trip() {

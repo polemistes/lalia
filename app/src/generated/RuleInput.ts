@@ -3,4 +3,8 @@
 /**
  * A rule to create (no id) or change (with id).
  */
-export type RuleInput = { id?: string, category_id: string, query: string, enabled: boolean, };
+export type RuleInput = { id?: string, category_id: string, query: string, enabled: boolean, 
+/**
+ * Announce new mail the rule matches. Default: yes.
+ */
+notify: boolean, };

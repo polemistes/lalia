@@ -249,7 +249,7 @@ export function OpsDialog() {
         </>
       }
     >
-      <p className="muted">Changes to mail on the servers are queued here and made at the next sync, so nothing is lost when you are offline.</p>
+      <p className="muted">Changes to mail on the servers are queued here and made the next time mail is checked, so nothing is lost when you are offline.</p>
       {ops.length === 0 && <p>Nothing waiting.</p>}
       <ul className="plain-list">
         {ops.map((o) => (

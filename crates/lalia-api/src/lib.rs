@@ -35,7 +35,8 @@ pub use lalia_core::reader::{
 pub use lalia_core::send::{Draft, DraftAttachment, Recipient, ReplyKind, SendReport};
 pub use lalia_core::settings::Settings;
 pub use lalia_core::sync::{
-    Folder, FolderError, MoveReport, OpPayload, OpState, PendingOp, ServerCopy, SyncReport,
+    Folder, FolderError, MoveReport, NewMail, NewMailMessage, OpPayload, OpState, PendingOp,
+    ServerCopy, SyncReport,
 };
 pub use lalia_core::vcard::{VcardParam, VcardProperty};
 pub use search::*;
@@ -429,6 +430,24 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
             }
             Ok(Response::Sync(out))
         }
+        Command::SyncDue { startup } => Ok(Response::Sync(
+            core.sync_due(startup)
+                .await?
+                .into_iter()
+                .map(|(account_id, r)| match r {
+                    Ok(report) => SyncOutcome {
+                        account_id,
+                        report: Some(report),
+                        error: None,
+                    },
+                    Err(e) => SyncOutcome {
+                        account_id,
+                        report: None,
+                        error: Some(e.into()),
+                    },
+                })
+                .collect(),
+        )),
         Command::ListFolders { account } => Ok(Response::Folders(
             blocking(core, move |c| c.list_folders(&account)).await?,
         )),
@@ -867,6 +886,12 @@ mod tests {
         assert_eq!(v["ok"]["data"].as_array().unwrap().len(), 0);
         // Nothing listens on the port: a network error, per account.
         let v = run(serde_json::json!({"cmd": "sync", "args": {}})).await;
+        assert_eq!(v["ok"]["data"][0]["error"]["kind"], "network", "{v}");
+        // That counted as a check, so the automatic check is not due;
+        // at start-up it is.
+        let v = run(serde_json::json!({"cmd": "sync_due", "args": {}})).await;
+        assert_eq!(v["ok"]["data"].as_array().unwrap().len(), 0, "{v}");
+        let v = run(serde_json::json!({"cmd": "sync_due", "args": {"startup": true}})).await;
         assert_eq!(v["ok"]["data"][0]["error"]["kind"], "network", "{v}");
         let v = run(serde_json::json!({"cmd": "send", "args": {"draft": {
             "account": id, "to": [{"address": "you@example.net"}], "subject": "s", "text": "t"},
