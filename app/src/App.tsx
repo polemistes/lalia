@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Emil Berge
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ask } from "./api";
 import { AccountsDialog } from "./components/AccountsDialog";
@@ -89,12 +89,28 @@ function SelectionBar() {
   );
 }
 
+/** Phone layout: one pane at a time, the sidebar as a drawer. */
+const PHONE = "(max-width: 720px)";
+
+function usePhone(): boolean {
+  const [phone, setPhone] = useState(() => window.matchMedia(PHONE).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(PHONE);
+    const on = () => setPhone(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  return phone;
+}
+
 export function App() {
   const s = useStore();
   const { view, scope, search, dialog } = s;
   const layout = layoutOf(view);
   const list = useRef<ListHandle>(null);
   const pendingG = useRef(false);
+  const phone = usePhone();
+  const [drawer, setDrawer] = useState(false);
 
   const filter = andQuery(view?.query, scope.filter, search);
   const conversation = layout.mode === "conversation";
@@ -217,13 +233,25 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const showReader = layout.reader !== "off" && (!grid || s.current !== null);
+  // On a phone the reader takes the whole screen while a message is open.
+  const reading = phone && s.current !== null;
+  const showReader = phone ? reading : layout.reader !== "off" && (!grid || s.current !== null);
+  const frame = ["app", phone && "phone", reading && "reading", phone && drawer && "drawer"].filter(Boolean).join(" ");
 
   return (
-    <div className="app">
-      <Toolbar />
+    <div className={frame} data-testid="app">
+      <Toolbar onMenu={phone ? () => setDrawer(true) : undefined} />
       <div className="body">
-        <Sidebar />
+        {phone && drawer && <div className="drawer-backdrop" onClick={() => setDrawer(false)} />}
+        <div
+          className="sidebar-host"
+          onClick={(e) => {
+            // Choosing anything in the drawer closes it.
+            if (phone && (e.target as HTMLElement).closest("button")) setDrawer(false);
+          }}
+        >
+          <Sidebar />
+        </div>
         <main className={`main reader-${showReader ? layout.reader : "off"}`}>
           <div className="pane-list">
             <div className="scope-title">
@@ -249,6 +277,13 @@ export function App() {
               <MessageList query={view?.target === "attachments" ? fullQuery(filter, null, null) : query} layout={layout} grouping={view?.target === "attachments" ? null : grouping} handle={list} />
             )}
           </div>
+          {showReader && phone && (
+            <div className="phone-back">
+              <button onClick={() => s.setCurrent(null)} aria-label="Back to the list">
+                ← {scope.filter && scope.label ? scope.label : (view?.name ?? "Back")}
+              </button>
+            </div>
+          )}
           {showReader && <Reader layout={layout} />}
         </main>
       </div>

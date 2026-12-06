@@ -17,6 +17,7 @@ const paths: Record<string, string> = {
   sync: "M4 12a8 8 0 0 1 14-5.3V4h2v6h-6V8h2.7A6 6 0 0 0 6 12zm16 0a8 8 0 0 1-14 5.3V20H4v-6h6v2H7.3A6 6 0 0 0 18 12z",
   plus: "M11 4h2v16h-2zM4 11h16v2H4z",
   edit: "M4 20h4L19 9l-4-4L4 16zM14 6l4 4",
+  menu: "M4 6h16M4 12h16M4 18h16",
 };
 
 export function Icon({ name, title, size = 16 }: { name: keyof typeof paths | string; title?: string; size?: number }) {
@@ -128,12 +129,13 @@ export function PathField({
 }
 
 /** A button that runs an async action and is disabled while it runs. */
-export function AsyncButton({ onClick, children, className, disabled, title }: { onClick: () => Promise<unknown>; children: ReactNode; className?: string; disabled?: boolean; title?: string }) {
+export function AsyncButton({ onClick, children, className, disabled, title, label }: { onClick: () => Promise<unknown>; children: ReactNode; className?: string; disabled?: boolean; title?: string; label?: string }) {
   const [busy, setBusy] = useState(false);
   return (
     <button
       className={className}
       title={title}
+      aria-label={label}
       disabled={disabled || busy}
       onClick={async () => {
         setBusy(true);

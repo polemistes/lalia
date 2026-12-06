@@ -11,7 +11,7 @@ import { AsyncButton, Icon } from "./common";
 export const MODES: Mode[] = ["list", "table", "conversation", "grid"];
 
 /** Search, display modes (workflow 15), and the commands that are not tied to one message. */
-export function Toolbar() {
+export function Toolbar({ onMenu }: { onMenu?: () => void }) {
   const s = useStore();
   const { view, search, setSearch, open, scope } = s;
   const [text, setText] = useState(search);
@@ -40,6 +40,11 @@ export function Toolbar() {
 
   return (
     <header className="toolbar">
+      {onMenu && (
+        <button className="menu-button" onClick={onMenu} aria-label="Views, categories and places">
+          <Icon name="menu" size={18} />
+        </button>
+      )}
       <form
         className="search"
         role="search"
@@ -83,8 +88,8 @@ export function Toolbar() {
         <button className="primary" onClick={() => open({ kind: "compose" })} title="Write a message (c)">
           Write
         </button>
-        <AsyncButton onClick={sync} title="Sync all accounts">
-          <Icon name="sync" /> Sync
+        <AsyncButton onClick={sync} title="Sync all accounts" label="Sync">
+          <Icon name="sync" /> <span className="wide-only">Sync</span>
         </AsyncButton>
         <details className="menu">
           <summary>More</summary>

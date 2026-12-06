@@ -1069,3 +1069,141 @@ table.plain td {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Phone layout (App.tsx, PHONE): one pane at a time, the sidebar as a
+   drawer, the reader over the list, dialogs over the whole screen. */
+.sidebar-host {
+  display: contents;
+}
+.menu-button {
+  display: none;
+}
+@media (max-width: 720px) {
+  * {
+    -webkit-tap-highlight-color: transparent;
+  }
+  .toolbar {
+    padding: 6px 8px;
+    gap: 6px;
+  }
+  .menu-button {
+    display: inline-flex;
+    border: none;
+    background: none;
+    padding: 6px;
+  }
+  .search {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .search .link {
+    display: none;
+  }
+  .wide-only {
+    display: none;
+  }
+  .modes {
+    order: 10;
+    width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .modes button {
+    flex: none;
+  }
+
+  .app.phone .sidebar-host {
+    display: block;
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(320px, 85vw);
+    z-index: 40;
+    background: var(--panel);
+    box-shadow: 0 0 24px rgb(0 0 0 / 0.25);
+    transform: translateX(-105%);
+    transition: transform 0.15s ease-out;
+  }
+  .app.phone.drawer .sidebar-host {
+    transform: none;
+  }
+  .app.phone .sidebar {
+    width: 100%;
+    height: 100%;
+    border-right: none;
+  }
+  .drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgb(0 0 0 / 0.35);
+    z-index: 39;
+  }
+
+  .app.phone .main {
+    flex-direction: column;
+    position: relative;
+  }
+  .app.phone .main .pane-list {
+    flex: 1;
+    max-width: none;
+    border: none;
+  }
+  /* Kept at its size, out of sight: the list does not lose its rows and
+     its place while a message is open. */
+  .app.phone.reading .pane-list {
+    visibility: hidden;
+    position: absolute;
+    inset: 0;
+  }
+  .phone-back {
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+  }
+  .phone-back button {
+    border: none;
+    background: none;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .reader-head dl {
+    grid-template-columns: 1fr;
+  }
+  .reader-head dt {
+    margin-top: 4px;
+  }
+
+  .modal-backdrop {
+    padding: 0;
+  }
+  .modal,
+  .modal-wide {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    border-radius: 0;
+  }
+  .split {
+    flex-direction: column;
+    min-height: 0;
+  }
+  .pick-col,
+  .pick-list {
+    width: auto;
+  }
+  .notices {
+    left: 8px;
+    right: 8px;
+    transform: none;
+  }
+}
+
+/* Touch screens have no hover: tools shown on hover are always shown. */
+@media (hover: none) {
+  .sidebar .tool {
+    opacity: 0.7;
+  }
+}
