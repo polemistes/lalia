@@ -85,6 +85,10 @@ pub struct SyncReport {
     pub ops_failed: u64,
     /// Folders that could not be synced, with the error category.
     pub folder_errors: Vec<FolderError>,
+    /// Sync between devices, when this is the account that carries it.
+    pub device_sync: Option<crate::device_sync::DeviceSyncReport>,
+    /// Why sync between devices failed; mail sync went on regardless.
+    pub device_sync_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -438,7 +442,8 @@ impl Core {
             .prepare(
                 "SELECT f.id, f.account_id, f.path, f.delimiter, f.role, f.selectable, f.last_sync,
                         (SELECT count(*) FROM locations l WHERE l.folder_id = f.id)
-                 FROM folders f WHERE f.account_id = ?1 ORDER BY f.path != 'INBOX', f.path",
+                 FROM folders f WHERE f.account_id = ?1 AND f.role IS NOT 'lalia-settings'
+                 ORDER BY f.path != 'INBOX', f.path",
             )?
             .query_map([account], |r| {
                 Ok(Folder {
@@ -562,6 +567,12 @@ impl Core {
                 }),
             }
         }
+        if self.device_sync_status()?.account.as_deref() == Some(account.id.as_str()) {
+            match self.device_sync_on(&mut session).await {
+                Ok(r) => report.device_sync = Some(r),
+                Err(e) => report.device_sync_error = Some(e.to_string()),
+            }
+        }
         let _ = cmd("LOGOUT", session.logout()).await;
         {
             let conn = self.db().conn();
@@ -593,16 +604,33 @@ impl Core {
         let mut seen = HashSet::new();
         for n in &names {
             let path = mutf7::decode(n.name()).unwrap_or_else(|| n.name().to_string());
-            let selectable = !n.attributes().iter().any(|a| {
-                matches!(a, NameAttribute::NoSelect)
-                    || matches!(a, NameAttribute::Extension(e) if e.eq_ignore_ascii_case("\\NonExistent"))
-            });
+            // The folder that carries settings between devices is not mail:
+            // it is kept in the table with its own role, never synced as a
+            // folder, and never offered as a place to move mail to.
+            let settings = crate::device_sync::is_settings_folder(&path, n.delimiter());
+            let role = if settings {
+                Some(crate::device_sync::FOLDER_ROLE)
+            } else {
+                role_of(&path, n.attributes())
+            };
+            let selectable = !settings
+                && !n.attributes().iter().any(|a| {
+                    matches!(a, NameAttribute::NoSelect)
+                        || matches!(a, NameAttribute::Extension(e) if e.eq_ignore_ascii_case("\\NonExistent"))
+                });
             tx.execute(
                 "INSERT INTO folders (account_id, path, delimiter, role, selectable) VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT (account_id, path) DO UPDATE SET delimiter = excluded.delimiter,
                      role = excluded.role, selectable = excluded.selectable",
-                params![account.id, path, n.delimiter(), role_of(&path, n.attributes()), selectable],
+                params![account.id, path, n.delimiter(), role, selectable],
             )?;
+            if settings {
+                // Synced as mail by an older version: those copies go.
+                report.removed_locations += tx.execute(
+                    "DELETE FROM locations WHERE folder_id = (SELECT id FROM folders WHERE account_id = ?1 AND path = ?2)",
+                    params![account.id, path],
+                )? as u64;
+            }
             seen.insert(path);
         }
         let known: Vec<(i64, String, bool)> = tx

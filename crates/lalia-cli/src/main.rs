@@ -96,6 +96,10 @@ enum Cmd {
     /// Server changes waiting to be sent: list, retry failed, cancel.
     #[command(subcommand)]
     Ops(OpsCmd),
+    /// Keep categories, rules, views and contacts the same on all your
+    /// devices, through a folder on one account's server.
+    #[command(subcommand)]
+    DeviceSync(DeviceSyncCmd),
     /// Send a message, from flags or from a draft in JSON. Use --dry-run to
     /// check it first.
     Send(SendArgs),
@@ -577,6 +581,18 @@ enum OpsCmd {
     Cancel {
         id: i64,
     },
+}
+
+#[derive(Subcommand)]
+enum DeviceSyncCmd {
+    /// Whether it is on, through which account, and how the last sync went.
+    Status,
+    /// Turn it on through this account's server.
+    On { account: String },
+    /// Turn it off. The folder on the server is left alone.
+    Off,
+    /// Sync now. Mail sync of the account does this too.
+    Run,
 }
 
 #[derive(Subcommand)]
@@ -1230,6 +1246,18 @@ async fn run(cli: Cli) -> Result<()> {
                 OpsCmd::List { account } => Command::ListPendingOps { account },
                 OpsCmd::Retry { account } => Command::RetryPendingOps { account },
                 OpsCmd::Cancel { id } => Command::CancelPendingOp { id },
+            };
+            dispatch_print(&core, cmd).await?;
+        }
+        Cmd::DeviceSync(cmd) => {
+            let core = open_core(cli.data_dir)?;
+            let cmd = match cmd {
+                DeviceSyncCmd::Status => Command::DeviceSyncStatus,
+                DeviceSyncCmd::On { account } => Command::SetDeviceSync {
+                    account: Some(account),
+                },
+                DeviceSyncCmd::Off => Command::SetDeviceSync { account: None },
+                DeviceSyncCmd::Run => Command::DeviceSync,
             };
             dispatch_print(&core, cmd).await?;
         }

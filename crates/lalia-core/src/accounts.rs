@@ -393,7 +393,9 @@ impl Core {
                  WHERE l2.message_id = l.message_id AND f2.account_id != ?1)";
         let report = AccountRemoval {
             dry_run,
-            folders: one("SELECT count(*) FROM folders WHERE account_id = ?1")?,
+            folders: one(
+                "SELECT count(*) FROM folders WHERE account_id = ?1 AND role IS NOT 'lalia-settings'",
+            )?,
             to_trash: one(&format!(
                 "SELECT count(*) FROM messages WHERE kept = 0 AND trashed_at IS NULL AND id IN ({only_here})"
             ))?,

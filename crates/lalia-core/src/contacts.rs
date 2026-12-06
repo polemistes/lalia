@@ -819,6 +819,7 @@ impl Core {
         let mut conn = self.db().conn();
         let tx = conn.transaction()?;
         let gid = group_id(&tx, group, false, &mut 0)?;
+        let now = crate::time::now();
         let mut n = 0;
         for c in contact_ids {
             let exists: bool = tx.query_row(
@@ -829,7 +830,7 @@ impl Core {
             if !exists {
                 return Err(Error::not_found(format!("no contact {c}")));
             }
-            n += if remove {
+            let changed = if remove {
                 tx.execute(
                     "DELETE FROM contact_group_members WHERE group_id = ?1 AND contact_id = ?2",
                     params![gid, c],
@@ -840,6 +841,15 @@ impl Core {
                     params![gid, c],
                 )?
             } as u64;
+            if changed > 0 {
+                // The contact's groups are part of it (sync between devices
+                // goes by this time).
+                tx.execute(
+                    "UPDATE contacts SET updated_at = ?2 WHERE id = ?1",
+                    params![c, now],
+                )?;
+            }
+            n += changed;
         }
         tx.commit()?;
         Ok(n)

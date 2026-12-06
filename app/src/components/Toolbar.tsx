@@ -28,9 +28,13 @@ export function Toolbar() {
     if (!out) return;
     const errors = out.filter((o) => o.error);
     const fresh = out.reduce((n, o) => n + (o.report?.new_messages ?? 0), 0);
+    const deviceError = out.find((o) => o.report?.device_sync_error)?.report?.device_sync_error;
+    const received = out.reduce((n, o) => n + (o.report?.device_sync?.received ?? 0), 0);
+    const fromDevices = received ? `; ${plural(received, "change")} from your other devices` : "";
     if (out.length === 0) s.notify("No accounts to sync. Add one under Accounts.");
     else if (errors.length) s.notify(`Sync failed for ${errors.length} account(s): ${errors[0].error?.message}`, { error: true });
-    else s.notify(`Synced: ${plural(fresh, "new message")}`);
+    else if (deviceError) s.notify(`Synced: ${plural(fresh, "new message")}. Sync between devices failed: ${deviceError}`, { error: true });
+    else s.notify(`Synced: ${plural(fresh, "new message")}${fromDevices}`);
     s.refresh();
   };
 

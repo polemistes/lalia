@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Emil Berge
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { ask } from "../api";
 import type { Account } from "../generated/Account";
+import type { DeviceSyncStatus } from "../generated/DeviceSyncStatus";
 import type { Security } from "../generated/Security";
 import { useStore } from "../store";
 import { plural } from "../util";
@@ -48,6 +49,55 @@ const PORTS: Record<"imap" | "smtp", Record<Security, string>> = {
   imap: { tls: "993", starttls: "143", none: "143" },
   smtp: { tls: "465", starttls: "587", none: "25" },
 };
+
+/** Sync of categories, rules, views and contacts between devices, through one account's server. */
+function DeviceSync({ account }: { account: Account }) {
+  const s = useStore();
+  const [st, setSt] = useState<DeviceSyncStatus | null>(null);
+  useEffect(() => {
+    void s.attempt(() => ask({ cmd: "device_sync_status" }, "device_sync_status")).then((v) => v && setSt(v));
+  }, [account.id]);
+  if (!st || !account.imap) return null;
+  const here = st.account === account.id;
+  const other = st.account && !here ? s.accounts.find((a) => a.id === st.account) : undefined;
+  const set = async (on: boolean) => {
+    // The box follows the click at once; the core's answer replaces it.
+    setSt({ ...st, account: on ? account.id : null });
+    const v = await s.attempt(() => ask({ cmd: "set_device_sync", args: { account: on ? account.id : undefined } }, "device_sync_status"));
+    if (!v) {
+      const back = await s.attempt(() => ask({ cmd: "device_sync_status" }, "device_sync_status"));
+      if (back) setSt(back);
+      return;
+    }
+    setSt(v);
+    if (on) {
+      const r = await s.attempt(() => ask({ cmd: "device_sync" }, "device_sync"));
+      const now = await s.attempt(() => ask({ cmd: "device_sync_status" }, "device_sync_status"));
+      if (now) setSt(now);
+      if (r) s.refresh();
+    }
+  };
+  return (
+    <fieldset data-testid="device-sync">
+      <legend>Sync between devices</legend>
+      <label className="check">
+        <input type="checkbox" checked={here} onChange={(e) => void set(e.target.checked)} aria-label="Sync between devices through this account" />
+        Keep categories, rules, views and contacts the same on all my devices, through this account
+      </label>
+      <p className="muted">
+        {here
+          ? st.last_error
+            ? `The last sync failed: ${st.last_error}`
+            : st.last_sync
+              ? `Last synced ${new Date(st.last_sync * 1000).toLocaleString()}. It runs with every mail sync of this account.`
+              : "Not synced yet. It runs with every mail sync of this account."
+          : other
+            ? `On through ${other.name}. Turning it on here moves it to this account.`
+            : "Lalia keeps them in a folder named Lalia-Settings on the server. Mail and passwords are not part of it."}
+      </p>
+    </fieldset>
+  );
+}
 
 /** Mail accounts: add, change, test, remove. Passwords go to the system keyring. */
 export function AccountsDialog() {
@@ -161,6 +211,7 @@ export function AccountsDialog() {
             <Field label="Trusted certificate (SHA-256), for a server with a self-signed certificate" hint="Leave empty for normal servers.">
               <input value={form.pin} onChange={(e) => set({ pin: e.target.value })} aria-label="Certificate fingerprint" spellCheck={false} />
             </Field>
+            {form.id && s.accounts.find((a) => a.id === form.id) && <DeviceSync account={s.accounts.find((a) => a.id === form.id)!} />}
             {status && (
               <p className="outcome" data-testid="account-status">
                 {status}

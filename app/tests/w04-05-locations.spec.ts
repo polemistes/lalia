@@ -105,3 +105,29 @@ test("5. server, device and both are told apart, and searches work across them",
   await expect(listStatus(page)).toHaveText(`${n} messages`);
   await shot(page, "w05-locations");
 });
+
+test("M6. sync between devices is turned on for an account", async ({ page, lalia }) => {
+  await openApp(page, lalia);
+  await addAccountAndSync(page, lalia);
+  await lalia.api({ cmd: "save_category", args: { name: "Projects", inbox_policy: "until_read" } });
+
+  await menu(page, "Accounts…");
+  const dlg = page.getByTestId("accounts-dialog");
+  await dlg.getByRole("button", { name: /tester@example.org/ }).click();
+  const box = dlg.getByTestId("device-sync");
+  await expect(box).toContainText("Lalia-Settings");
+  await box.getByLabel("Sync between devices through this account").check();
+  await expect(box).toContainText("Last synced");
+  await shot(page, "m6-device-sync");
+  await dlg.getByRole("button", { name: "Close dialog" }).click();
+
+  // It runs with mail sync; the settings folder is not a mail folder.
+  await page.getByRole("button", { name: "Sync" }).click();
+  await expect(page.getByText(/Synced: 0 new messages/)).toBeVisible({ timeout: 30_000 });
+  const accounts = await lalia.api({ cmd: "list_accounts" });
+  const folders = await lalia.api({ cmd: "list_folders", args: { account: accounts[0].id } });
+  expect(folders.map((f: { path: string }) => f.path)).not.toContain("Lalia-Settings");
+  const st = await lalia.api({ cmd: "device_sync_status" });
+  expect(st.account).toBe(accounts[0].id);
+  expect(st.last_error ?? null).toBeNull();
+});

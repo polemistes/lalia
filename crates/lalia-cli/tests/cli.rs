@@ -663,6 +663,35 @@ fn accounts_sync_and_moves_from_cli() {
     let out = run_ok(cmd().args(["search", "folder:Archive", "--limit", "0"]));
     let archived: u64 = out.split_whitespace().next().unwrap().parse().unwrap();
     assert!(archived >= n, "{out}");
+
+    // Sync between devices: off, on, run, and as part of mail sync.
+    let out = run_ok(cmd().args(["device-sync", "status"]));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["account"],
+        serde_json::Value::Null
+    );
+    assert!(
+        !cmd()
+            .args(["device-sync", "run"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    run_ok(cmd().args(["categories", "save", "--name", "Synced"]));
+    let out = run_ok(cmd().args(["device-sync", "on", &id]));
+    assert!(out.contains(&id), "{out}");
+    let v: serde_json::Value =
+        serde_json::from_str(&run_ok(cmd().args(["device-sync", "run"]))).unwrap();
+    assert_eq!(v["uploaded"], true, "{v}");
+    let v: serde_json::Value = serde_json::from_str(&run_ok(cmd().arg("sync"))).unwrap();
+    assert_eq!(v[0]["report"]["device_sync"]["uploaded"], false, "{v}");
+    assert!(!run_ok(cmd().args(["folders", &id])).contains("Lalia-Settings"));
+    let v: serde_json::Value =
+        serde_json::from_str(&run_ok(cmd().args(["device-sync", "status"]))).unwrap();
+    assert!(v["last_sync"].as_i64().is_some(), "{v}");
+    run_ok(cmd().args(["device-sync", "off"]));
+
     let out = run_ok(cmd().args(["accounts", "delete", &id, "--dry-run"]));
     assert!(out.contains("to_trash"));
 }

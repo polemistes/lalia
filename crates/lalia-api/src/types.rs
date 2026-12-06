@@ -18,6 +18,7 @@ use lalia_core::contacts::{
     Contact, ContactGroup, ContactInput, ContactList, ContactSuggestion, HarvestReport,
     VcardImportReport,
 };
+use lalia_core::device_sync::{DeviceSyncReport, DeviceSyncStatus};
 use lalia_core::duplicates::{DuplicateOptions, DuplicateReport};
 use lalia_core::reader::{FlagChange, MessageDetail};
 use lalia_core::send::{Draft, ReplyKind, SendReport};
@@ -319,6 +320,19 @@ pub enum Command {
     ListFolders {
         account: String,
     },
+    /// Whether categories, rules, views and contacts are kept in step with
+    /// other devices, and how the last sync went.
+    DeviceSyncStatus,
+    /// Keep them in step through this account's server, or stop (no
+    /// account). Stopping leaves the folder on the server alone.
+    SetDeviceSync {
+        #[serde(default)]
+        #[ts(optional)]
+        account: Option<String>,
+    },
+    /// Sync them with the other devices now. Mail sync of the account does
+    /// this too.
+    DeviceSync,
     /// Server changes waiting to be sent or that failed.
     ListPendingOps {
         #[serde(default)]
@@ -452,6 +466,8 @@ pub enum Response {
     AccountRemoval(AccountRemoval),
     Sync(Vec<SyncOutcome>),
     Folders(Vec<Folder>),
+    DeviceSyncStatus(DeviceSyncStatus),
+    DeviceSync(DeviceSyncReport),
     PendingOps(Vec<PendingOp>),
     Move(MoveReport),
     Sent(SendReport),

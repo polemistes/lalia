@@ -448,8 +448,15 @@ fn local_state(conn: &Connection, kinds: &[&str], now: i64) -> Result<(Items, u6
                 Some((b, true)) if b.data.as_ref() == Some(&l.data) => b.clone(),
                 Some((b, true)) => {
                     changed += 1;
-                    let stamp = if l.updated_at > b.stamp && l.updated_at <= now {
-                        l.updated_at
+                    // The time of the change, and at least a second after
+                    // the version it replaces. A change in the same second
+                    // as that version gets the next second, not the time of
+                    // this sync, which may be later than a change made
+                    // meanwhile on another device. Only a time that cannot
+                    // be right (before that version, or in the future)
+                    // gives way to now.
+                    let stamp = if l.updated_at >= b.stamp && l.updated_at <= now {
+                        l.updated_at.max(b.stamp + 1)
                     } else {
                         now.max(b.stamp + 1)
                     };
@@ -1254,6 +1261,47 @@ mod tests {
             entry(3, Some(json!({"name": "A", "groups": ["g1"]})))
         );
         assert_eq!(i["contact"]["c2"].stamp, 2);
+    }
+
+    #[test]
+    fn a_change_gets_the_time_it_was_made() {
+        let db = crate::db::Db::open_in_memory().unwrap();
+        let conn = db.conn();
+        let row = |name: &str, updated: i64| {
+            conn.execute(
+                "INSERT OR REPLACE INTO contact_groups (id, name, created_at, updated_at) VALUES ('g', ?1, 0, ?2)",
+                params![name, updated],
+            )
+            .unwrap();
+        };
+        let base = |stamp: i64| {
+            conn.execute(
+                "INSERT OR REPLACE INTO device_sync_items (kind, id, stamp, data) VALUES ('contact_group', 'g', ?1, '{\"name\":\"Old\"}')",
+                [stamp],
+            )
+            .unwrap();
+        };
+        let stamp = |now: i64| {
+            let (items, changed) = local_state(&conn, &["contact_group"], now).unwrap();
+            assert_eq!(changed, 1);
+            items["contact_group"]["g"].stamp
+        };
+        base(100);
+        // Changed later than the agreed version: that time.
+        row("New", 150);
+        assert_eq!(stamp(1000), 150);
+        // In the same second: the next one, not the time of the sync.
+        row("New", 100);
+        assert_eq!(stamp(1000), 101);
+        // A time that cannot be right gives way to now.
+        row("New", 90);
+        assert_eq!(stamp(1000), 1000);
+        row("New", 5000);
+        assert_eq!(stamp(1000), 1000);
+        // Unchanged: the agreed version, not counted.
+        row("Old", 300);
+        let (items, changed) = local_state(&conn, &["contact_group"], 1000).unwrap();
+        assert_eq!((changed, items["contact_group"]["g"].stamp), (0, 100));
     }
 
     #[test]

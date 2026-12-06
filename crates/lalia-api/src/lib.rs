@@ -24,6 +24,7 @@ pub use lalia_core::contacts::{
     Contact, ContactAddress, ContactGroup, ContactInput, ContactList, ContactSuggestion,
     HarvestReport, VcardImportReport,
 };
+pub use lalia_core::device_sync::{DeviceSyncReport, DeviceSyncStatus};
 pub use lalia_core::duplicates::{
     DuplicateGroup, DuplicateLevel, DuplicateMessage, DuplicateOptions, DuplicateOther,
     DuplicateReport, Place, PlaceKind,
@@ -431,6 +432,13 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
         Command::ListFolders { account } => Ok(Response::Folders(
             blocking(core, move |c| c.list_folders(&account)).await?,
         )),
+        Command::DeviceSyncStatus => Ok(Response::DeviceSyncStatus(
+            blocking(core, |c| c.device_sync_status()).await?,
+        )),
+        Command::SetDeviceSync { account } => Ok(Response::DeviceSyncStatus(
+            blocking(core, move |c| c.set_device_sync_account(account.as_deref())).await?,
+        )),
+        Command::DeviceSync => Ok(Response::DeviceSync(core.device_sync().await?)),
         Command::ListPendingOps { account } => Ok(Response::PendingOps(
             blocking(core, move |c| c.list_pending_ops(account.as_deref())).await?,
         )),
