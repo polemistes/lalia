@@ -195,6 +195,11 @@ Check, on the 200,000-mail fixture with a release build (`cargo test --release -
 
 **M6. Android.** Phone layouts on the same UI code; APK built by the **build** workflow with an emulator smoke test. Sync of categories, rules, views and contacts between devices through a dedicated folder on the user's own IMAP account, tested between two local instances against Dovecot.
 
+How the Android app is made and tested:
+- The same UI, with a phone layout below 720 px: one pane at a time, the sidebar as a drawer, the reader over the list, dialogs over the whole screen (Playwright, `app/tests/phone.spec.ts`).
+- The Tauri shell is also a library (`lalia_app_lib`) with a mobile entry point. On Android the data lives in the app's own storage and passwords in the Android Keystore (`android-native-keyring-store`, through keyring-core as on macOS and Windows).
+- The **build** workflow generates the Android project with `tauri android init`, starts a debug APK on an emulator and runs `packaging/smoke/android-smoke.sh`: a first start on empty data, then the app's self-check on 50 imported messages (asked for by a request file in its storage, since an Android app gets no environment), including storing a password in the keystore and removing it. A release APK for phones (arm64 and 32-bit arm) is built unsigned; signing it with a release key is the owner's step.
+
 How the sync between devices works (`device_sync` in the core, `lalia device-sync` on the command line):
 - The user turns it on for one account. That account gets a folder named `Lalia-Settings` (under `INBOX` where the server wants folders there). Mail sync never reads this folder as mail, and it is not shown as a mail folder.
 - The folder holds one message per part: `organizing` (categories, rules, views) and `contacts` (contacts and groups). A message carries the whole state of its part as JSON: every item with its id, its content and the time it was last changed, and a marker for every deleted item.

@@ -182,9 +182,11 @@ mod platform {
     }
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, target_os = "android"))]
 mod platform {
-    //! macOS Keychain or Windows Credential Manager, through keyring-core.
+    //! macOS Keychain, Windows Credential Manager or the Android Keystore,
+    //! through keyring-core. On Android the store finds the app through
+    //! ndk-context, which the app's Tauri shell sets up at start.
     use std::sync::OnceLock;
 
     use super::{SERVICE, keyring_error};
@@ -197,6 +199,8 @@ mod platform {
             let store = apple_native_keyring_store::keychain::Store::new();
             #[cfg(windows)]
             let store = windows_native_keyring_store::Store::new();
+            #[cfg(target_os = "android")]
+            let store = android_native_keyring_store::by_store::store::Store::new();
             // A closure, so that the store becomes the trait object that
             // keyring-core takes.
             #[allow(clippy::redundant_closure)]
@@ -238,13 +242,14 @@ mod platform {
 #[cfg(not(any(
     target_os = "macos",
     windows,
+    target_os = "android",
     all(
         unix,
         not(any(target_os = "macos", target_os = "ios", target_os = "android"))
     )
 )))]
 mod platform {
-    //! Platforms without a keyring backend yet (Android comes in M6).
+    //! Platforms without a keyring backend (iOS and others).
     use super::keyring_error;
     use crate::Result;
 

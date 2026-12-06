@@ -44,6 +44,10 @@ apple-native-keyring-store.workspace = true
 keyring-core.workspace = true
 windows-native-keyring-store.workspace = true
 
+[target.'cfg(target_os = "android")'.dependencies]
+keyring-core.workspace = true
+android-native-keyring-store.workspace = true
+
 [features]
 # TypeScript bindings for the types the API passes through (used by lalia-api).
 ts = ["dep:ts-rs"]

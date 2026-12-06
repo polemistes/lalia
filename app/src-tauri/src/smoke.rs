@@ -10,13 +10,24 @@
 //! and opens the first message. What it saw is written to the file as JSON
 //! and the app exits. `packaging/smoke/selfcheck-smoke.mjs` runs this and
 //! judges the report. Without the variable none of this is active.
+//!
+//! On Android, where an app gets no environment, a file
+//! `smoke-request.json` in the data directory (`{"expect": "50 messages"}`)
+//! does the same; the report goes to `smoke-report.json` next to it. The
+//! request is removed when it is read, so it starts one self-check only.
+//! Only something that can write into the app's own storage can ask for
+//! it (`packaging/smoke/android-smoke.sh` does, through `adb run-as` on a
+//! debug build).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Set when the app was started for a self-check.
 pub struct Smoke {
     report: PathBuf,
     expect: Option<String>,
+    /// Also store a made-up password in the system's keyring and remove it
+    /// again (Android: `{"keyring": true}` in the request).
+    keyring: bool,
 }
 
 impl Smoke {
@@ -27,13 +38,33 @@ impl Smoke {
             expect: std::env::var("LALIA_SMOKE_EXPECT")
                 .ok()
                 .filter(|v| !v.is_empty()),
+            keyring: false,
+        })
+    }
+
+    /// A self-check asked for by a request file in the data directory.
+    pub fn from_request(dir: &Path) -> Option<Smoke> {
+        let request = dir.join("smoke-request.json");
+        let text = std::fs::read_to_string(&request).ok()?;
+        let _ = std::fs::remove_file(&request);
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        Some(Smoke {
+            report: dir.join("smoke-report.json"),
+            expect: v
+                .get("expect")
+                .and_then(|e| e.as_str())
+                .filter(|e| !e.is_empty())
+                .map(String::from),
+            keyring: v.get("keyring").and_then(|k| k.as_bool()) == Some(true),
         })
     }
 
     /// The script that drives the page and reports back.
     pub fn script(&self) -> String {
         let expect = serde_json::to_string(&self.expect).expect("a string or null");
-        SCRIPT.replace("__EXPECT__", &expect)
+        SCRIPT
+            .replace("__EXPECT__", &expect)
+            .replace("__KEYRING__", if self.keyring { "true" } else { "false" })
     }
 
     /// Write the report where the test asked for it: first to a temporary
@@ -50,6 +81,7 @@ const SCRIPT: &str = r#"
 (async () => {
   if (window.top !== window) return;
   const expect = __EXPECT__;
+  const keyring = __KEYRING__;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const until = async (what, f) => {
     const end = Date.now() + 60000;
@@ -84,6 +116,18 @@ const SCRIPT: &str = r#"
         return false;
       });
       report.stage = "reader";
+    }
+    if (keyring) {
+      // A made-up account, never connected to: its password goes to the
+      // keyring and goes again with the account.
+      const ask = async (cmd) => JSON.parse(await window.__TAURI_INTERNALS__.invoke("dispatch", { json: JSON.stringify(cmd) }));
+      const saved = await ask({ cmd: "save_account", args: { name: "Self-check", email: "selfcheck@example.invalid", username: "selfcheck", auth_method: "password", password: "self-check-not-a-secret" } });
+      if (!saved.ok) throw new Error("keyring: " + JSON.stringify(saved.err));
+      report.keyring = saved.ok.data.has_password === true;
+      const gone = await ask({ cmd: "delete_account", args: { id: saved.ok.data.id, dry_run: false } });
+      if (!gone.ok) throw new Error("keyring: " + JSON.stringify(gone.err));
+      if (!report.keyring) throw new Error("keyring: the password was not stored");
+      report.stage = "keyring";
     }
     report.ok = true;
   } catch (e) {

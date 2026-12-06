@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Robert Emil Berge
+#
+# Smoke test of the Android app on an emulator (PLAN.md, M6), through the
+# app's own self-check (app/src-tauri/src/smoke.rs):
+#
+#   packaging/smoke/android-smoke.sh APK LALIA_CLI [SCREENSHOT_DIR]
+#
+# APK must be a debug build, so that `adb run-as` can reach the app's
+# storage. LALIA_CLI is the command line built for this machine. The test:
+# 1. installs the APK and starts it on an empty data directory;
+# 2. puts 50 generated messages, imported here with the command line, into
+#    the app's data directory, with a request for a self-check that also
+#    stores a password in the Android Keystore and removes it;
+# 3. starts the app again and waits for its report: the page loaded, listed
+#    the messages and opened one, and the keystore worked.
+# Only the emulator is touched.
+
+set -euo pipefail
+
+apk=${1:?usage: android-smoke.sh APK LALIA_CLI [SCREENSHOT_DIR]}
+cli=${2:?usage: android-smoke.sh APK LALIA_CLI [SCREENSHOT_DIR]}
+shots=${3:-}
+pkg=io.github.polemistes.lalia
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+fail() {
+  echo "android smoke test failed: $*" >&2
+  adb logcat -d -t 400 | grep -iE "lalia|tauri|rust|webview|chromium|AndroidRuntime" | tail -80 >&2 || true
+  exit 1
+}
+
+start_app() {
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 > /dev/null
+}
+
+shot() {
+  [ -n "$shots" ] || return 0
+  mkdir -p "$shots"
+  adb exec-out screencap -p > "$shots/$1.png"
+}
+
+in_app() {
+  # A command run as the app, in its storage.
+  adb shell "run-as $pkg sh -c '$1'"
+}
+
+"$cli" dev gen-mbox --count 50 --seed 3 --large-every 0 --out "$work/m.mbox" > /dev/null
+imported=$("$cli" --data-dir "$work/data" import "$work/m.mbox" | python3 -c 'import json, sys; print(json.load(sys.stdin)["imported"])')
+if [ "$imported" = 1 ]; then want="1 message"; else want="$imported messages"; fi
+
+adb install -r "$apk" > /dev/null
+adb logcat -c || true
+
+# 1. A first start makes the data directory.
+start_app
+db=""
+for _ in $(seq 120); do
+  db=$(in_app "find . -name lalia.db 2>/dev/null" | tr -d '\r' | head -n 1)
+  [ -n "$db" ] && break
+  sleep 1
+done
+[ -n "$db" ] || fail "the app made no database within 120 s"
+dir=$(dirname "$db")
+echo "data directory (relative to the app's storage): $dir"
+sleep 5
+shot android-first-start
+adb shell am force-stop "$pkg"
+
+# 2. The imported messages and the request for a self-check.
+in_app "rm -rf $dir/* && mkdir -p $dir"
+tar -C "$work/data" -cf - . | adb exec-in "run-as $pkg sh -c 'cd $dir && tar -xf -'"
+echo "{\"expect\": \"$want\", \"keyring\": true}" | adb exec-in "run-as $pkg sh -c 'cat > $dir/smoke-request.json'"
+in_app "ls $dir" | tr -d '\r' | grep -qx lalia.db || fail "the data did not arrive"
+
+# 3. The self-check.
+start_app
+report=""
+for _ in $(seq 180); do
+  report=$(in_app "cat $dir/smoke-report.json 2>/dev/null" | tr -d '\r' || true)
+  [ -n "$report" ] && break
+  sleep 1
+done
+[ -n "$report" ] || fail "no report within 180 s"
+echo "report: $report"
+python3 - "$report" "$want" <<'EOF' || fail "the report is not right"
+import json, sys
+r = json.loads(sys.argv[1])
+want = sys.argv[2]
+problems = []
+if not r.get("ok"):
+    problems.append(f"not ok at stage {r.get('stage')}: {r.get('error')}")
+if r.get("status") != want:
+    problems.append(f"list shows {r.get('status')!r}, expected {want!r}")
+if r.get("opened") is not True:
+    problems.append("no message opened")
+if r.get("keyring") is not True:
+    problems.append("the keystore did not keep the password")
+for p in problems:
+    print(p, file=sys.stderr)
+sys.exit(1 if problems else 0)
+EOF
+
+# For review: the app with the messages, on a phone screen.
+adb shell am force-stop "$pkg"
+start_app
+sleep 8
+shot android-list
+adb shell am force-stop "$pkg"
+echo "android smoke test passed: the app started, showed $want, opened one and used the keystore"
