@@ -26,3 +26,6 @@ packaging/arch/src/
 .vscode/
 .DS_Store
 app/src-tauri/gen/
+
+# Release folders: packages and their index page, kept out of the repository.
+/release/
