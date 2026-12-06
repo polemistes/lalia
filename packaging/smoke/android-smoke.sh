@@ -37,6 +37,17 @@ start_app() {
   adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 > /dev/null
 }
 
+stop_app() {
+  # Stop it and wait until its process is gone, so that nothing it still
+  # writes meets what comes next.
+  adb shell am force-stop "$pkg"
+  for _ in $(seq 20); do
+    adb shell pidof "$pkg" > /dev/null 2>&1 || return 0
+    sleep 1
+  done
+  fail "the app did not stop"
+}
+
 shot() {
   [ -n "$shots" ] || return 0
   mkdir -p "$shots"
@@ -68,13 +79,25 @@ dir=$(dirname "$db")
 echo "data directory (relative to the app's storage): $dir"
 sleep 5
 shot android-first-start
-adb shell am force-stop "$pkg"
+stop_app
 
 # 2. The imported messages and the request for a self-check.
 in_app "rm -rf $dir/* && mkdir -p $dir"
 tar -C "$work/data" -cf - . | adb exec-in "run-as $pkg sh -c 'cd $dir && tar -xf -'"
 echo "{\"expect\": \"$want\", \"keyring\": true}" | adb exec-in "run-as $pkg sh -c 'cat > $dir/smoke-request.json'"
-in_app "ls $dir" | tr -d '\r' | grep -qx lalia.db || fail "the data did not arrive"
+# adb can return before tar on the device has written everything: wait
+# until the database there is as big as here, and the request is there.
+size=$(wc -c < "$work/data/lalia.db" | tr -d ' ')
+arrived=""
+for _ in $(seq 30); do
+  there=$(in_app "wc -c < $dir/lalia.db 2>/dev/null" | tr -d '\r ' || true)
+  if [ "$there" = "$size" ] && in_app "ls $dir" | tr -d '\r' | grep -qx smoke-request.json; then
+    arrived=yes
+    break
+  fi
+  sleep 1
+done
+[ -n "$arrived" ] || fail "the data did not arrive (database: $there of $size bytes)"
 
 # 3. The self-check.
 start_app
@@ -105,9 +128,9 @@ sys.exit(1 if problems else 0)
 EOF
 
 # For review: the app with the messages, on a phone screen.
-adb shell am force-stop "$pkg"
+stop_app
 start_app
 sleep 8
 shot android-list
-adb shell am force-stop "$pkg"
+stop_app
 echo "android smoke test passed: the app started, showed $want, opened one and used the keystore"
