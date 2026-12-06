@@ -44,29 +44,36 @@ fn smoke_report(
 }
 
 /// Show a desktop notification, for new mail: the core decides whether
-/// there is anything to announce, this shows it. Answers whether the
-/// platform has such notifications; where it has not (Android, and during
-/// a self-check, which must not disturb the desktop), the page shows a
-/// notice of its own.
+/// there is anything to announce, this shows it. Answers whether it was
+/// shown; where it was not (Android, a desktop without a notification
+/// service, and during a self-check, which must not disturb the desktop),
+/// the page shows a notice of its own.
 #[tauri::command]
-fn notify(
+async fn notify(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     title: String,
     body: String,
-) -> bool {
+) -> Result<bool, String> {
     if state.smoke.is_some() {
-        return false;
+        return Ok(false);
     }
     #[cfg(desktop)]
     {
-        notify_desktop(app.config().identifier.clone(), title, body);
-        true
+        let identifier = app.config().identifier.clone();
+        // On a thread of its own: talking to the notification service
+        // blocks, and its D-Bus client cannot be started from inside the
+        // async runtime.
+        let shown = tauri::async_runtime::spawn_blocking(move || {
+            std::thread::spawn(move || notify_desktop(&identifier, &title, &body)).join()
+        })
+        .await;
+        Ok(matches!(shown, Ok(Ok(true))))
     }
     #[cfg(not(desktop))]
     {
         let _ = (app, title, body);
-        false
+        Ok(false)
     }
 }
 
@@ -79,45 +86,44 @@ fn plain_markup(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// Whether the notification was handed to the system.
 #[cfg(desktop)]
-fn notify_desktop(identifier: String, title: String, body: String) {
-    // On a thread of its own: talking to the notification service blocks,
-    // and its D-Bus client cannot be started from inside the async runtime.
-    std::thread::spawn(move || {
-        let mut n = notify_rust::Notification::new();
-        n.summary(&title);
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            let _ = &identifier;
-            n.body(&plain_markup(&body))
-                .appname("Lalia")
-                .icon("lalia-app");
+fn notify_desktop(identifier: &str, title: &str, body: &str) -> bool {
+    let mut n = notify_rust::Notification::new();
+    n.summary(title);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = identifier;
+        n.body(&plain_markup(body))
+            .appname("Lalia")
+            .icon("lalia-app");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        n.body(body);
+        // Fails when it is already set, which is fine.
+        let _ = notify_rust::set_application(identifier);
+    }
+    #[cfg(windows)]
+    {
+        n.body(body);
+        // Windows shows a notification under an application id only
+        // for an installed app (the installer registers the id).
+        let installed = std::env::current_exe().ok().is_some_and(|exe| {
+            let dir = exe.parent().map(|d| d.display().to_string());
+            !dir.is_some_and(|d| d.ends_with("\\target\\debug") || d.ends_with("\\target\\release"))
+        });
+        if installed {
+            n.app_id(identifier);
         }
-        #[cfg(target_os = "macos")]
-        {
-            n.body(&body);
-            // Fails when it is already set, which is fine.
-            let _ = notify_rust::set_application(&identifier);
-        }
-        #[cfg(windows)]
-        {
-            n.body(&body);
-            // Windows shows a notification under an application id only
-            // for an installed app (the installer registers the id).
-            let installed = std::env::current_exe().ok().is_some_and(|exe| {
-                let dir = exe.parent().map(|d| d.display().to_string());
-                !dir.is_some_and(|d| {
-                    d.ends_with("\\target\\debug") || d.ends_with("\\target\\release")
-                })
-            });
-            if installed {
-                n.app_id(&identifier);
-            }
-        }
-        if let Err(e) = n.show() {
+    }
+    match n.show() {
+        Ok(_) => true,
+        Err(e) => {
             eprintln!("cannot show a notification: {e}");
+            false
         }
-    });
+    }
 }
 
 /// Open a web or mail link from a message in the system's handler. Only
