@@ -228,5 +228,5 @@ Checklist:
 - [x] M2 Desktop UI
 - [x] M3 Scale and robustness
 - [x] M4 Linux packages
-- [ ] M5 Windows and macOS
+- [x] M5 Windows and macOS
 - [ ] M6 Android
