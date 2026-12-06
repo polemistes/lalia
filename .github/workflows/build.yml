@@ -362,7 +362,12 @@ jobs:
         run: cargo build --release -p lalia-cli
 
       - name: Generate the Android project
-        run: cd app && pnpm tauri android init --ci
+        run: |
+          cd app && pnpm tauri android init --ci
+          # Our activity keeps the page clear of the system bars.
+          activity=src-tauri/gen/android/app/src/main/java/io/github/polemistes/lalia/MainActivity.kt
+          test -f "$activity"
+          cp ../packaging/android/MainActivity.kt "$activity"
 
       - name: Build the debug APK for the emulator
         run: cd app && pnpm tauri android build --ci --debug --apk --target x86_64

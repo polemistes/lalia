@@ -22,7 +22,7 @@ while IFS= read -r -d '' f; do
     fi
 done < <(git ls-files -z --cached --others --exclude-standard -- \
     '*.rs' '*.toml' '*.sql' '*.ts' '*.tsx' '*.js' '*.mjs' '*.css' '*.html' \
-    '*.sh' '*.yml' '*.yaml' '*.in' 'PKGBUILD')
+    '*.sh' '*.yml' '*.yaml' '*.in' '*.kt' 'PKGBUILD')
 
 if [ "$status" -eq 0 ]; then
     echo "licence headers ok"
