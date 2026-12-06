@@ -294,7 +294,9 @@ jobs:
       - name: Install and smoke test (macOS)
         if: runner.os == 'macOS'
         run: |
-          hdiutil attach target/release/bundle/dmg/*.dmg -nobrowse -mountpoint "$RUNNER_TEMP/dmg"
+          # The DMG shows the GPL and asks "Agree Y/N?" before it mounts, as it
+          # does for a user who opens it in Finder.
+          echo Y | PAGER=cat hdiutil attach target/release/bundle/dmg/*.dmg -nobrowse -mountpoint "$RUNNER_TEMP/dmg" > /dev/null
           mkdir "$RUNNER_TEMP/Applications"
           cp -R "$RUNNER_TEMP/dmg/Lalia.app" "$RUNNER_TEMP/Applications/"
           hdiutil detach "$RUNNER_TEMP/dmg"
