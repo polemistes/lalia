@@ -29,3 +29,6 @@ app/src-tauri/gen/
 
 # Release folders: packages and their index page, kept out of the repository.
 /release/
+
+# The Android release signing key and its password. Never commit.
+/signing/
