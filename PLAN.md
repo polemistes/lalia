@@ -234,4 +234,4 @@ Checklist:
 - [x] M3 Scale and robustness
 - [x] M4 Linux packages
 - [x] M5 Windows and macOS
-- [ ] M6 Android
+- [x] M6 Android
