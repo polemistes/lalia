@@ -36,9 +36,16 @@ tauri-plugin-dialog.workspace = true
 
 # Desktop notifications for new mail. Not Tauri's notification plugin: on
 # Linux it pulls in zbus 5 parts that RustSec marks as unmaintained, and
-# notify-rust alone uses the zbus the keyring code already has.
+# notify-rust alone uses the zbus the keyring code already has. It must use
+# it the same way as the keyring code, with zbus's own runtime (feature
+# `z`): with `z-with-tokio` the keyring never answers in the app, and
+# checking mail hangs (tests/keyring.rs).
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 notify-rust.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+tempfile.workspace = true
 
 [features]
 # The built UI is embedded and served from the app (not the dev server).

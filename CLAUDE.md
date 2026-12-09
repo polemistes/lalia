@@ -57,6 +57,7 @@ git diff --exit-code app/src/generated               # generated TypeScript is c
 ```
 
 - Tests that need IMAP start their own Dovecot 2.4 as the current user on 127.0.0.1 (`crates/lalia-testkit/src/dovecot.rs`, config template `tests/dovecot/dovecot.conf.in`). Without `LALIA_REQUIRE_DOVECOT` they skip when Dovecot is missing.
+- The keyring test needs a Secret Service and must not touch the real one: `scripts/with-test-keyring.sh cargo test --release -p lalia-app --test keyring` runs it against a private, empty GNOME Keyring (the `check` workflow does this too). Without the script the test skips.
 - `cargo test` regenerates the TypeScript API types in `app/src/generated/`; commit them with the Rust change.
 - Run the CLI: `cargo run --release -p lalia-cli -- --data-dir .devdata/dev status`. The data directory defaults to `$LALIA_DATA_DIR`, then the platform data directory.
 - Fixtures: `lalia dev gen-mbox --count 10000 --out .devdata/fx.mbox --manifest .devdata/fx.json` (also `gen-maildir`, `gen-thunderbird`). Same seed, same bytes.

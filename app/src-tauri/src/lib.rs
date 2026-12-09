@@ -62,8 +62,8 @@ async fn notify(
     {
         let identifier = app.config().identifier.clone();
         // On a thread of its own: talking to the notification service
-        // blocks, and its D-Bus client cannot be started from inside the
-        // async runtime.
+        // blocks until it has answered, and its D-Bus client must not wait
+        // on a thread of the async runtime.
         let shown = tauri::async_runtime::spawn_blocking(move || {
             std::thread::spawn(move || notify_desktop(&identifier, &title, &body)).join()
         })

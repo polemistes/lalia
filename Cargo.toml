@@ -36,7 +36,8 @@ ammonia = "4"
 tauri = { version = "2.13", features = [] }
 tauri-build = { version = "2.8", features = [] }
 tauri-plugin-dialog = "2.9"
-notify-rust = { version = "4.19", default-features = false, features = ["z-with-tokio"] }
+# "z", not "z-with-tokio": see app/src-tauri/Cargo.toml.
+notify-rust = { version = "4.19", default-features = false, features = ["z"] }
 mail-builder = { version = "2", default-features = false }
 keyring-core = "1"
 secret-service = { version = "6", features = ["crypto-rust"] }

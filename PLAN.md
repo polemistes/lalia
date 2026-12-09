@@ -32,7 +32,7 @@ Lalia is a desktop and mobile email client whose strength is organizing, sorting
 | Passwords and tokens | OS keyring, never in the database or logs: `keyring-core` with the native stores on macOS and Windows, `secret-service` 6 (Secret Service over D-Bus) on Linux. The `keyring` 4 bundle is not used because its Linux store pulls in zbus 5 parts that RustSec marks as unmaintained |
 | TLS | `rustls` with `ring` through `tokio-rustls`; trust roots from the OS plus `webpki-roots`; an account can pin a server certificate by SHA-256 for self-signed servers |
 | App shell | Tauri 2 |
-| Desktop notifications | `notify-rust`, called from the shell. Not Tauri's notification plugin: on Linux it pulls in the zbus 5 parts that RustSec marks as unmaintained, while `notify-rust` alone uses the zbus 6 the keyring code already has |
+| Desktop notifications | `notify-rust`, called from the shell. Not Tauri's notification plugin: on Linux it pulls in the zbus 5 parts that RustSec marks as unmaintained, while `notify-rust` alone uses the zbus 6 the keyring code already has. Both use zbus with its own runtime (`notify-rust` with feature `z`, not `z-with-tokio`): the keyring library cannot work with zbus's `tokio` feature, and one crate turning it on turns it on for the whole app |
 | UI | TypeScript, React, virtualized lists |
 | Types across the boundary | TypeScript types generated from the Rust API types |
 | UI tests | Playwright against the dev bridge |
@@ -240,4 +240,5 @@ Checklist:
 - [x] M5 Windows and macOS
 - [x] M6 Android
 - [x] After the owner's first test (Arch package): every pane resizable, senders bold and unread mail grey in the list, plain Write and filter buttons, the More menu under its button, "Check mail", automatic checks and notifications per account, notifications off per rule
-- [ ] 64-bit ARM: the Arch package built and smoke-tested on Arch Linux ARM; deb, rpm, AppImage and the Windows installer for ARM built and tested by the **build** workflow
+- [x] 64-bit ARM: the Arch package built and smoke-tested on Arch Linux ARM; deb, rpm, AppImage and the Windows installer for ARM built and tested by the **build** workflow
+- [x] After the owner's first test on ARM: "Check mail" in the app never came back, because the notification library had switched zbus to its `tokio` feature, with which the keyring library cannot work. Fixed, with a test of the app's keyring calls against a GNOME Keyring made for the test (`scripts/with-test-keyring.sh`, run by the **check** workflow)

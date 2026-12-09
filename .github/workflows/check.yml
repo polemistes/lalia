@@ -31,7 +31,7 @@ jobs:
       - name: Install packages
         run: |
           pacman -Syu --noconfirm --needed base-devel git rust dovecot \
-            webkit2gtk-4.1 librsvg nodejs pnpm chromium
+            webkit2gtk-4.1 librsvg nodejs pnpm chromium dbus gnome-keyring
           pacman -S --noconfirm --needed cargo-deny || true
           useradd -m builder
 
@@ -73,6 +73,10 @@ jobs:
 
       - name: Tests
         run: runuser -u builder -- env LALIA_REQUIRE_DOVECOT=1 cargo test --release --workspace
+
+      # The app's keyring calls, against a GNOME Keyring made for the test.
+      - name: Keyring inside the app's async runtime
+        run: runuser -u builder -- scripts/with-test-keyring.sh cargo test --release -p lalia-app --test keyring
 
       - name: Generated TypeScript is up to date
         run: |
