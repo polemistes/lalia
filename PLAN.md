@@ -5,7 +5,7 @@ Lalia is a desktop and mobile email client whose strength is organizing, sorting
 - Licence: GPL-3.0-or-later
 - Repository: `github.com/polemistes/lalia` (public)
 - Instructions for coding sessions: [CLAUDE.md](CLAUDE.md)
-- Platforms: Linux (Arch, deb, rpm, AppImage), Windows, macOS, Android. iOS may come later.
+- Platforms: Linux (Arch, deb, rpm, AppImage), Windows, macOS, Android. Linux, Windows and macOS for both x86_64 and 64-bit ARM, Android for phones (arm64 and 32-bit arm). iOS may come later.
 
 ## 1. Principles that make the build efficient
 
@@ -119,10 +119,10 @@ Login is pluggable from the start. Each account has an auth method behind one in
 - Commit after every completed unit of work; push after every milestone and whenever a CI result is needed, so nothing is lost if a session is interrupted.
 - CI has two workflows:
   - **check**: formatting, lints, licence check, core tests, the UI scenarios (Playwright) and the 200,000-message scale check, on Linux. Runs on push.
-  - **build**: packages for deb, rpm, AppImage, Windows, macOS and Android, with tests on each platform and an Android emulator smoke test. Runs on manual trigger and on version tags.
+  - **build**: packages for deb, rpm, AppImage, Windows, macOS and Android, with tests on each platform and an Android emulator smoke test. The desktop packages are built for x86_64 and for 64-bit ARM, each on a GitHub machine of that kind, so nothing is cross-compiled. Runs on manual trigger and on version tags.
 - The repository is public, so CI minutes are not limited. The **build** workflow is still run at milestones and not on every push, because a full run on all platforms is slow.
 - Because the repository is public, everything pushed is visible at once. Copyright lines say `Copyright (C) 2026 Robert Emil Berge`.
-- The Arch package is built locally with `makepkg` from `packaging/arch/PKGBUILD`.
+- The Arch package is built locally with `makepkg` from `packaging/arch/PKGBUILD`, for the machine it is built on: x86_64 on Arch Linux, aarch64 on Arch Linux ARM.
 
 ## 7. Testing on real mail
 
@@ -190,11 +190,12 @@ Check, on the 200,000-mail fixture with a release build (`cargo test --release -
 **M4. Linux packages.** Arch package built locally; deb, rpm and AppImage built by the **build** workflow. Check: the built app starts and passes a smoke test through WebDriver, locally and in CI.
 - Every package installs the desktop app as `lalia-app` and the command line as `lalia`, the latter built without the development bridge. They share one desktop file, `packaging/linux/lalia.desktop`.
 - The smoke test is `packaging/smoke/webdriver-smoke.mjs`: it imports 50 generated messages with the packaged command line, starts the packaged app under WebKitWebDriver on a virtual display, and checks the window title, the sidebar, the message count and that a message opens.
-- Arch: `makepkg` in `packaging/arch` builds the checked-out commit (from `git archive`, so nothing uncommitted or ignored gets in) and keeps the build machine's paths out of the binaries. `packaging/smoke/arch-package.sh` runs the smoke test on the package file without installing it.
+- Arch: `makepkg` in `packaging/arch` builds the checked-out commit (from `git archive`, so nothing uncommitted or ignored gets in) and keeps the build machine's paths out of the binaries. The same PKGBUILD gives an x86_64 package on Arch Linux and an aarch64 package on Arch Linux ARM. `packaging/smoke/arch-package.sh` runs the smoke test on the package file without installing it.
 - deb, rpm and AppImage are built on Ubuntu 22.04, the oldest system GitHub offers, so that they also run on older systems. The deb is then installed and tested on Ubuntu 22.04, 24.04 and 26.04, the rpm on the current Fedora, and the AppImage on Ubuntu 22.04 and 26.04.
+- All of that is done for x86_64 and for 64-bit ARM (arm64 in deb names, aarch64 in rpm and AppImage names), on GitHub's machines of each kind (`ubuntu-22.04` and `ubuntu-22.04-arm`, and so on). The core tests run on both when the packages are built.
 - Tauri's bundler puts its own small GStreamer plugin (`libgsttauriasset.so`, Apache-2.0, downloaded as a binary from the Tauri project) into the deb and rpm. Lalia does not use it and Tauri has no switch for it. The Arch package does not contain it.
 
-**M5. Windows and macOS.** Built and tested by the **build** workflow. Check: core tests and an app start-up smoke test pass on both.
+**M5. Windows and macOS.** Built and tested by the **build** workflow, Windows for x86_64 and for ARM (`windows-11-arm`), macOS for Apple silicon and for Intel. Check: core tests and an app start-up smoke test pass on all four.
 
 **M6. Android.** Phone layouts on the same UI code; APK built by the **build** workflow with an emulator smoke test. Sync of categories, rules, views and contacts between devices through a dedicated folder on the user's own IMAP account, tested between two local instances against Dovecot.
 
@@ -239,3 +240,4 @@ Checklist:
 - [x] M5 Windows and macOS
 - [x] M6 Android
 - [x] After the owner's first test (Arch package): every pane resizable, senders bold and unread mail grey in the list, plain Write and filter buttons, the More menu under its button, "Check mail", automatic checks and notifications per account, notifications off per rule
+- [ ] 64-bit ARM: the Arch package built and smoke-tested on Arch Linux ARM; deb, rpm, AppImage and the Windows installer for ARM built and tested by the **build** workflow

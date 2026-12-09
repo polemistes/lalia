@@ -6,14 +6,14 @@
 # unpack it into a temporary directory, check what is in it, and drive its
 # desktop app through WebDriver on a virtual display.
 #
-#   packaging/smoke/arch-package.sh packaging/arch/lalia-*.pkg.tar.zst
+#   packaging/smoke/arch-package.sh packaging/arch/lalia-*.pkg.tar.*
 #
 # Needs xvfb-run, WebKitWebDriver (part of webkit2gtk-4.1 on Arch) and node.
 # No window appears on the desktop.
 
 set -euo pipefail
 
-pkg=${1:?usage: arch-package.sh PACKAGE.pkg.tar.zst}
+pkg=${1:?usage: arch-package.sh PACKAGE.pkg.tar.zst (or .xz)}
 pkg=$(realpath -- "$pkg")
 here=$(cd "$(dirname "$0")" && pwd)
 

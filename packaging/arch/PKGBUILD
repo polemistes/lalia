@@ -3,11 +3,13 @@
 #
 # Arch Linux package of Lalia, built from the commit that is checked out in
 # this repository (not from the working tree, so nothing uncommitted and
-# nothing git-ignored can get into the package):
+# nothing git-ignored can get into the package). It is built for the machine
+# makepkg runs on: x86_64 on Arch Linux (lalia-*-x86_64.pkg.tar.zst), aarch64
+# on Arch Linux ARM (lalia-*-aarch64.pkg.tar.xz).
 #
 #   cd packaging/arch && makepkg -f
-#   ../smoke/arch-package.sh lalia-*.pkg.tar.zst    # test it without installing
-#   sudo pacman -U lalia-*.pkg.tar.zst
+#   ../smoke/arch-package.sh lalia-*.pkg.tar.*    # test it without installing
+#   sudo pacman -U lalia-*.pkg.tar.*
 #
 # It installs the desktop app (lalia-app) and the command line (lalia, built
 # without the development HTTP bridge).

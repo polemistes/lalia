@@ -19,7 +19,7 @@ playwright-report/
 # Packaging output
 packaging/arch/pkg/
 packaging/arch/src/
-*.pkg.tar.zst
+*.pkg.tar.*
 
 # Editors and OS
 .idea/

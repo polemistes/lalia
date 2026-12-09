@@ -63,6 +63,6 @@ git diff --exit-code app/src/generated               # generated TypeScript is c
 - Test servers by hand: `lalia dev dovecot --fill 1000` and `lalia dev smtp-sink`. Both listen on 127.0.0.1 only. New mail for the test Dovecot: `lalia dev imap-append mail.eml --port P --user U --password PW`.
 - Checking mail: `lalia sync` checks every account, `lalia sync --due` only those whose automatic check is due. The report's `new_mail` is what the app announces.
 - Release tests are much faster than debug ones; use `--release`.
-- Arch package: `(cd packaging/arch && makepkg -f)` builds the commit that is checked out, so commit first. Test it without installing: `packaging/smoke/arch-package.sh packaging/arch/lalia-*.pkg.tar.zst`.
+- Arch package: `(cd packaging/arch && makepkg -f)` builds the commit that is checked out, so commit first. Test it without installing: `packaging/smoke/arch-package.sh packaging/arch/lalia-*.pkg.tar.*`.
 - Smoke test of a built app: `xvfb-run -a node packaging/smoke/webdriver-smoke.mjs target/release/lalia-app target/release/lalia`. It must never open a window on the desktop: the script refuses to run without `DISPLAY` and drops `WAYLAND_DISPLAY`.
 - The `build` workflow: `gh workflow run build.yml --ref main`, then `gh run watch`.

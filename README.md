@@ -26,10 +26,10 @@ Both keep their data in the platform data directory, or in `$LALIA_DATA_DIR` if 
 
 ## Packages
 
-Every package installs the desktop app as `lalia-app` and the command line as `lalia`.
+Every package installs the desktop app as `lalia-app` and the command line as `lalia`. Linux, Windows and macOS packages are made for both x86_64 and 64-bit ARM.
 
-- **Arch Linux:** `cd packaging/arch && makepkg -si` builds and installs the commit that is checked out.
-- **deb, rpm, AppImage:** built by the `build` workflow (Actions, "build", "Run workflow"), which keeps them as artifacts of the run. To build them yourself on Debian or Ubuntu:
+- **Arch Linux and Arch Linux ARM:** `cd packaging/arch && makepkg -si` builds and installs the commit that is checked out, for the machine it is built on.
+- **deb, rpm, AppImage:** built by the `build` workflow (Actions, "build", "Run workflow"), which keeps them as artifacts of the run, `linux-packages-x86_64` and `linux-packages-arm64`. To build them yourself on Debian or Ubuntu, for the machine you build on:
 
   ```sh
   (cd app && pnpm install)
