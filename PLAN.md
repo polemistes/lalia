@@ -43,7 +43,7 @@ Crate versions and maintenance status are checked at the start of the build, and
 ## 3. Repository layout
 
 ```
-crates/lalia-core/   store, index, query, categories, views, import, dedup,
+crates/lalia-core/   store, index, query, boxes, views, import, dedup,
                      attachments, sync, send, contacts, auth
 crates/lalia-api/    command and result types, the dispatch function
 crates/lalia-cli/    CLI over the API, dev HTTP bridge
@@ -66,7 +66,7 @@ packaging/           Arch PKGBUILD, package metadata
 
 **Own mail.** Mail whose sender is one of the user's own addresses: the addresses of the accounts and those listed in Settings.
 
-**Box.** A place received mail is sorted into (called a category before M8). A message is in at most one box. A box owns a list of rules, each a query. Boxes have an order, and so do the rules within a box; for new mail, the first enabled rule that matches, in that order, picks the box. Moving a message by hand, into a box or back to the Inbox, overrides the rules: they never move that message again. Running the rules on existing mail places only mail that is in no box and was never placed by hand; it never moves mail from one box to another. A box can keep its mail in the Inbox until it is read ("Stay in the Inbox until read", off by default). Own mail is sorted too: a rule can match it (`to:board@example.org`), and when no rule matches, a message goes to the box of the message it replies to, so a box holds both sides of a conversation. The built-in box **Junk** comes first, cannot be deleted, and holds mail in a server junk folder or imported from a folder named Junk or Spam (its built-in rule is `role:junk`).
+**Box.** A place received mail is sorted into. A message is in at most one box. A box owns a list of rules, each a query. Boxes have an order, and so do the rules within a box; for new mail, the first enabled rule that matches, in that order, picks the box. Moving a message by hand, into a box or back to the Inbox, overrides the rules: they never move that message again. Running the rules on existing mail places only mail that is in no box and was never placed by hand; it never moves mail from one box to another. A box can keep its mail in the Inbox until it is read ("Stay in the Inbox until read", off by default). Own mail is sorted too: a rule can match it (`to:board@example.org`), and when no rule matches, a message goes to the box of the message it replies to, so a box holds both sides of a conversation. The built-in box **Junk** comes first, cannot be deleted, and holds mail in a server junk folder or imported from a folder named Junk or Spam (its built-in rule is `role:junk`).
 
 **Inbox.** A view, not a folder: all mail from every source that is not own mail, not a draft and in no box, plus unread mail in boxes that keep their mail in the Inbox until read. Mail the user sent only to their own addresses counts as received and is in the Inbox. The Inbox can be very long for someone with much old mail; it is read from the top, newest first.
 
@@ -103,7 +103,7 @@ contact-group:customers duplicate:yes
 The parser produces a syntax tree that compiles to SQL. The UI has a visual builder that reads and writes the same text.
 
 Fields for boxes and the built-in views (from M8):
-- `box:NAME` and `box:none`. `category:` is still read as another name for `box:`, so older saved text and rules from devices not yet updated keep working; it is always printed as `box:`.
+- `box:NAME` and `box:none`. There is no `category:` any more.
 - `in:inbox`, `in:sent`, `in:drafts` and `in:trash`, each meaning the view of that name as defined above.
 - `is:mine`: own mail.
 - `role:inbox|sent|drafts|trash|junk|archive`: mail in a server folder with that role, or imported from a folder of that name (Junk also matches Spam).
@@ -159,11 +159,11 @@ Rules:
 
 Each one is done when its automated checks pass. Progress is recorded in the checklist in section 10.
 
-The owner's fifteen workflows, which the milestone checks refer to by number. Workflows 1 to 3 speak of categories; since M8 these are boxes, and a message goes to one box:
+The owner's fifteen workflows, which the milestone checks refer to by number:
 
-1. Filter new mail: make a filter from any mail in a couple of clicks and put matching mail in one or more categories.
-2. Add a feature of a mail (sender, domain, list, subject, ...) to an existing category.
-3. Choose which mail shows in the inbox until it is read, and after that only in its categories.
+1. Filter new mail: make a filter from any mail in a couple of clicks and put matching mail in a box.
+2. Add a feature of a mail (sender, domain, list, subject, ...) to an existing box.
+3. Choose which mail shows in the inbox until it is read, and after that only in its box.
 4. Move mail between the server and this device in an intuitive way.
 5. See clearly which mail is only on this device and which is still on the server; organizing and sorting work on both, separately or together.
 6. Import mail from other programs (mbox from Thunderbird first, Maildir from Evolution).
@@ -196,7 +196,7 @@ Check: `cargo test` green locally and in CI; generator produces a 10,000-mail mb
 
 Then the real-mail pass from section 7.
 
-**M2. Desktop UI.** Account setup, import wizard, category sidebar, message list, reader, "filter from this mail" dialog, view builder and switcher, layout editor, attachment browser and viewer, address book, compose, bulk action preview, location indicators and move actions, keyboard shortcuts.
+**M2. Desktop UI.** Account setup, import wizard, sidebar of boxes, message list, reader, "filter from this mail" dialog, view builder and switcher, layout editor, attachment browser and viewer, address book, compose, bulk action preview, location indicators and move actions, keyboard shortcuts.
 Check: Playwright scenarios for each of the 15 workflows, with screenshots reviewed.
 
 **M3. Scale and robustness.** 200,000-mail fixture: import time, query time, list scrolling, memory. Malformed-mail corpus must not crash the parser or importer.
@@ -216,7 +216,7 @@ Check, on the 200,000-mail fixture with a release build (`cargo test --release -
 
 **M5. Windows and macOS.** Built and tested by the **build** workflow, Windows for x86_64 and for ARM (`windows-11-arm`), macOS for Apple silicon and for Intel. Check: core tests and an app start-up smoke test pass on all four.
 
-**M6. Android.** Phone layouts on the same UI code; APK built by the **build** workflow with an emulator smoke test. Sync of categories, rules, views and contacts between devices through a dedicated folder on the user's own IMAP account, tested between two local instances against Dovecot.
+**M6. Android.** Phone layouts on the same UI code; APK built by the **build** workflow with an emulator smoke test. Sync of boxes, rules, views and contacts between devices through a dedicated folder on the user's own IMAP account, tested between two local instances against Dovecot.
 
 How the Android app is made and tested:
 - The same UI, with a phone layout below 720 px: one pane at a time, the sidebar as a drawer, the reader over the list, dialogs over the whole screen (Playwright, `app/tests/phone.spec.ts`).
@@ -225,27 +225,26 @@ How the Android app is made and tested:
 
 How the sync between devices works (`device_sync` in the core, `lalia device-sync` on the command line):
 - The user turns it on for one account. That account gets a folder named `Lalia-Settings` (under `INBOX` where the server wants folders there). Mail sync never reads this folder as mail, and it is not shown as a mail folder.
-- The folder holds one message per part: `organizing` (categories, rules, views) and `contacts` (contacts and groups). A message carries the whole state of its part as JSON: every item with its id, its content and the time it was last changed, and a marker for every deleted item.
+- The folder holds one message per part: `organizing` (boxes, rules, views) and `contacts` (contacts and groups). A message carries the whole state of its part as JSON: every item with its id, its content and the time it was last changed, and a marker for every deleted item.
 - A device keeps a copy of what it last agreed with the folder. At sync it compares its tables with that copy to find what changed or was deleted here, reads the messages in the folder, and joins all of it item by item: the newest change wins, and a change at the same second is settled by comparing content, so every device reaches the same result whatever order they sync in. Deletions are changes like any other.
-- After the join: two categories, or two contact groups, with the same name become one (the one with the smaller id stays, and rules and members move to it); rules of a deleted category go with it. If the result differs from what the folder holds, or the folder holds more than one message for a part (two devices wrote at once), the device writes one new message and then removes the old ones.
-- Built-in views are matched by what they are (inbox, attachments, ...) and not by id. Accounts, passwords and mail are not part of this; neither is which mail was put in a category by hand.
-- When rules or categories arrive from another device, the rules are run on the mail that is already here.
+- After the join: two boxes, or two contact groups, with the same name become one (the one with the smaller id stays, and rules and members move to it); rules of a deleted box go with it. If the result differs from what the folder holds, or the folder holds more than one message for a part (two devices wrote at once), the device writes one new message and then removes the old ones.
+- Built-in views are matched by what they are (inbox, attachments, ...) and not by id. Accounts, passwords and mail are not part of this; neither is which mail was put in a box.
+- When rules or boxes arrive from another device, the rules are run on the mail that is already here.
 - It runs at the end of the mail sync of that account. A failure is reported and does not stop mail sync. A message written by a newer format than this program knows is left alone.
 
 **M7. OAuth2 for Gmail and Microsoft.** Not part of this build. Design in section 5.
 
 **M8. The left pane.** After the owner's first look at the UI. The model is in section 4 (Box, Inbox, Sent, Account of a message, Own mail, Address books, Filters). Work in this order, core and command line first, each step committed with its tests.
 
-1. *Boxes in the core.* `categories.rs` becomes `boxes.rs`. Migration `0008`:
-   - Rename the category tables to box tables. A message has one row at most in the membership table (`message_id` is its key), with its source (rule or hand) and rule.
-   - A message in several categories keeps the one in the earliest box, a hand-placed one before one from a rule.
-   - Placing by hand is recorded for each message, so rules leave that message alone afterwards. That covers both "into a box by hand" and "back to the Inbox by hand", which replaces the per-category exclusions. A message that was taken out of a category by hand and is now in no box counts as placed in the Inbox by hand.
-   - The inbox policy becomes `stay_until_read`: `until_read` and `always` become on, `never` becomes off.
-   - Saved views and rules are rewritten from `category:` to `box:`.
+1. *Boxes in the core.* Categories go entirely: `categories.rs` becomes `boxes.rs`, and nothing about categories is kept or converted (nobody has used the program yet). Migration `0008` drops the category tables and creates the box tables:
+   - A message has one row at most in the membership table (`message_id` is its key), with its source (rule or hand) and rule.
+   - Placing by hand is recorded for each message, so rules leave that message alone afterwards, both "into a box by hand" and "back to the Inbox by hand". There are no per-box exclusions.
+   - A box has `stay_until_read` instead of an inbox policy.
    - The built-in Junk box is created with its rule `role:junk`, first in order.
+   - Rules and saved views that use `category:` are deleted by the migration, so none is left that no longer parses.
 
    Rules on new mail: boxes in order, rules in order, the first match wins. If none matches, the box of the replied-to message (In-Reply-To, then References) is used. A run on existing mail places only unplaced mail; its dry run counts per box. Bulk actions `assign`/`unassign` become `move-to-box` and `to-inbox`, still undoable. "Filter from this mail" (`suggest_rules`) targets one box. The type `Box` must not shadow Rust's `Box`: call it `MailBox` (`MailBoxInput` and so on) in Rust and TypeScript.
-2. *Queries.* The new fields of section 4: `box:`, the `category:` alias, `in:inbox`, `in:sent`, `in:drafts`, `is:mine`, `role:` and `account:none`. The Inbox SQL (`INBOX_SQL` in `query/compile.rs`) follows the new definition. Own addresses come from `own_addresses()`, which the compiler needs at compile time. "Sent only to their own addresses" means every To, Cc and Bcc address is an own address. Built-in views (`BUILTIN` in `views.rs`):
+2. *Queries.* The new fields of section 4: `box:`, `in:inbox`, `in:sent`, `in:drafts`, `is:mine`, `role:` and `account:none`. The Inbox SQL (`INBOX_SQL` in `query/compile.rs`) follows the new definition. Own addresses come from `own_addresses()`, which the compiler needs at compile time. "Sent only to their own addresses" means every To, Cc and Bcc address is an own address. Built-in views (`BUILTIN` in `views.rs`):
    - Inbox `in:inbox`
    - Unread `is:unread -is:mine -box:junk`
    - Sent `in:sent`
@@ -273,24 +272,24 @@ How the sync between devices works (`device_sync` in the core, `lalia device-syn
    - `people`: a list of addresses and contact ids.
 
    The core turns it into a query, combined with AND with the view's query and the search text. People are joined with OR, accounts with OR. `run_view`, search and the bulk-action preview take a scope. Counts in the sidebar (unread and total per view and box) do not follow the filters.
-6. *Sync between devices.* The `organizing` part carries boxes. The format goes from 2 to 3. A format-2 message from an older device is read by converting its categories as the migration does. Older programs already leave format 3 alone.
+6. *Sync between devices.* The `organizing` part carries boxes instead of categories, and the format number goes up. A message in an older format is ignored and replaced at the next write, not converted.
 7. *Command line.*
-   - `lalia box …` replaces `lalia category …`, with the same subcommands plus `move` and `to-inbox`.
+   - `lalia box …` replaces `lalia category …` (which is removed), with the same subcommands plus `move` and `to-inbox`.
    - `lalia people list [--sort name|recent] [--search T] [--hidden] [--limit N] [--offset N]`, `lalia people hide|unhide ADDRESS`, and `lalia people add ADDRESS` (into the personal book).
    - The view and search commands get `--location`, `--account` (repeatable, `none` for Imported), `--person ADDRESS` and `--contact ID`, both repeatable.
 8. *API.* Dispatch commands for all of the above. The TypeScript types are regenerated, and the `Scope` type is sent with every list request.
 9. *UI.* The left pane, top to bottom. Every section folds with a chevron and remembers its state in `localStorage`, like the pane sizes.
    - **Mail:** Inbox, Unread, Sent, Drafts, All mail, Attachments, Trash, with unread counts on Inbox, Unread and Drafts. Keep `data-view="inbox"` and `data-view="all"`, which the smoke test uses.
-   - **Boxes:** Junk, then the user's boxes in order, each with its unread and total counts, an edit button and "New box". The category dialog becomes the box dialog, with "Stay in the Inbox until read" as a checkbox.
+   - **Boxes:** Junk, then the user's boxes in order, each with its unread and total counts, an edit button and "New box". `CategoryDialog.tsx` becomes the box dialog, with "Stay in the Inbox until read" as a checkbox.
    - **Views:** the saved views, as now.
    - **Location:** a radio group, Anywhere, Only on the server, Only on this device, Both, with the existing location icons.
    - **Accounts:** a checkbox per account, plus "Imported" when such mail exists. All are ticked by default, and the choice is remembered.
    - **People:** tabs Personal | Collected, a search field, sorting by Name or Recent, and "Show hidden" on Collected. Each row shows name and address, and in Collected a mark when the address is in Personal. Row buttons: "Add to Personal" (opens the contact editor filled in) and "Hide"/"Show". The list is virtualized (`@tanstack/react-virtual`) and pages through `list_addresses`. It fills the height left in the pane and scrolls on its own; the whole pane scrolls only when the sections above take more than the pane. Clicking a row selects only it; Ctrl/Cmd-click or the row's checkbox adds or removes it; Shift-click selects a range. The selection may mix both tabs.
 
-   Above the message list, a bar of chips shows each active filter (a location other than Anywhere, accounts when not all are ticked, each selected person), each with an ×, and "Clear filters". In the message list, unread mail has a red dot before the sender (with the accessible name "Unread"), besides the present styling. Every "category" in the UI becomes "box": toolbar, reader ("Move to box", "Back to Inbox"), filter dialog, bulk dialog and view builder. The phone layout shows the same sections in its drawer and must work at 360 px wide.
+   Above the message list, a bar of chips shows each active filter (a location other than Anywhere, accounts when not all are ticked, each selected person), each with an ×, and "Clear filters". In the message list, unread mail has a red dot before the sender (with the accessible name "Unread"), besides the present styling. The word "category" disappears from the core, the API, the CLI and the UI (toolbar, reader with "Move to box" and "Back to Inbox", filter dialog, bulk dialog, view builder). The phone layout shows the same sections in its drawer and must work at 360 px wide.
 10. *Checks.*
-    - **Core tests:** the Inbox definition (own mail out, mail to oneself in, drafts out, boxed mail out, "until read" kept until read); Sent, Drafts and Unread; Junk from a server junk folder and from an imported Spam folder; one box per message; rule order across boxes; replies following their thread's box; hand placement surviving rule runs both ways; a run on existing mail never moving mail between boxes; the migration from several categories per message (fixture database at migration 0007); `message_accounts` surviving a move to this device and going with its account; `account:none`; the four location values, Both only with an imported copy of server mail; the address list by name and by date, with search, hide, unhide, paging and the Personal mark; filters combined with each built-in view.
-    - **Sync between devices:** formats 2 and 3 against each other, against Dovecot.
+    - **Core tests:** the Inbox definition (own mail out, mail to oneself in, drafts out, boxed mail out, "until read" kept until read); Sent, Drafts and Unread; Junk from a server junk folder and from an imported Spam folder; one box per message; rule order across boxes; replies following their thread's box; hand placement surviving rule runs both ways; a run on existing mail never moving mail between boxes; `message_accounts` surviving a move to this device and going with its account; `account:none`; the four location values, Both only with an imported copy of server mail; the address list by name and by date, with search, hide, unhide, paging and the Personal mark; filters combined with each built-in view.
+    - **Sync between devices:** the existing tests, with boxes, against Dovecot.
     - **CLI tests** for the new commands.
     - **Playwright:** `w01-03-sorting` and `w04-05-locations` rewritten for boxes and the new Location; a new `left-pane.spec.ts` that folds sections, ticks accounts, picks a location, selects people in both tabs (one, several, across tabs), checks the chips and the list contents, hides and shows an address, adds one to Personal, and checks the red dot; `phone.spec.ts` updated. Screenshots of the pane at desktop and phone widths reviewed.
     - **Scale:** `lalia dev bench` gets cases for Inbox, Unread, Sent, one box, Inbox with one person, Inbox with two accounts ticked out of three, and the collected address list in both sorts. All must stay under 300 ms on the 200,000-mail fixture.
