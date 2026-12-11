@@ -107,7 +107,14 @@ try {
   const inbox = await until("the sidebar", () => find(".sidebar [data-view=inbox]"));
   const title = await wd("GET", `/session/${session}/title`);
   if (title !== "Lalia") throw new Error(`window title is "${title}"`);
-  if (!(await text(inbox)).includes("Inbox")) throw new Error("no Inbox in the sidebar");
+  // Not with text(): WebKitWebDriver leaves out names that the pane cuts
+  // with an ellipsis when they are too long, also when they are not.
+  const label = await wd("POST", `/session/${session}/execute/sync`, {
+    script: "return document.querySelector('.sidebar [data-view=inbox]').innerText",
+    args: [],
+  });
+  const shown = await wd("GET", `/session/${session}/element/${inbox}/displayed`);
+  if (!shown || !label.includes("Inbox")) throw new Error("no Inbox in the sidebar");
 
   await wd("POST", `/session/${session}/element/${await find(".sidebar [data-view=all]")}/click`, {});
   const want = `${expected} message${expected === 1 ? "" : "s"}`;
