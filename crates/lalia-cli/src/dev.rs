@@ -355,8 +355,8 @@ pub async fn run(cmd: DevCmd) -> Result<()> {
             }
         }
         DevCmd::Bench { .. } => unreachable!("the bench needs the data directory; main runs it"),
-        #[cfg(feature = "dev-bridge")]
         DevCmd::Organize => unreachable!("needs the data directory; main runs it"),
+        #[cfg(feature = "dev-bridge")]
         DevCmd::Bridge { .. } => unreachable!("the bridge needs the data directory; main runs it"),
     }
     Ok(())
