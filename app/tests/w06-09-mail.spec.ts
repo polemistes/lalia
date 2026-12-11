@@ -8,7 +8,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { count, expect, lalia as laliaBin, listStatus, menu, openApp, rows, search, shot, sidebarCategory, test } from "./fixtures";
+import { count, expect, lalia as laliaBin, listStatus, menu, openApp, rows, search, shot, sidebarBox, test, total as totalOf } from "./fixtures";
 
 function gen(kind: "gen-mbox" | "gen-thunderbird" | "gen-maildir", n: number, seed: number): string {
   const dir = mkdtempSync(join(tmpdir(), "lalia-import-"));
@@ -59,33 +59,33 @@ test.describe("import", () => {
   });
 });
 
-test("7. organize a lot of mail: a view by year, and a whole decade into a category", async ({ page, lalia }) => {
+test("7. organize a lot of mail: a view by year, and a whole decade into a box", async ({ page, lalia }) => {
   const old = await count(lalia, "before:2010-01-01");
   expect(old).toBeGreaterThan(20);
   await openApp(page, lalia);
 
-  // A category for it, made in the sidebar.
-  await page.getByRole("button", { name: "New category" }).click();
-  const cat = page.getByTestId("category-dialog");
-  await cat.getByLabel("Category name").fill("Before 2010");
-  await cat.getByRole("radio", { name: "Never show in the inbox" }).check();
-  await cat.getByRole("button", { name: "Save" }).click();
-  await expect(sidebarCategory(page, "Before 2010")).toBeVisible();
+  // A box for it, made in the sidebar.
+  await page.getByRole("button", { name: "New box" }).click();
+  const made = page.getByTestId("box-dialog");
+  await made.getByLabel("Box name").fill("Before 2010");
+  await expect(made.getByLabel("Stay in the Inbox until read")).not.toBeChecked();
+  await made.getByRole("button", { name: "Save" }).click();
+  await expect(sidebarBox(page, "Before 2010")).toBeVisible();
 
   // All of it in one bulk action, previewed first.
   await page.locator(".sidebar [data-view=all]").click();
   await menu(page, "Bulk actions…");
   const bulk = page.getByTestId("bulk-dialog");
   await bulk.getByLabel("Bulk query").fill("before:2010-01-01");
-  await bulk.getByLabel("Action").selectOption("assign_category");
-  await bulk.getByLabel("Category").selectOption({ label: "Before 2010" });
+  await bulk.getByLabel("Action").selectOption("move_to_box");
+  await bulk.getByLabel("Box").selectOption({ label: "Before 2010" });
   await bulk.getByRole("button", { name: "Preview" }).click();
   await expect(bulk.getByTestId("bulk-outcome")).toContainText(`${old} messages match; would change ${old}`);
   await bulk.getByRole("button", { name: "Do it" }).click();
   await expect(bulk.getByTestId("bulk-outcome")).toContainText(`changed ${old}`);
   await bulk.getByRole("button", { name: "Close", exact: true }).click();
-  await expect(sidebarCategory(page, "Before 2010").locator(".count").last()).toHaveText(String(old));
-  // With "never", it has left the inbox.
+  await expect(totalOf(sidebarBox(page, "Before 2010"))).toHaveText(String(old));
+  // It has left the Inbox.
   await page.locator(".sidebar [data-view=inbox]").click();
   await search(page, "before:2010-01-01");
   await expect(listStatus(page)).toHaveText("0 messages");

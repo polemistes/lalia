@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Emil Berge
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
+import { act } from "../actions";
 import { ask, attachmentUrl, inTauri, thumbUrl } from "../api";
 import type { HeaderAddress } from "../generated/HeaderAddress";
 import type { MessageDetail } from "../generated/MessageDetail";
-import { useStore, type BulkKind } from "../store";
+import type { PlacementSource } from "../generated/PlacementSource";
+import { EVERYTHING, useStore, type BulkKind } from "../store";
 import { formatSize, idsQuery, longDate, type Layout } from "../util";
 import { AsyncButton, Icon, LocationBadge, locationOf } from "./common";
+import { TagMenu } from "./tags";
 
 function addrs(list: HeaderAddress[]) {
   return list.map((a, i) => (
@@ -28,20 +31,31 @@ export function frameDoc(html: string, remote: boolean): string {
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>body{font:14px/1.5 system-ui,sans-serif;margin:12px;color:#222;background:#fff;overflow-wrap:anywhere}img{max-width:100%;height:auto}</style></head><body>${body}</body></html>`;
 }
 
+const SOURCE_TITLE: Record<PlacementSource, string> = {
+  filter: "Put here by a filter",
+  reply: "Here because it answers mail in this box",
+  hand: "Put here by you",
+};
+
 /** One message (workflows 1, 2, 4, 5, 14). */
 export function Reader({ layout }: { layout: Layout }) {
   const s = useStore();
-  const { current, categories, open } = s;
+  const { current, open } = s;
   const [msg, setMsg] = useState<MessageDetail | null>(null);
   const [allowRemote, setAllowRemote] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
+
+  // The message shown. Only opening a message marks it read: showing it
+  // again after a change does not, so that "Mark unread" holds.
+  const opened = useRef<number | null>(null);
 
   useEffect(() => setAllowRemote(false), [current]);
   useEffect(() => {
     let live = true;
     if (current === null) {
       setMsg(null);
+      opened.current = null;
       return;
     }
     ask({ cmd: "read_message", args: { id: current, allow_remote: allowRemote } }, "message")
@@ -49,12 +63,14 @@ export function Reader({ layout }: { layout: Layout }) {
         if (!live) return;
         setMsg(m);
         setError(null);
-        if (!m.is_read) {
+        const opening = opened.current !== m.id;
+        opened.current = m.id;
+        if (opening && !m.is_read) {
           await ask({ cmd: "set_flags", args: { ids: [m.id], read: true } }, "count");
           if (live) {
             setMsg({ ...m, is_read: true });
             s.markSeen(m.id);
-            void s.reloadMeta();
+            s.reloadSoon();
           }
         }
       })
@@ -63,7 +79,7 @@ export function Reader({ layout }: { layout: Layout }) {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [current, allowRemote, reload]);
+  }, [current, allowRemote, reload, s.version]);
 
   const doc = useMemo(() => (msg?.html ? frameDoc(msg.html, msg.remote_allowed || allowRemote) : null), [msg, allowRemote]);
 
@@ -74,10 +90,7 @@ export function Reader({ layout }: { layout: Layout }) {
   const f = new Set(layout.header);
   const state = locationOf(msg.kept, msg.places.length > 0);
   const self = idsQuery([msg.id]);
-  const changed = () => {
-    setReload((r) => r + 1);
-    s.refresh();
-  };
+  const changed = s.refresh;
   const setFlag = async (args: { read?: boolean; flagged?: boolean }) => {
     await s.attempt(() => ask({ cmd: "set_flags", args: { ids: [msg.id], ...args } }, "count"));
     changed();
@@ -88,7 +101,7 @@ export function Reader({ layout }: { layout: Layout }) {
   };
   const bulk = (action: BulkKind) => open({ kind: "bulk", query: self, action, label: "this message" });
   const trash = async () => {
-    const r = await s.attempt(() => ask({ cmd: "bulk", args: { action: { action: msg.trashed ? "restore" : "trash" }, query: self, dry_run: false } }, "bulk"));
+    const r = await s.attempt(() => ask({ cmd: "bulk", args: { action: { action: msg.trashed ? "restore" : "trash" }, query: self, scope: EVERYTHING, dry_run: false } }, "bulk"));
     if (r?.action_id != null) {
       const id = r.action_id;
       s.notify(msg.trashed ? "Restored from the trash" : "Moved to the trash", {
@@ -101,7 +114,6 @@ export function Reader({ layout }: { layout: Layout }) {
     s.setCurrent(null);
     s.refresh();
   };
-  const inCats = new Set(msg.categories.map((c) => c.category_id));
 
   return (
     <section className="reader" data-testid="reader" aria-label="Message">
@@ -116,8 +128,9 @@ export function Reader({ layout }: { layout: Layout }) {
           Forward
         </button>
         <button onClick={() => open({ kind: "filter", messageId: msg.id })} title="Make a filter from this mail (l)">
-          Filter mail like this…
+          Filter from this mail…
         </button>
+        <TagMenu ids={[msg.id]} current={msg.tags.map((t) => t.id)} onChanged={changed} />
         <AsyncButton onClick={() => setFlag({ flagged: !msg.is_flagged })} title="Flag (s)">
           {msg.is_flagged ? "Unflag" : "Flag"}
         </AsyncButton>
@@ -203,17 +216,51 @@ export function Reader({ layout }: { layout: Layout }) {
               </dd>
             </>
           )}
-          {f.has("categories") && (
+          {f.has("box") && (
             <>
-              <dt>Categories</dt>
-              <dd className="cats" data-testid="message-categories">
-                {msg.categories.map((c) => (
-                  <span key={c.category_id} className={`chip chip-${c.source}`} title={c.source === "rule" ? "Put here by a rule" : "Put here by hand"}>
-                    {c.name}
+              <dt>Box</dt>
+              <dd className="marks" data-testid="message-box">
+                {msg.box && (
+                  <span className="chip plain" title={SOURCE_TITLE[msg.box.source]}>
+                    <span className="swatch" style={{ background: s.boxes.find((b) => b.id === msg.box?.box_id)?.color ?? "var(--muted)" }} /> {msg.box.name}
+                  </span>
+                )}
+                <select
+                  aria-label="Move to box"
+                  value=""
+                  onChange={(e) => {
+                    const b = s.boxes.find((x) => x.id === e.target.value);
+                    if (b) void act(s, [msg.id], { action: "move_to_box", box: b.id }, () => `Moved to ${b.name}`);
+                  }}
+                >
+                  <option value="">Move to box…</option>
+                  {s.boxes
+                    .filter((b) => b.id !== msg.box?.box_id)
+                    .map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                </select>
+                {msg.box && (
+                  <button className="link" onClick={() => void act(s, [msg.id], { action: "to_inbox" }, () => "Back in the Inbox")}>
+                    Back to Inbox
+                  </button>
+                )}
+              </dd>
+            </>
+          )}
+          {f.has("tags") && msg.tags.length > 0 && (
+            <>
+              <dt>Tags</dt>
+              <dd className="marks" data-testid="message-tags">
+                {msg.tags.map((t) => (
+                  <span key={t.id} className="chip" style={{ "--c": t.color ?? "var(--muted)" } as React.CSSProperties}>
+                    <span className="tag-mark" style={{ background: t.color ?? "var(--muted)" }} /> {t.name}
                     <button
-                      aria-label={`Remove from ${c.name}`}
+                      aria-label={`Remove tag ${t.name}`}
                       onClick={async () => {
-                        await s.attempt(() => ask({ cmd: "unassign_category", args: { category: c.category_id, message_ids: [msg.id] } }, "count"));
+                        await s.attempt(() => ask({ cmd: "untag_messages", args: { tag: t.id, message_ids: [msg.id] } }, "count"));
                         changed();
                       }}
                     >
@@ -221,25 +268,6 @@ export function Reader({ layout }: { layout: Layout }) {
                     </button>
                   </span>
                 ))}
-                <select
-                  aria-label="Add to category"
-                  value=""
-                  onChange={async (e) => {
-                    const id = e.target.value;
-                    if (!id) return;
-                    await s.attempt(() => ask({ cmd: "assign_category", args: { category: id, message_ids: [msg.id] } }, "count"));
-                    changed();
-                  }}
-                >
-                  <option value="">+ Category</option>
-                  {categories
-                    .filter((c) => !inCats.has(c.id))
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                </select>
               </dd>
             </>
           )}

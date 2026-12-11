@@ -40,8 +40,8 @@ function Thumb({ a }: { a: AttachmentRow }) {
 
 /** Attachments as a thumbnail grid, in groups (workflows 11-13). */
 export function AttachmentGrid({ query, grouping, filterForMail }: { query: string | null; grouping: string | null; filterForMail: string }) {
-  const { version, open, setCurrent } = useStore();
-  const res = useResults<AttachmentRow>(query, "attachments", version);
+  const { scope, version, open, setCurrent } = useStore();
+  const res = useResults<AttachmentRow>(query, scope, "attachments", version);
   const scroller = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
   useEffect(() => {
@@ -109,7 +109,7 @@ export function AttachmentGrid({ query, grouping, filterForMail }: { query: stri
       <div className="list-status">
         {res.error ? <span className="error">{res.error}</span> : plural(res.total, "attachment")}
         {res.total > 0 && (
-          <button className="link" onClick={() => open({ kind: "bulk", query: filterForMail, label: "mail with these attachments" })}>
+          <button className="link" onClick={() => open({ kind: "bulk", query: filterForMail, scope, label: "mail with these attachments" })}>
             Act on the mail with these attachments…
           </button>
         )}

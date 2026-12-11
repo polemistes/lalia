@@ -7,7 +7,7 @@
 
 import type { Page } from "@playwright/test";
 
-import { expect, menu, openApp, rows, shot, test } from "./fixtures";
+import { count, expect, listStatus, menu, openApp, rows, shot, sidebarLocation, sidebarTag, test } from "./fixtures";
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
@@ -30,7 +30,7 @@ test("phone: list, drawer, reader and back", async ({ page, lalia }) => {
   await shot(page, "phone-list");
 
   // The drawer opens from the menu button and closes when a view is chosen.
-  await page.getByRole("button", { name: "Views, categories and places" }).tap();
+  await page.getByRole("button", { name: "Boxes, views and people" }).tap();
   await expect(sidebar.locator("[data-view=all]")).toBeInViewport({ ratio: 1 });
   await expect.poll(() => sidebar.evaluate((e) => e.getBoundingClientRect().left)).toBe(0);
   await shot(page, "phone-drawer");
@@ -39,7 +39,7 @@ test("phone: list, drawer, reader and back", async ({ page, lalia }) => {
   await expect(sidebar).not.toBeInViewport();
 
   // The drawer also closes on a tap beside it.
-  await page.getByRole("button", { name: "Views, categories and places" }).tap();
+  await page.getByRole("button", { name: "Boxes, views and people" }).tap();
   await expect(sidebar.locator("[data-view=all]")).toBeInViewport();
   await page.locator(".drawer-backdrop").click({ position: { x: 370, y: 400 } });
   await expect(sidebar).not.toBeInViewport();
@@ -87,4 +87,84 @@ test("phone: dialogs fill the screen", async ({ page, lalia }) => {
   expect((await compose.boundingBox())?.width).toBe(390);
   await fitsWidth(page);
   await shot(page, "phone-compose");
+});
+
+test.describe("sorted mail on the narrowest phone", () => {
+  test.use({ organized: true, viewport: { width: 360, height: 740 } });
+
+  test("phone: the left pane in the drawer narrows the list without closing", async ({ page, lalia }) => {
+    await openApp(page, lalia);
+    const sidebar = page.locator(".sidebar");
+    const drawer = page.getByRole("button", { name: "Boxes, views and people" });
+    const close = page.getByRole("button", { name: "Close the menu" });
+    await drawer.tap();
+    await expect.poll(() => sidebar.evaluate((e) => e.getBoundingClientRect().left)).toBe(0);
+    for (const name of ["Mail", "Boxes", "Tags", "Views", "Location", "Accounts", "People"]) {
+      await page.locator(".sidebar > section > h3").getByRole("button", { name, exact: true }).scrollIntoViewIfNeeded();
+    }
+    await shot(page, "phone-drawer-people");
+    // Nothing in the drawer sticks out of it.
+    expect(await sidebar.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+
+    // A tag, with its checkbox one more, a location and an account.
+    await sidebarTag(page, "Travel").tap();
+    await page.getByRole("checkbox", { name: "Show only mail tagged To answer" }).tap();
+    await sidebarLocation(page, "device_only").tap();
+    await page.locator(".sidebar [data-account=Work]").tap();
+    await expect(page.locator(".sidebar [data-account=Work]")).toBeInViewport();
+    await shot(page, "phone-drawer-tags");
+    await close.tap();
+    await expect(sidebar).not.toBeInViewport();
+    await expect(page.getByTestId("show-only").locator(".chip")).toHaveCount(4);
+    const tags = (await lalia.api({ cmd: "list_tags" })).filter((t: { name: string }) => ["Travel", "To answer"].includes(t.name)).map((t: { id: string }) => t.id);
+    const accounts = (await lalia.api({ cmd: "list_accounts" })).filter((a: { name: string }) => a.name !== "Work").map((a: { id: string }) => a.id);
+    const n = await count(lalia, "in:inbox", { location: "device_only", tags, accounts: [...accounts, "none"] });
+    expect(n).toBeGreaterThan(0);
+    await expect(listStatus(page)).toHaveText(`${n} message${n === 1 ? "" : "s"}`);
+    await fitsWidth(page);
+    await shot(page, "phone-show-only");
+    await page.getByRole("button", { name: "Show all" }).tap();
+
+    // A person, by tapping their name; buttons are there without hovering.
+    await drawer.tap();
+    await page.getByRole("tab", { name: "Collected" }).tap();
+    const person = page.locator(".people-list .person").first();
+    await expect(person.getByRole("button", { name: /^Hide / })).toBeVisible();
+    const address = (await person.getAttribute("data-person"))!;
+    await person.getByRole("button").first().tap();
+    await close.tap();
+    const mine = await count(lalia, "in:inbox", { people: [address] });
+    await expect(listStatus(page)).toHaveText(`${mine} message${mine === 1 ? "" : "s"}`);
+    await page.getByRole("button", { name: "Show all" }).tap();
+
+    // Tagging from the reader; the menu stays on the screen.
+    await rows(page).first().tap();
+    const reader = page.getByTestId("reader");
+    await reader.getByRole("button", { name: "Tag", exact: true }).tap();
+    const items = page.getByRole("menu", { name: "Tag", exact: true });
+    const box = (await items.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(360);
+    await items.getByRole("menuitemcheckbox", { name: "Later" }).tap();
+    await expect(reader.getByTestId("message-tags")).toContainText("Later");
+    await shot(page, "phone-tag-menu");
+    await page.keyboard.press("Escape");
+    await fitsWidth(page);
+
+    // The filter window and the list of filters.
+    await page.getByRole("button", { name: "Back to the list" }).tap();
+    await menu(page, "Filters…");
+    const all = page.getByTestId("filters-dialog");
+    await expect(all.locator("[data-filter]").last()).toBeInViewport();
+    await fitsWidth(page);
+    expect(await all.locator(".modal-body").evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+    await expect(all.getByRole("button", { name: "Run on existing mail" })).toBeInViewport({ ratio: 1 });
+    await shot(page, "phone-filters");
+    await all.getByRole("button", { name: "New filter…" }).tap();
+    const dlg = page.getByTestId("filter-dialog");
+    await dlg.getByLabel("Put in box").selectOption({ label: "A new box…" });
+    await expect(dlg.getByRole("button", { name: "Save filter" })).toBeInViewport();
+    expect(await dlg.locator(".modal-body").evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+    await shot(page, "phone-filter");
+  });
 });

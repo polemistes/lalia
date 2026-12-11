@@ -8,7 +8,8 @@ import type { BulkAction } from "../generated/BulkAction";
 import type { BulkRecord } from "../generated/BulkRecord";
 import type { Command } from "../generated/Command";
 import type { Folder } from "../generated/Folder";
-import { useStore, type BulkKind } from "../store";
+import type { Scope } from "../generated/Scope";
+import { EVERYTHING, useStore, type BulkKind } from "../store";
 import { formatSize, plural, shortDate } from "../util";
 import { AsyncButton, Field, Modal } from "./common";
 
@@ -19,8 +20,10 @@ export const ACTION_LABEL: Record<BulkKind, string> = {
   mark_unread: "Mark unread",
   flag: "Flag",
   unflag: "Remove flag",
-  assign_category: "Put in category",
-  unassign_category: "Take out of category",
+  move_to_box: "Move to box",
+  to_inbox: "Move back to the Inbox",
+  add_tag: "Add tag",
+  remove_tag: "Remove tag",
   move_to_device: "Keep on this device only (remove from server)",
   move_to_server: "Put on a server folder",
   move_on_server: "Move to another server folder",
@@ -36,16 +39,19 @@ interface Outcome {
   nothing: boolean;
 }
 
-function describe(a: BulkAction): string {
-  return ACTION_LABEL[a.action as BulkKind] ?? a.action;
-}
 
 /** Preview, run and undo an action on the mail a query selects (workflows 4, 7, 9). */
-export function BulkDialog({ query: initial, action: initialAction, label }: { query: string; action?: BulkKind; label?: string }) {
+export function BulkDialog({ query: initial, scope: shown, action: initialAction, label }: { query: string; scope?: Scope; action?: BulkKind; label?: string }) {
   const s = useStore();
+  // "Show only" narrows this too, so that nothing out of sight is changed,
+  // until the user lets it go.
+  const narrowed = !!shown && JSON.stringify(shown) !== JSON.stringify(EVERYTHING);
+  const [narrow, setNarrow] = useState(narrowed);
+  const scope = shown && narrow ? shown : EVERYTHING;
   const [query, setQuery] = useState(initial);
   const [action, setAction] = useState<BulkKind>(initialAction ?? "trash");
-  const [category, setCategory] = useState(s.categories[0]?.id ?? "");
+  const [box, setBox] = useState((s.boxes.find((b) => !b.builtin) ?? s.boxes[0])?.id ?? "");
+  const [tag, setTag] = useState(s.tags[0]?.id ?? "");
   const [account, setAccount] = useState(s.accounts[0]?.id ?? "");
   const [folders, setFolders] = useState<Folder[]>([]);
   const [folder, setFolder] = useState("");
@@ -66,27 +72,29 @@ export function BulkDialog({ query: initial, action: initialAction, label }: { q
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [account]);
-  useEffect(() => setOutcome(null), [query, action, category, account, folder]);
+  useEffect(() => setOutcome(null), [query, narrow, action, box, tag, account, folder]);
 
-  const needsCategory = action === "assign_category" || action === "unassign_category";
+  const needsTag = action === "add_tag" || action === "remove_tag";
   const needsFolder = action === "move_to_server" || action === "move_on_server";
-  const ready = query.trim() !== "" && (!needsCategory || !!category) && (!needsFolder || (!!account && !!folder));
+  const ready = query.trim() !== "" && (action !== "move_to_box" || !!box) && (!needsTag || !!tag) && (!needsFolder || (!!account && !!folder));
 
   const command = (dry_run: boolean): Command => {
     switch (action) {
       case "move_to_device":
-        return { cmd: "move_to_device", args: { query, dry_run } };
+        return { cmd: "move_to_device", args: { query, scope, dry_run } };
       case "delete_from_server":
-        return { cmd: "delete_from_server", args: { query, dry_run } };
+        return { cmd: "delete_from_server", args: { query, scope, dry_run } };
       case "move_to_server":
-        return { cmd: "move_to_server", args: { query, account, folder, dry_run } };
+        return { cmd: "move_to_server", args: { query, scope, account, folder, dry_run } };
       case "move_on_server":
-        return { cmd: "move_on_server", args: { query, account, folder, dry_run } };
-      case "assign_category":
-      case "unassign_category":
-        return { cmd: "bulk", args: { action: { action, category }, query, dry_run } };
+        return { cmd: "move_on_server", args: { query, scope, account, folder, dry_run } };
+      case "move_to_box":
+        return { cmd: "bulk", args: { action: { action, box }, query, scope, dry_run } };
+      case "add_tag":
+      case "remove_tag":
+        return { cmd: "bulk", args: { action: { action, tag }, query, scope, dry_run } };
       default:
-        return { cmd: "bulk", args: { action: { action } as BulkAction, query, dry_run } };
+        return { cmd: "bulk", args: { action: { action } as BulkAction, query, scope, dry_run } };
     }
   };
 
@@ -117,6 +125,12 @@ export function BulkDialog({ query: initial, action: initialAction, label }: { q
         void loadLog();
       }
     });
+  };
+
+  const describe = (a: BulkAction): string => {
+    const label = ACTION_LABEL[a.action as BulkKind] ?? a.action;
+    const name = a.action === "move_to_box" ? s.boxes.find((b) => b.id === a.box)?.name : a.action === "add_tag" || a.action === "remove_tag" ? s.tags.find((t) => t.id === a.tag)?.name : undefined;
+    return name ? `${label}: ${name}` : label;
   };
 
   const undo = async (id: number) => {
@@ -151,6 +165,11 @@ export function BulkDialog({ query: initial, action: initialAction, label }: { q
       <Field label="Mail (query)">
         <input value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Bulk query" spellCheck={false} />
       </Field>
+      {narrowed && (
+        <label className="check">
+          <input type="checkbox" checked={narrow} onChange={(e) => setNarrow(e.target.checked)} /> Only the mail shown now ("Show only" is on)
+        </label>
+      )}
       <div className="cols">
         <Field label="Action">
           <select value={action} onChange={(e) => setAction(e.target.value as BulkKind)} aria-label="Action">
@@ -163,17 +182,31 @@ export function BulkDialog({ query: initial, action: initialAction, label }: { q
               ))}
           </select>
         </Field>
-        {needsCategory && (
-          <Field label="Category">
-            <select value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Category">
-              {s.categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
+        {action === "move_to_box" && (
+          <Field label="Box">
+            <select value={box} onChange={(e) => setBox(e.target.value)} aria-label="Box">
+              {s.boxes.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
                 </option>
               ))}
             </select>
           </Field>
         )}
+        {needsTag &&
+          (s.tags.length ? (
+            <Field label="Tag">
+              <select value={tag} onChange={(e) => setTag(e.target.value)} aria-label="Tag">
+                {s.tags.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          ) : (
+            <p className="muted">There are no tags yet. Make one in the left pane.</p>
+          ))}
         {needsFolder && (
           <>
             <Field label="Account">

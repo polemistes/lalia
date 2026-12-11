@@ -13,7 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-import { test as base, expect, type Page } from "@playwright/test";
+import { test as base, expect, type Locator, type Page } from "@playwright/test";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const root = resolve(here, "../..");
@@ -22,9 +22,13 @@ const dist = join(root, "app/dist");
 const work = join(root, ".devdata/e2e");
 export const shots = join(root, ".devdata/e2e/shots");
 
-/** The base data directory: a generated mailbox of `count` messages, imported once per run. */
-export function baseData(count = 400): string {
-  const dir = join(work, `base-${count}`);
+/**
+ * The base data directory: a generated mailbox of `count` messages,
+ * imported once per run. `organized`: with accounts (without servers),
+ * boxes, filters and tags, as `lalia dev organize` makes them.
+ */
+export function baseData(count = 400, organized = false): string {
+  const dir = join(work, `base-${count}${organized ? "-organized" : ""}`);
   if (existsSync(join(dir, "ready"))) return dir;
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
@@ -36,6 +40,7 @@ export function baseData(count = 400): string {
   };
   run(["dev", "gen-mbox", "--count", String(count), "--seed", "7", "--large-every", "0", "--out", mbox]);
   run(["--data-dir", join(dir, "data"), "import", mbox]);
+  if (organized) run(["--data-dir", join(dir, "data"), "dev", "organize"]);
   writeFileSync(join(dir, "ready"), "");
   return dir;
 }
@@ -81,20 +86,22 @@ export interface Lalia {
   smtp: () => Promise<{ port: number; delivered: () => string[] }>;
 }
 
-export const test = base.extend<{ lalia: Lalia; fresh: boolean; count: number; scaleData: string | null }>({
+export const test = base.extend<{ lalia: Lalia; fresh: boolean; organized: boolean; count: number; scaleData: string | null }>({
   fresh: [false, { option: true }],
+  /** Start from mail that is sorted into boxes, with accounts and tags. */
+  organized: [false, { option: true }],
   count: [400, { option: true }],
   /** A large data directory to use instead of the base data: its database
    * is copied and its message store linked, which is too big to copy. */
   scaleData: [null, { option: true }],
-  lalia: async ({ fresh, count, scaleData }, use, info) => {
+  lalia: async ({ fresh, organized, count, scaleData }, use, info) => {
     const dir = mkdtempSync(join(tmpdir(), "lalia-e2e-"));
     const dataDir = join(dir, "data");
     if (scaleData) {
       mkdirSync(dataDir);
       for (const f of ["lalia.db", "lalia.db-wal", "lalia.db-shm"]) if (existsSync(join(scaleData, f))) cpSync(join(scaleData, f), join(dataDir, f));
       for (const d of ["messages", "thumbnails"]) if (existsSync(join(scaleData, d))) symlinkSync(join(scaleData, d), join(dataDir, d));
-    } else if (!fresh) cpSync(join(baseData(count), "data"), dataDir, { recursive: true });
+    } else if (!fresh) cpSync(join(baseData(count, organized), "data"), dataDir, { recursive: true });
     const env = { LALIA_TEST_SECRETS_FILE: join(dir, "secrets.json") };
     const bridge = await startAndWait(lalia, ["--data-dir", dataDir, "dev", "bridge", "--static", dist], /^bridge (\S+) token (\S+)$/, env);
     const url = bridge.match[1];
@@ -165,12 +172,22 @@ export async function menu(page: Page, item: string | RegExp) {
   await page.getByRole("menu", { name: "More" }).getByRole("menuitem", { name: item }).click();
 }
 
-/** A category in the sidebar. */
-export const sidebarCategory = (page: Page, name: string) => page.locator(`.sidebar [data-category="${name}"]`);
+/** A box in the sidebar. */
+export const sidebarBox = (page: Page, name: string) => page.locator(`.sidebar [data-box="${name}"]`);
+
+/** A tag in the sidebar. */
+export const sidebarTag = (page: Page, name: string) => page.locator(`.sidebar [data-tag="${name}"]`);
+
+/** A location in the sidebar: `anywhere`, `server_only`, `device_only` or `both`. */
+export const sidebarLocation = (page: Page, where: string) => page.locator(`.sidebar [data-location-filter=${where}]`);
+
+/** The number at the end of a row of the sidebar: how much mail there is in all. */
+export const total = (row: Locator) => row.locator(".count").last();
 
 /** Count messages matching a query, through the API. */
-export async function count(l: Lalia, query: string): Promise<number> {
-  return (await l.api({ cmd: "search", args: { query, target: "messages", limit: 0 } })).total;
+export async function count(l: Lalia, query: string, scope?: object): Promise<number> {
+  const all = { location: "anywhere", accounts: [], people: [], tags: [] };
+  return (await l.api({ cmd: "search", args: { query, target: "messages", limit: 0, scope: { ...all, ...scope } } })).total;
 }
 
 /** Write a small mbox with these messages (headers and body as text) and return its path. */

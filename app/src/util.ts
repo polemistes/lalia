@@ -10,7 +10,7 @@ export function q(value: string): string {
 
 /** A query that selects exactly these messages. */
 export function idsQuery(ids: number[]): string {
-  return ids.map((id) => `id:${id}`).join(" OR ");
+  return `id:${ids.join(",")}`;
 }
 
 /** Combine filter texts with AND; empty parts are left out. */
@@ -48,7 +48,7 @@ export function longDate(unix: number): string {
 
 export type Mode = "list" | "table" | "conversation" | "grid";
 export type Column = "flags" | "from" | "subject" | "date" | "size" | "location" | "attachments" | "list";
-export type HeaderField = "from" | "to" | "cc" | "date" | "subject" | "list" | "message_id" | "location" | "categories" | "all_headers";
+export type HeaderField = "from" | "to" | "cc" | "date" | "subject" | "list" | "message_id" | "location" | "box" | "tags" | "all_headers";
 export type ReaderPos = "right" | "bottom" | "off";
 
 export interface Layout {
@@ -60,7 +60,7 @@ export interface Layout {
 }
 
 export const ALL_COLUMNS: Column[] = ["flags", "from", "subject", "date", "size", "location", "attachments", "list"];
-export const ALL_HEADER_FIELDS: HeaderField[] = ["from", "to", "cc", "date", "subject", "list", "message_id", "location", "categories", "all_headers"];
+export const ALL_HEADER_FIELDS: HeaderField[] = ["from", "to", "cc", "date", "subject", "list", "message_id", "location", "box", "tags", "all_headers"];
 
 export const COLUMN_LABEL: Record<Column, string> = {
   flags: "Flags",
@@ -82,7 +82,8 @@ export const HEADER_LABEL: Record<HeaderField, string> = {
   list: "Mailing list",
   message_id: "Message-ID",
   location: "Location",
-  categories: "Categories",
+  box: "Box",
+  tags: "Tags",
   all_headers: "All header fields",
 };
 
@@ -100,16 +101,19 @@ export function layoutOf(view: View | undefined): Layout {
   return {
     mode: l.mode ?? (grid ? "grid" : "list"),
     columns: l.columns ?? ["flags", "from", "subject", "date", "size", "location"],
-    header: l.header ?? ["from", "to", "cc", "date", "subject", "location", "categories"],
+    header: l.header ?? ["from", "to", "cc", "date", "subject", "location", "box", "tags"],
     reader: l.reader ?? "right",
     density: l.density ?? "normal",
   };
 }
 
-export const GROUPINGS = ["none", "year", "month", "day", "sender", "domain", "list", "thread", "category"];
+export const GROUPINGS = ["none", "year", "month", "day", "sender", "domain", "list", "thread", "box"];
 export const ATTACHMENT_GROUPINGS = [...GROUPINGS, "type"];
 export const SORTS = ["date-desc", "date", "size-desc", "size", "from", "subject", "attachment-size-desc", "attachment-size"];
 export const ATTACHMENT_SORTS = ["date-desc", "date", "size-desc", "size", "name", "type", "from"];
+
+/** Colours offered for boxes and tags. */
+export const COLORS = ["#4f7cff", "#2e9e6a", "#d08a1f", "#c4453a", "#8e5bd6", "#2a9cb3", "#7a7f87"];
 
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n.toLocaleString()} ${n === 1 ? one : many}`;

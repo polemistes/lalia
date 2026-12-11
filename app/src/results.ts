@@ -10,6 +10,7 @@ import { ask } from "./api";
 import type { AttachmentRow } from "./generated/AttachmentRow";
 import type { GroupCount } from "./generated/GroupCount";
 import type { MessageRow } from "./generated/MessageRow";
+import type { Scope } from "./generated/Scope";
 import type { SearchTarget } from "./generated/SearchTarget";
 
 const PAGE = 200;
@@ -34,7 +35,9 @@ export function fullQuery(filter: string, group: string | null, sort: string | n
   return parts.filter(Boolean).join(" ");
 }
 
-export function useResults<R extends MessageRow | AttachmentRow>(query: string | null, target: SearchTarget, version: number): Results<R> {
+export function useResults<R extends MessageRow | AttachmentRow>(query: string | null, scope: Scope, target: SearchTarget, version: number): Results<R> {
+  // Compared by what it says: the same scope may come as a new object.
+  const only = JSON.stringify(scope);
   const [total, setTotal] = useState(0);
   const [groups, setGroups] = useState<GroupCount[]>([]);
   const [loading, setLoading] = useState(false);
@@ -55,7 +58,7 @@ export function useResults<R extends MessageRow | AttachmentRow>(query: string |
       try {
         // Only the first page counts the total and the groups: on a lot of
         // mail, counting is most of the cost of a page.
-        const r = await ask({ cmd: "search", args: { query, target, offset: page * PAGE, limit: PAGE, counts: page === 0 } }, "search");
+        const r = await ask({ cmd: "search", args: { query, scope: JSON.parse(only) as Scope, target, offset: page * PAGE, limit: PAGE, counts: page === 0 } }, "search");
         if (gen !== generation.current) return;
         pages.current.set(page, (target === "attachments" ? r.attachments : r.messages) as R[]);
         fresh.current.add(page);
@@ -85,7 +88,7 @@ export function useResults<R extends MessageRow | AttachmentRow>(query: string |
         }
       }
     },
-    [query, target],
+    [query, only, target],
   );
   const totalRef = useRef(0);
 
@@ -96,7 +99,7 @@ export function useResults<R extends MessageRow | AttachmentRow>(query: string |
     wanted.current = [0, 1];
     setTotal(0);
     setGroups([]);
-  }, [query, target]);
+  }, [query, only, target]);
 
   useEffect(() => {
     generation.current += 1;
@@ -109,7 +112,7 @@ export function useResults<R extends MessageRow | AttachmentRow>(query: string |
       const [a, b] = wanted.current;
       for (let p = Math.floor(a / PAGE); p <= Math.floor(Math.max(a, b - 1) / PAGE); p++) void load(p, gen);
     });
-  }, [query, target, version, load]);
+  }, [query, only, target, version, load]);
 
   const row = useCallback((i: number) => pages.current.get(Math.floor(i / PAGE))?.[i % PAGE], []);
   const want = useCallback(

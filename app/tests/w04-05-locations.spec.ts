@@ -5,7 +5,7 @@
 
 import type { Page } from "@playwright/test";
 
-import { count, expect, listStatus, menu, openApp, rows, search, shot, test, type Lalia } from "./fixtures";
+import { count, expect, listStatus, menu, openApp, rows, search, shot, sidebarLocation, test, type Lalia } from "./fixtures";
 
 /** Add the test account through the accounts dialog and check its mail. */
 async function addAccountAndSync(page: Page, lalia: Lalia) {
@@ -38,7 +38,7 @@ test("4. move mail from the server to this device and back", async ({ page, lali
   await openApp(page, lalia);
   await addAccountAndSync(page, lalia);
 
-  await page.locator("[data-location-filter=server]").click();
+  await sidebarLocation(page, "server_only").click();
   await expect(rows(page).first()).toBeVisible();
   await rows(page).first().click();
   const id = await openId(page);
@@ -59,7 +59,7 @@ test("4. move mail from the server to this device and back", async ({ page, lali
   await page.getByRole("button", { name: "Check mail" }).click();
   await expect(page.getByText(/Mail checked:/)).toBeVisible({ timeout: 30_000 });
 
-  await page.locator("[data-location-filter=device]").click();
+  await sidebarLocation(page, "device_only").click();
   await search(page, `id:${id}`);
   await expect(listStatus(page)).toHaveText("1 message");
   await rows(page).first().click();
@@ -83,19 +83,28 @@ test("5. server, device and both are told apart, and searches work across them",
   await openApp(page, lalia);
   await addAccountAndSync(page, lalia);
 
-  for (const [filter, state] of [
-    ["server", "server"],
-    ["device", "device"],
+  // Lalia never keeps mail in both places by itself.
+  expect(await count(lalia, "", { location: "both" })).toBe(0);
+  await page.locator(".sidebar [data-view=all]").click();
+  for (const [where, state] of [
+    ["server_only", "server"],
+    ["device_only", "device"],
   ]) {
-    await page.locator(`[data-location-filter=${filter}]`).click();
+    await sidebarLocation(page, where).click();
     await expect(rows(page).first()).toBeVisible();
     await expect
       .poll(async () => [...new Set(await page.locator("[data-testid=message-list] .msg [data-location]").evaluateAll((els) => els.map((e) => e.getAttribute("data-location"))))])
       .toEqual([state]);
+    const n = await count(lalia, "", { location: where });
+    await expect(listStatus(page)).toHaveText(`${n} messages`);
+    await expect(page.getByTestId("show-only")).toContainText(where === "server_only" ? "Only on the server" : "Only on this device");
   }
+  await sidebarLocation(page, "both").click();
+  await expect(listStatus(page)).toHaveText("0 messages");
 
   // One search over all mail finds mail in both places.
-  await page.locator(".sidebar [data-view=all]").click();
+  await sidebarLocation(page, "anywhere").click();
+  await expect(page.getByTestId("show-only")).toHaveCount(0);
   await search(page, "has:attachment");
   await expect(rows(page).first()).toBeVisible();
   const total = (await lalia.api({ cmd: "search", args: { query: "has:attachment", target: "messages", limit: 500 } })).messages;
@@ -112,7 +121,7 @@ test("5. server, device and both are told apart, and searches work across them",
 test("M6. sync between devices is turned on for an account", async ({ page, lalia }) => {
   await openApp(page, lalia);
   await addAccountAndSync(page, lalia);
-  await lalia.api({ cmd: "save_category", args: { name: "Projects", inbox_policy: "until_read" } });
+  await lalia.api({ cmd: "save_box", args: { name: "Projects", stay_until_read: true, notify: true } });
 
   await menu(page, "Accounts…");
   const dlg = page.getByTestId("accounts-dialog");

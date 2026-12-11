@@ -5,7 +5,7 @@
 
 import type { Page } from "@playwright/test";
 
-import { count, expect, listStatus, openApp, rows, search, shot, sidebarCategory, test } from "./fixtures";
+import { count, expect, listStatus, openApp, rows, search, shot, sidebarBox, test, total } from "./fixtures";
 
 const ids = (page: Page, sel: string, attr: string) => page.locator(sel).evaluateAll((els, a) => els.map((e) => Number(e.getAttribute(a))), attr);
 
@@ -120,22 +120,22 @@ test("12. the attachment browser: thumbnails, sorting, and a viewer for pictures
   await expect.poll(async () => (await ids(page, "[data-testid=attachment-grid] .tile[data-attachment]", "data-attachment")).slice(0, 2)).toEqual(want);
 });
 
-test("13. organize mail by its attachments: all mail with PDFs into a category", async ({ page, lalia }) => {
-  await lalia.api({ cmd: "save_category", args: { name: "Documents", inbox_policy: "always" } });
+test("13. organize mail by its attachments: all mail with PDFs into a box", async ({ page, lalia }) => {
+  await lalia.api({ cmd: "save_box", args: { name: "Documents", stay_until_read: true, notify: true } });
   const n = await count(lalia, "attachment:type:application/pdf");
   await openApp(page, lalia);
   await page.locator(".sidebar [data-view=attachments]").click();
   await search(page, "attachment:type:application/pdf");
   await page.getByRole("button", { name: "Act on the mail with these attachments…" }).click();
   const bulk = page.getByTestId("bulk-dialog");
-  await bulk.getByLabel("Action").selectOption("assign_category");
-  await bulk.getByLabel("Category").selectOption({ label: "Documents" });
+  await bulk.getByLabel("Action").selectOption("move_to_box");
+  await bulk.getByLabel("Box").selectOption({ label: "Documents" });
   await bulk.getByRole("button", { name: "Preview" }).click();
   await expect(bulk.getByTestId("bulk-outcome")).toContainText(`${n} messages match`);
   await bulk.getByRole("button", { name: "Do it" }).click();
   await expect(bulk.getByTestId("bulk-outcome")).toContainText(`changed ${n}`);
   await bulk.getByRole("button", { name: "Close", exact: true }).click();
-  await expect(sidebarCategory(page, "Documents").locator(".count").last()).toHaveText(String(n));
+  await expect(total(sidebarBox(page, "Documents"))).toHaveText(String(n));
 });
 
 test("14. flexible display: table columns and the header fields in the reader", async ({ page, lalia }) => {

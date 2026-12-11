@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Emil Berge
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ask } from "../api";
 import type { QueryExpr } from "../generated/QueryExpr";
@@ -19,11 +19,11 @@ const FIELDS: [string, string][] = [
   ["list", "Mailing list"],
   ["subject", "Subject"],
   ["body", "Body"],
-  ["category", "Category"],
-  ["has", "Has (attachment, category…)"],
+  ["box", "Box (a name, or none)"],
+  ["tag", "Tag (a name, or none)"],
+  ["has", "Has (attachment, box, tag…)"],
   ["is", "Is (read, unread, flagged…)"],
-  ["in", "In (inbox, trash)"],
-  ["tag", "Tag"],
+  ["in", "In (inbox, sent, drafts, trash)"],
   ["larger", "Larger than"],
   ["smaller", "Smaller than"],
   ["after", "After date"],
@@ -32,7 +32,9 @@ const FIELDS: [string, string][] = [
   ["newer", "Newer than"],
   ["location", "Location"],
   ["folder", "Folder"],
-  ["account", "Account"],
+  ["account", "Account (a name, or none)"],
+  ["role", "Folder role (junk, archive…)"],
+  ["keyword", "IMAP keyword"],
   ["attachment:type", "Attachment type"],
   ["attachment:name", "Attachment name"],
   ["attachment:larger", "Attachment larger than"],
@@ -87,12 +89,17 @@ export function ViewBuilder({ id, query }: { id?: string; query?: string }) {
   const [flat, setFlat] = useState<{ conds: Cond[]; any: boolean } | null>({ conds: [], any: false });
   const [count, setCount] = useState<string>("");
 
+  // The text the conditions already say. Reading it back would drop a
+  // condition that has no value yet.
+  const said = useRef("");
+
   // Text → conditions.
   useEffect(() => {
     const t = window.setTimeout(async () => {
       try {
         const ast = await ask({ cmd: "parse_query", args: { text } }, "query");
-        setFlat(flatten(ast.filter));
+        if (text !== said.current) setFlat(flatten(ast.filter));
+        said.current = text;
         const r = await ask({ cmd: "search", args: { query: `${text} ${grouping !== "none" ? `group:${grouping}` : ""} sort:${sort}`, target, limit: 0 } }, "search");
         setCount(`${plural(r.total, target === "attachments" ? "attachment" : "message")}${r.group_total ? ` in ${plural(r.group_total, "group")}` : ""}`);
       } catch (e) {
@@ -107,7 +114,10 @@ export function ViewBuilder({ id, query }: { id?: string; query?: string }) {
     setFlat({ conds, any });
     const filter = build(conds, any);
     const r = await s.attempt(() => ask({ cmd: "print_query", args: { query: { filter, group: null, sort: null } } }, "query_text"));
-    if (r) setText(r.text);
+    if (r) {
+      said.current = r.text;
+      setText(r.text);
+    }
   };
 
   const groupings = target === "attachments" ? ATTACHMENT_GROUPINGS : GROUPINGS;
@@ -120,7 +130,7 @@ export function ViewBuilder({ id, query }: { id?: string; query?: string }) {
     );
     if (v) {
       await s.reloadMeta();
-      s.setScope({ viewId: v.id, filter: "", label: v.name });
+      s.goTo({ viewId: v.id });
       s.setSearch("");
       s.close();
       s.notify(`Saved view ${v.name}`);

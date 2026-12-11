@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 
 import { inTauri } from "../api";
 import type { LocationState } from "../generated/LocationState";
+import { COLORS } from "../util";
 
 const paths: Record<string, string> = {
   server: "M7 18a5 5 0 0 1-.5-9.98A6 6 0 0 1 18 7.5a4.5 4.5 0 0 1-.5 10.5H7z",
@@ -18,6 +19,15 @@ const paths: Record<string, string> = {
   plus: "M11 4h2v16h-2zM4 11h16v2H4z",
   edit: "M4 20h4L19 9l-4-4L4 16zM14 6l4 4",
   menu: "M4 6h16M4 12h16M4 18h16",
+  chevron: "M9 5l7 7-7 7",
+  up: "M5 15l7-7 7 7",
+  down: "M5 9l7 7 7-7",
+  tag: "M3 12V4h8l10 10-7 7zM7.5 7.5v.01",
+  person: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 3.5-6.5 8-6.5s8 2.5 8 6.5",
+  "person-add": "M10 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21c0-4 3.500-6.500 8-6.500 2 0 3.800.5 5.200 1.400M19 15v6M16 18h6",
+  hide: "M4 4l16 16M9.500 5.600A10 10 0 0 1 12 5.300c5 0 8.500 4 10 6.700a17 17 0 0 1-3 3.700M6 7.500A16 16 0 0 0 2 12c1.500 2.700 5 6.700 10 6.700 1.600 0 3-.4 4.300-1",
+  show: "M2 12c1.500-2.700 5-6.700 10-6.700s8.500 4 10 6.700c-1.500 2.700-5 6.700-10 6.700S3.500 14.700 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  filter: "M3 5h18l-7 8v6l-4 2v-8z",
 };
 
 export function Icon({ name, title, size = 16 }: { name: keyof typeof paths | string; title?: string; size?: number }) {
@@ -128,6 +138,20 @@ export function PathField({
   );
 }
 
+/** The round buttons to choose a colour from. */
+export function ColorField({ value, onChange }: { value: string; onChange: (c: string) => void }) {
+  return (
+    <div className="field">
+      <span>Colour</span>
+      <span className="row colors">
+        {COLORS.map((c) => (
+          <button key={c} className={`color ${c === value ? "active" : ""}`} style={{ background: c }} onClick={() => onChange(c)} aria-label={`Colour ${c}`} aria-pressed={c === value} />
+        ))}
+      </span>
+    </div>
+  );
+}
+
 /** A button that runs an async action and is disabled while it runs. */
 export function AsyncButton({ onClick, children, className, disabled, title, label }: { onClick: () => Promise<unknown>; children: ReactNode; className?: string; disabled?: boolean; title?: string; label?: string }) {
   const [busy, setBusy] = useState(false);
@@ -162,10 +186,35 @@ export function Field({ label, children, hint }: { label: string; children: Reac
   );
 }
 
-/** A button that opens a menu under itself. The items are buttons with `role="menuitem"`. */
-export function Menu({ label, children }: { label: string; children: ReactNode }) {
+/**
+ * A button that opens a menu under itself. The items are buttons with
+ * `role="menuitem"` (or `menuitemcheckbox`). With `keepOpen`, choosing one
+ * leaves the menu open, for menus where several can be ticked.
+ */
+export function Menu({
+  label,
+  name,
+  title,
+  className,
+  disabled,
+  keepOpen,
+  children,
+}: {
+  label: ReactNode;
+  /** The accessible name, when the label is not plain text. */
+  name?: string;
+  title?: string;
+  className?: string;
+  disabled?: boolean;
+  keepOpen?: boolean;
+  children: ReactNode;
+}) {
+  const called = name ?? (typeof label === "string" ? label : undefined);
   const [open, setOpen] = useState(false);
   const [end, setEnd] = useState(false);
+  // Where neither edge of the button gives room (a phone): how far to the
+  // right of the button's left edge, and how high it may be.
+  const [at, setAt] = useState<{ left?: number; height?: number }>({});
   const root = useRef<HTMLDivElement>(null);
   const items = useRef<HTMLDivElement>(null);
 
@@ -173,7 +222,13 @@ export function Menu({ label, children }: { label: string; children: ReactNode }
   // window has no room for that.
   useLayoutEffect(() => {
     if (!open || !root.current || !items.current) return;
-    setEnd(root.current.getBoundingClientRect().left + items.current.offsetWidth > document.documentElement.clientWidth - 8);
+    const r = root.current.getBoundingClientRect();
+    const width = items.current.offsetWidth;
+    const room = document.documentElement.clientWidth - 8;
+    const height = window.innerHeight - r.bottom - 24;
+    if (r.left + width <= room) (setEnd(false), setAt({ height }));
+    else if (r.right - width >= 8) (setEnd(true), setAt({ height }));
+    else (setEnd(false), setAt({ left: Math.max(8, room - width) - r.left, height }));
   }, [open]);
   useEffect(() => {
     if (!open) return;
@@ -184,10 +239,10 @@ export function Menu({ label, children }: { label: string; children: ReactNode }
     return () => document.removeEventListener("pointerdown", away, true);
   }, [open]);
 
-  const entries = () => [...(items.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
+  const entries = () => [...(items.current?.querySelectorAll<HTMLElement>("[role^=menuitem]") ?? [])];
   return (
     <div
-      className="menu"
+      className={`menu ${className ?? ""}`}
       ref={root}
       onKeyDown={(e) => {
         if (!open) return;
@@ -204,12 +259,14 @@ export function Menu({ label, children }: { label: string; children: ReactNode }
         e.stopPropagation();
       }}
     >
-      <button aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+      <button aria-haspopup="menu" aria-expanded={open} aria-label={name} title={title} disabled={disabled} onClick={() => setOpen((o) => !o)}>
         {label}
       </button>
       {open && (
-        <div className={`menu-items ${end ? "end" : ""}`} role="menu" aria-label={label} ref={items} onClick={() => setOpen(false)}>
-          {children}
+        <div className={`menu-items ${end ? "end" : ""}`} style={{ left: at.left, "--shift": `${-(at.left ?? 0)}px` } as React.CSSProperties} role="menu" aria-label={called} ref={items} onClick={() => !keepOpen && setOpen(false)}>
+          <div className="menu-scroll" style={{ maxHeight: Math.max(160, at.height ?? 0) }}>
+            {children}
+          </div>
         </div>
       )}
     </div>

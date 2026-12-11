@@ -3,36 +3,44 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { act } from "./actions";
 import { ask } from "./api";
 import { useAutoCheck } from "./checkmail";
 import { AccountsDialog } from "./components/AccountsDialog";
 import { AddressBook } from "./components/AddressBook";
 import { AttachmentGrid } from "./components/AttachmentGrid";
 import { AttachmentViewer } from "./components/AttachmentViewer";
+import { BoxDialog, TagDialog } from "./components/BoxDialog";
 import { BulkDialog } from "./components/BulkDialog";
-import { CategoryDialog } from "./components/CategoryDialog";
-import { Splitter } from "./components/common";
+import { Menu, Splitter } from "./components/common";
 import { Compose } from "./components/Compose";
 import { FilterDialog } from "./components/FilterDialog";
+import { FiltersDialog } from "./components/FiltersDialog";
 import { ImportWizard } from "./components/ImportWizard";
 import { LayoutEditor } from "./components/LayoutEditor";
 import { MessageList, type ListHandle } from "./components/MessageList";
 import { DuplicatesDialog, HelpDialog, OpsDialog, SettingsDialog } from "./components/MiscDialogs";
 import { Reader } from "./components/Reader";
+import { ShowOnly } from "./components/ShowOnly";
 import { Sidebar } from "./components/Sidebar";
+import { TagMenu } from "./components/tags";
 import { MODES, Toolbar } from "./components/Toolbar";
 import { ViewBuilder } from "./components/ViewBuilder";
 import { clamp, DEFAULT_PANES, MAX_SIDEBAR, MIN_LIST, MIN_READER, MIN_SIDEBAR, usePanes } from "./panes";
 import { fullQuery } from "./results";
 import { useStore, type Dialog } from "./store";
-import { andQuery, idsQuery, layoutOf } from "./util";
+import { andQuery, idsQuery, layoutOf, plural } from "./util";
 
 function DialogHost({ d }: { d: Dialog }) {
   switch (d.kind) {
     case "filter":
-      return <FilterDialog messageId={d.messageId} />;
-    case "category":
-      return <CategoryDialog id={d.id} />;
+      return <FilterDialog messageId={d.messageId} ruleId={d.ruleId} boxId={d.boxId} query={d.query} />;
+    case "filters":
+      return <FiltersDialog />;
+    case "box":
+      return <BoxDialog id={d.id} />;
+    case "tag":
+      return <TagDialog id={d.id} />;
     case "view":
       return <ViewBuilder id={d.id} query={d.query} />;
     case "layout":
@@ -42,11 +50,11 @@ function DialogHost({ d }: { d: Dialog }) {
     case "import":
       return <ImportWizard />;
     case "contacts":
-      return <AddressBook />;
+      return <AddressBook id={d.id} add={d.add} />;
     case "compose":
       return <Compose draft={d.draft} />;
     case "bulk":
-      return <BulkDialog query={d.query} action={d.action} label={d.label} />;
+      return <BulkDialog query={d.query} scope={d.scope} action={d.action} label={d.label} />;
     case "duplicates":
       return <DuplicatesDialog />;
     case "viewer":
@@ -64,26 +72,24 @@ function SelectionBar() {
   const s = useStore();
   if (s.selection.length < 2) return null;
   const query = idsQuery(s.selection);
-  const quick = async (action: "mark_read" | "mark_unread" | "flag" | "trash") => {
-    const r = await s.attempt(() => ask({ cmd: "bulk", args: { action: { action }, query, dry_run: false } }, "bulk"));
-    if (r?.action_id != null) {
-      const id = r.action_id;
-      s.notify(`${r.changed} changed`, {
-        undo: async () => {
-          await ask({ cmd: "undo_bulk", args: { action_id: id } }, "bulk");
-          s.refresh();
-        },
-      });
-    }
-    s.refresh();
-  };
+  const quick = (action: "mark_read" | "mark_unread" | "flag" | "trash") => void act(s, s.selection, { action }, (n) => `${n} changed`);
   return (
     <div className="selection-bar" data-testid="selection-bar">
       <strong>{s.selection.length} selected</strong>
-      <button onClick={() => void quick("mark_read")}>Mark read</button>
-      <button onClick={() => void quick("flag")}>Flag</button>
-      <button onClick={() => void quick("trash")}>Trash</button>
-      <button onClick={() => s.open({ kind: "bulk", query, action: "assign_category", label: `${s.selection.length} messages` })}>Category…</button>
+      <button onClick={() => quick("mark_read")}>Mark read</button>
+      <button onClick={() => quick("flag")}>Flag</button>
+      <button onClick={() => quick("trash")}>Trash</button>
+      <TagMenu ids={s.selection} onChanged={s.refresh} />
+      <Menu label="Box">
+        {s.boxes.map((b) => (
+          <button key={b.id} role="menuitem" onClick={() => void act(s, s.selection, { action: "move_to_box", box: b.id }, (n) => `Moved ${plural(n, "message")} to ${b.name}`)}>
+            <span className="swatch" style={{ background: b.color ?? "var(--muted)" }} /> {b.name}
+          </button>
+        ))}
+        <button role="menuitem" onClick={() => void act(s, s.selection, { action: "to_inbox" }, (n) => `${plural(n, "message")} back in the Inbox`)}>
+          Back to Inbox
+        </button>
+      </Menu>
       <button onClick={() => s.open({ kind: "bulk", query, action: "move_to_device", label: `${s.selection.length} messages` })}>Move…</button>
       <button className="link" onClick={() => s.setSelection([])}>
         Clear
@@ -108,7 +114,7 @@ function usePhone(): boolean {
 
 export function App() {
   const s = useStore();
-  const { view, scope, search, dialog } = s;
+  const { view, title, scope, search, dialogs } = s;
   const layout = layoutOf(view);
   const list = useRef<ListHandle>(null);
   const pendingG = useRef(false);
@@ -139,7 +145,7 @@ export function App() {
   };
   const listPx = () => (mainEl.current?.querySelector(".pane-list") as HTMLElement | null)?.getBoundingClientRect();
 
-  const filter = andQuery(view?.query, scope.filter, search);
+  const filter = andQuery(s.placeQuery, search);
   const conversation = layout.mode === "conversation";
   const grid = layout.mode === "grid";
   const grouping = conversation ? "thread" : (view?.grouping ?? null);
@@ -152,19 +158,21 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
       if (t.closest("input, textarea, select, [contenteditable]") || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (s.dialog) {
+      if (s.dialogs.length) {
         if (e.key === "Escape") s.close();
         return;
       }
       const go = (builtin: string) => {
         const v = s.views.find((x) => x.builtin === builtin);
-        if (v) s.setScope({ viewId: v.id, filter: "", label: v.name });
+        if (v) s.goTo({ viewId: v.id });
       };
       if (pendingG.current) {
         pendingG.current = false;
         if (e.key === "i") return go("inbox");
         if (e.key === "a") return go("all");
         if (e.key === "t") return go("attachments");
+        if (e.key === "s") return go("sent");
+        if (e.key === "d") return go("drafts");
       }
       const cur = s.current;
       const replyTo = async (kind: "reply" | "reply_all" | "forward") => {
@@ -217,18 +225,9 @@ export function App() {
           const ids = s.selection.length ? s.selection : cur !== null ? [cur] : [];
           if (!ids.length) break;
           void (async () => {
-            const r = await s.attempt(() => ask({ cmd: "bulk", args: { action: { action: "trash" }, query: idsQuery(ids), dry_run: false } }, "bulk"));
-            if (r?.action_id != null) {
-              const id = r.action_id;
-              s.notify(`Moved ${r.changed} to the trash`, {
-                undo: async () => {
-                  await ask({ cmd: "undo_bulk", args: { action_id: id } }, "bulk");
-                  s.refresh();
-                },
-              });
-            }
+            const done = act(s, ids, { action: "trash" }, (n) => `Moved ${n} to the trash`);
             list.current?.move(1);
-            s.refresh();
+            await done;
           })();
           break;
         }
@@ -243,7 +242,7 @@ export function App() {
           window.setTimeout(() => (pendingG.current = false), 1200);
           break;
         case "b":
-          s.open({ kind: "bulk", query: filter, label: scope.label || view?.name });
+          s.open({ kind: "bulk", query: filter || "in:all", scope, label: title });
           break;
         case "?":
           s.open({ kind: "help" });
@@ -275,12 +274,15 @@ export function App() {
         {phone && drawer && <div className="drawer-backdrop" onClick={() => setDrawer(false)} />}
         <div
           className="sidebar-host"
-          onClick={(e) => {
-            // Choosing anything in the drawer closes it.
-            if (phone && (e.target as HTMLElement).closest("button")) setDrawer(false);
-          }}
         >
-          <Sidebar />
+          {phone && (
+            <div className="drawer-head">
+              <button onClick={() => setDrawer(false)} aria-label="Close the menu">
+                ← Back to the mail
+              </button>
+            </div>
+          )}
+          <Sidebar onGo={() => setDrawer(false)} />
         </div>
         {!phone && (
           <Splitter
@@ -298,7 +300,7 @@ export function App() {
         <main className={`main reader-${showReader ? layout.reader : "off"}`} ref={mainEl}>
           <div className="pane-list">
             <div className="scope-title">
-              <h2>{scope.filter && scope.label ? scope.label : (view?.name ?? "")}</h2>
+              <h2>{title}</h2>
               {search && (
                 <span className="chip">
                   {search}
@@ -307,12 +309,18 @@ export function App() {
                   </button>
                 </span>
               )}
+              {s.place.boxId && (
+                <button className="link" onClick={() => s.open({ kind: "box", id: s.place.boxId })}>
+                  Edit box
+                </button>
+              )}
               {view && !view.builtin && (
                 <button className="link" onClick={() => s.open({ kind: "view", id: view.id })}>
                   Edit view
                 </button>
               )}
             </div>
+            <ShowOnly />
             <SelectionBar />
             {grid ? (
               <AttachmentGrid query={view ? fullQuery(filter, grouping, sort) : null} grouping={grouping} filterForMail={filter} />
@@ -343,7 +351,7 @@ export function App() {
           {showReader && phone && (
             <div className="phone-back">
               <button onClick={() => s.setCurrent(null)} aria-label="Back to the list">
-                ← {scope.filter && scope.label ? scope.label : (view?.name ?? "Back")}
+                ← {title || "Back"}
               </button>
             </div>
           )}
@@ -372,7 +380,12 @@ export function App() {
           </div>
         ))}
       </div>
-      {dialog && <DialogHost d={dialog} />}
+      {/* All are kept, so that one opened over another brings it back as it was. */}
+      {dialogs.map((d, i) => (
+        <div key={i} className="dialog-layer" inert={i < dialogs.length - 1}>
+          <DialogHost d={d} />
+        </div>
+      ))}
     </div>
   );
 }

@@ -73,7 +73,7 @@ const PORTS: Record<"imap" | "smtp", Record<Security, string>> = {
   smtp: { tls: "465", starttls: "587", none: "25" },
 };
 
-/** Sync of categories, rules, views and contacts between devices, through one account's server. */
+/** Sync of boxes, filters, tags, views and contacts between devices, through one account's server. */
 function DeviceSync({ account }: { account: Account }) {
   const s = useStore();
   const [st, setSt] = useState<DeviceSyncStatus | null>(null);
@@ -105,7 +105,7 @@ function DeviceSync({ account }: { account: Account }) {
       <legend>Sync between devices</legend>
       <label className="check">
         <input type="checkbox" checked={here} onChange={(e) => void set(e.target.checked)} aria-label="Sync between devices through this account" />
-        Keep categories, rules, views and contacts the same on all my devices, through this account
+        Keep boxes, filters, tags, views and contacts the same on all my devices, through this account
       </label>
       <p className="muted">
         {here
@@ -262,11 +262,16 @@ export function AccountsDialog() {
                 Show a notification when new mail arrives
               </label>
               <p className="hint">
-                Mail is checked while Lalia is open, and when it starts. A filter can turn the notification off for the mail it matches.
+                Mail is checked while Lalia is open, and when it starts. A box can turn the notification off for the mail that goes into it.
                 {saved?.last_check ? ` Last checked ${new Date(saved.last_check * 1000).toLocaleString()}.` : ""}
               </p>
             </fieldset>
             {form.id && s.accounts.find((a) => a.id === form.id) && <DeviceSync account={s.accounts.find((a) => a.id === form.id)!} />}
+            {!!saved?.folders_without_tags.length && (
+              <p className="outcome" data-testid="folders-without-tags">
+                The server does not let tags be written in {saved.folders_without_tags.join(", ")}. The tags of the mail there stay on this device.
+              </p>
+            )}
             {status && (
               <p className="outcome" data-testid="account-status">
                 {status}

@@ -106,13 +106,13 @@ test("keyboard: move, flag, trash with undo, go to views, help", async ({ page, 
   await page.keyboard.press("i");
   await expect(page.locator(".scope-title h2")).toHaveText("Inbox");
   await page.keyboard.press("?");
-  await expect(page.getByTestId("help-dialog")).toContainText("Filter mail like this");
+  await expect(page.getByTestId("help-dialog")).toContainText("Make a filter from this mail");
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("help-dialog")).toHaveCount(0);
 });
 
-test("several messages selected at once: mark read, put in a category", async ({ page, lalia }) => {
-  await lalia.api({ cmd: "save_category", args: { name: "Picked", inbox_policy: "always" } });
+test("several messages selected at once: mark read, put in a box, with undo", async ({ page, lalia }) => {
+  await lalia.api({ cmd: "save_box", args: { name: "Picked", stay_until_read: true, notify: true } });
   await openApp(page, lalia);
   await search(page, "is:unread");
   const n = await count(lalia, "in:inbox is:unread");
@@ -121,13 +121,18 @@ test("several messages selected at once: mark read, put in a category", async ({
   await rows(page).nth(2).click({ modifiers: ["Shift"] });
   const bar = page.getByTestId("selection-bar");
   await expect(bar).toContainText("3 selected");
-  await bar.getByRole("button", { name: "Category…" }).click();
-  const bulk = page.getByTestId("bulk-dialog");
-  await bulk.getByRole("button", { name: "Preview" }).click();
-  await expect(bulk.getByTestId("bulk-outcome")).toContainText("3 messages match");
-  await bulk.getByRole("button", { name: "Do it" }).click();
-  await bulk.getByRole("button", { name: "Close", exact: true }).click();
-  expect(await count(lalia, "category:Picked")).toBe(3);
+  const intoBox = async () => {
+    await bar.getByRole("button", { name: "Box", exact: true }).click();
+    await page.getByRole("menu", { name: "Box" }).getByRole("menuitem", { name: "Picked" }).click();
+  };
+  await intoBox();
+  const notice = page.locator(".notice", { hasText: "Moved 3 messages to Picked" });
+  await expect(notice).toBeVisible();
+  expect(await count(lalia, "box:Picked")).toBe(3);
+  await notice.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(() => count(lalia, "box:Picked")).toBe(0);
+  await intoBox();
+  await expect.poll(() => count(lalia, "box:Picked")).toBe(3);
   await bar.getByRole("button", { name: "Mark read" }).click();
   await expect.poll(() => count(lalia, "in:inbox is:unread")).toBe(n - 3);
 });

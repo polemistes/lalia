@@ -9,6 +9,7 @@ import { useResults } from "../results";
 import { useStore } from "../store";
 import { COLUMN_LABEL, formatSize, plural, shortDate, type Column, type Layout } from "../util";
 import { Icon, LocationBadge } from "./common";
+import { TagMarks } from "./tags";
 
 export interface ListHandle {
   move: (delta: number) => void;
@@ -18,7 +19,7 @@ const sender = (m: MessageRow) => m.from_name || m.from_addr || "(no sender)";
 
 function groupLabel(key: string, grouping: string | null, first?: MessageRow): string {
   if (grouping === "thread") return first?.subject || "(no subject)";
-  if (key === "") return grouping === "category" ? "No category" : grouping === "list" ? "Not from a list" : "(none)";
+  if (key === "") return grouping === "box" ? "In no box" : grouping === "list" ? "Not from a list" : "(none)";
   return key;
 }
 
@@ -27,7 +28,7 @@ function Cell({ col, m }: { col: Column; m: MessageRow }) {
     case "flags":
       return (
         <span className="flags">
-          {!m.is_read && <span className="dot" title="Unread" />}
+          {!m.is_read && <span className="unread-dot on" role="img" aria-label="Unread" title="Unread" />}
           {m.is_flagged && <Icon name="flag" title="Flagged" size={13} />}
           {m.is_answered && <Icon name="reply" title="Answered" size={13} />}
         </span>
@@ -35,7 +36,11 @@ function Cell({ col, m }: { col: Column; m: MessageRow }) {
     case "from":
       return <span title={m.from_addr}>{sender(m)}</span>;
     case "subject":
-      return <span>{m.subject || "(no subject)"}</span>;
+      return (
+        <>
+          <TagMarks ids={m.tags} /> <span>{m.subject || "(no subject)"}</span>
+        </>
+      );
     case "date":
       return <span>{shortDate(m.date)}</span>;
     case "size":
@@ -63,8 +68,8 @@ const COL_WIDTH: Record<Column, string> = {
 };
 
 export function MessageList({ query, layout, grouping, handle }: { query: string | null; layout: Layout; grouping: string | null; handle: React.RefObject<ListHandle | null> }) {
-  const { version, selection, setSelection, current, setCurrent, seen } = useStore();
-  const res = useResults<MessageRow>(query, "messages", version);
+  const { scope, version, selection, setSelection, current, setCurrent, seen } = useStore();
+  const res = useResults<MessageRow>(query, scope, "messages", version);
   const scroller = useRef<HTMLDivElement>(null);
   const anchor = useRef<number | null>(null);
   const counts = useMemo(() => new Map(res.groups.map((g) => [g.key, g.count])), [res.groups]);
@@ -192,8 +197,9 @@ export function MessageList({ query, layout, grouping, handle }: { query: string
                     ) : (
                       <>
                         <div className="line1">
-                          <span className={`unread-dot ${m.is_read ? "" : "on"}`} title={m.is_read ? undefined : "Unread"} />
+                          {m.is_read ? <span className="unread-dot" /> : <span className="unread-dot on" role="img" aria-label="Unread" title="Unread" />}
                           <span className="from">{sender(m)}</span>
+                          <TagMarks ids={m.tags} />
                           {m.is_flagged && <Icon name="flag" title="Flagged" size={13} />}
                           {m.is_answered && <Icon name="reply" title="Answered" size={13} />}
                           {m.has_attachments && <Icon name="clip" title="Has attachments" size={13} />}

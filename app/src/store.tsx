@@ -8,17 +8,59 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 
 import { ask, CoreError } from "./api";
 import type { Account } from "./generated/Account";
-import type { Category } from "./generated/Category";
 import type { Draft } from "./generated/Draft";
+import type { MailBox } from "./generated/MailBox";
+import type { Rule } from "./generated/Rule";
+import type { Scope } from "./generated/Scope";
+import type { ScopeLocation } from "./generated/ScopeLocation";
 import type { Settings } from "./generated/Settings";
 import type { StatusInfo } from "./generated/StatusInfo";
+import type { Tag } from "./generated/Tag";
+import type { UnknownKeyword } from "./generated/UnknownKeyword";
 import type { View } from "./generated/View";
+import { q } from "./util";
 
-/** What the main area shows: a view, optionally narrowed (a category, a location). */
-export interface Scope {
+/** What the main area shows: a view, or a box (shown with the layout of the
+ * view "All mail"). */
+export interface Place {
   viewId: string;
-  filter: string;
+  boxId?: string;
+}
+
+/** A person in "Show only": an address, or a contact (by id). */
+export interface Person {
+  key: string;
   label: string;
+}
+
+/** "Show only": what narrows everything shown. */
+export interface Only {
+  location: ScopeLocation;
+  people: Person[];
+  tags: string[];
+}
+
+export const EVERYTHING: Scope = { location: "anywhere", accounts: [], people: [], tags: [] };
+const NOTHING_LEFT_OUT: Only = { location: "anywhere", people: [], tags: [] };
+/** In `accounts` of a scope: mail that belongs to no account. */
+export const IMPORTED = "none";
+
+/** Counts for the sidebar's Mail section. */
+export interface MailCounts {
+  inbox: number;
+  unread: number;
+  drafts: number;
+  draftsUnread: number;
+}
+
+const OFF_KEY = "lalia.accounts.off";
+function storedList(key: string): string[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
 }
 
 export type BulkKind =
@@ -28,8 +70,10 @@ export type BulkKind =
   | "mark_unread"
   | "flag"
   | "unflag"
-  | "assign_category"
-  | "unassign_category"
+  | "move_to_box"
+  | "to_inbox"
+  | "add_tag"
+  | "remove_tag"
   | "move_to_device"
   | "move_to_server"
   | "move_on_server"
@@ -45,15 +89,17 @@ export interface ViewerItem {
 }
 
 export type Dialog =
-  | { kind: "filter"; messageId: number }
-  | { kind: "category"; id?: string }
+  | { kind: "filter"; messageId?: number; ruleId?: string; boxId?: string; query?: string }
+  | { kind: "filters" }
+  | { kind: "box"; id?: string }
+  | { kind: "tag"; id?: string }
   | { kind: "view"; id?: string; query?: string }
   | { kind: "layout" }
   | { kind: "accounts" }
   | { kind: "import" }
-  | { kind: "contacts" }
+  | { kind: "contacts"; id?: string; add?: { name: string; address: string } }
   | { kind: "compose"; draft?: Draft }
-  | { kind: "bulk"; query: string; action?: BulkKind; label?: string }
+  | { kind: "bulk"; query: string; scope?: Scope; action?: BulkKind; label?: string }
   | { kind: "duplicates" }
   | { kind: "viewer"; items: ViewerItem[]; index: number }
   | { kind: "settings" }
@@ -69,13 +115,33 @@ export interface Notice {
 
 interface Store {
   views: View[];
-  categories: Category[];
+  boxes: MailBox[];
+  /** The filters, in their order. */
+  rules: Rule[];
+  tags: Tag[];
+  /** Keywords in mail that are not tags. */
+  keywords: UnknownKeyword[];
   accounts: Account[];
+  /** There is mail that belongs to no account. */
+  imported: boolean;
+  counts: MailCounts | null;
   settings: Settings | null;
   status: StatusInfo | null;
   pendingOps: number;
+  place: Place;
+  goTo: (p: Place) => void;
+  /** What is shown, in words: the name of the box or the view. */
+  title: string;
+  /** The query of the place: that of the view, or the box. */
+  placeQuery: string;
+  only: Only;
+  setOnly: (patch: Partial<Only>) => void;
+  /** Accounts (and `none`, Imported) that are not ticked; remembered. */
+  accountsOff: string[];
+  setAccountsOff: (ids: string[]) => void;
+  /** "Show only" as the core takes it. */
   scope: Scope;
-  setScope: (s: Scope) => void;
+  showAll: () => void;
   search: string;
   setSearch: (s: string) => void;
   selection: number[];
@@ -90,8 +156,14 @@ interface Store {
   seen: ReadonlySet<number>;
   markSeen: (id: number) => void;
   reloadMeta: () => Promise<void>;
-  dialog: Dialog | null;
+  /** The same when nothing more has happened for a moment: going through
+   * unread mail does not wait for the counts after each message. */
+  reloadSoon: () => void;
+  /** The open dialogs, the last one on top. */
+  dialogs: Dialog[];
   open: (d: Dialog) => void;
+  /** Open a dialog over the present one, which comes back when it closes. */
+  openOver: (d: Dialog) => void;
   close: () => void;
   notices: Notice[];
   notify: (text: string, opts?: { error?: boolean; undo?: () => Promise<void> }) => void;
@@ -112,21 +184,29 @@ export function useStore(): Store {
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [views, setViews] = useState<View[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
+  const [boxes, setBoxes] = useState<MailBox[]>([]);
+  const [rules, setRules] = useState<Rule[]>([]);
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [keywords, setKeywords] = useState<UnknownKeyword[]>([]);
+  const [imported, setImported] = useState(false);
+  const [counts, setCounts] = useState<MailCounts | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [status, setStatus] = useState<StatusInfo | null>(null);
   const [pendingOps, setPendingOps] = useState(0);
-  const [scope, setScopeRaw] = useState<Scope>({ viewId: "", filter: "", label: "" });
+  const [place, setPlace] = useState<Place>({ viewId: "" });
+  const [only, setOnlyRaw] = useState<Only>(NOTHING_LEFT_OUT);
+  const [accountsOff, setOffRaw] = useState<string[]>(() => storedList(OFF_KEY));
   const [search, setSearchRaw] = useState("");
   const [selection, setSelection] = useState<number[]>([]);
   const [current, setCurrent] = useState<number | null>(null);
   const [version, setVersion] = useState(0);
   const [seen, setSeen] = useState<ReadonlySet<number>>(new Set());
   const markSeen = useCallback((id: number) => setSeen((old) => new Set(old).add(id)), []);
-  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [dialogs, setDialogs] = useState<Dialog[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
   const nextNotice = useRef(1);
+  const later = useRef<number | undefined>(undefined);
 
   const notify = useCallback((text: string, opts?: { error?: boolean; undo?: () => Promise<void> }) => {
     const id = nextNotice.current++;
@@ -148,28 +228,51 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const reloadMeta = useCallback(async () => {
+    window.clearTimeout(later.current);
     await attempt(async () => {
-      const [v, c, a, s, st, ops] = await Promise.all([
+      // First what the list needs to know what to show.
+      const [v, r, a, s, st, ops, noAccount] = await Promise.all([
         ask({ cmd: "list_views" }, "views"),
-        ask({ cmd: "list_categories" }, "categories"),
+        ask({ cmd: "list_rules" }, "rules"),
         ask({ cmd: "list_accounts" }, "accounts"),
         ask({ cmd: "get_settings" }, "settings"),
         ask({ cmd: "status" }, "status"),
         ask({ cmd: "list_pending_ops", args: {} }, "pending_ops"),
+        ask({ cmd: "search", args: { query: "account:none", target: "messages", limit: 1, counts: false } }, "search"),
       ]);
       setViews(v);
-      setCategories(c);
+      setRules(r);
       setAccounts(a);
+      setImported(noAccount.messages.length > 0);
       setSettings(s);
       setStatus(st);
       setPendingOps(ops.filter((o) => o.state !== "done").length);
-      setScopeRaw((cur) => {
-        if (cur.viewId && v.some((x) => x.id === cur.viewId)) return cur;
-        const inbox = v.find((x) => x.builtin === "inbox") ?? v[0];
-        return inbox ? { viewId: inbox.id, filter: "", label: inbox.name } : cur;
-      });
+      setPlace((cur) => (v.some((x) => x.id === cur.viewId) ? cur : { viewId: (v.find((x) => x.builtin === "inbox") ?? v[0])?.id ?? "" }));
+      // The counts take longer on a lot of mail: the list asks before them.
+      await new Promise((go) => window.setTimeout(go, 0));
+      const unread = (id: string) => ask({ cmd: "run_view", args: { id, query: "is:unread", limit: 0 } }, "search");
+      const [b, t, k, inbox, unseen, drafts, draftsUnread] = await Promise.all([
+        ask({ cmd: "list_boxes" }, "mail_boxes"),
+        ask({ cmd: "list_tags" }, "tags"),
+        ask({ cmd: "unknown_keywords" }, "unknown_keywords"),
+        unread("inbox"),
+        unread("unread"),
+        ask({ cmd: "run_view", args: { id: "drafts", limit: 0 } }, "search"),
+        unread("drafts"),
+      ]);
+      setBoxes(b);
+      setTags(t);
+      setKeywords(k);
+      setCounts({ inbox: inbox.total, unread: unseen.total, drafts: drafts.total, draftsUnread: draftsUnread.total });
+      // A box or a tag deleted since is no longer shown or asked for.
+      setPlace((cur) => (cur.boxId && !b.some((x) => x.id === cur.boxId) ? { viewId: (v.find((x) => x.builtin === "inbox") ?? v[0])?.id ?? "" } : cur));
+      setOnlyRaw((o) => (o.tags.every((id) => t.some((x) => x.id === id)) ? o : { ...o, tags: o.tags.filter((id) => t.some((x) => x.id === id)) }));
     });
   }, [attempt]);
+  const reloadSoon = useCallback(() => {
+    window.clearTimeout(later.current);
+    later.current = window.setTimeout(() => void reloadMeta(), 500);
+  }, [reloadMeta]);
 
   useEffect(() => {
     void reloadMeta();
@@ -181,19 +284,60 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     void reloadMeta();
   }, [reloadMeta]);
 
-  const setScope = useCallback((s: Scope) => {
-    setScopeRaw(s);
+  // What is shown changes: nothing stays selected that may be out of sight.
+  const letGo = useCallback(() => {
     setSelection([]);
     setSeen(new Set());
     setCurrent(null);
   }, []);
+  const goTo = useCallback(
+    (p: Place) => {
+      setPlace(p);
+      letGo();
+    },
+    [letGo],
+  );
+  const setOnly = useCallback(
+    (patch: Partial<Only>) => {
+      setOnlyRaw((o) => ({ ...o, ...patch }));
+      letGo();
+    },
+    [letGo],
+  );
+  const setAccountsOff = useCallback(
+    (ids: string[]) => {
+      setOffRaw(ids);
+      localStorage.setItem(OFF_KEY, JSON.stringify(ids));
+      letGo();
+    },
+    [letGo],
+  );
+  const showAll = useCallback(() => {
+    setOnlyRaw(NOTHING_LEFT_OUT);
+    setAccountsOff([]);
+  }, [setAccountsOff]);
   const setSearch = useCallback((s: string) => {
     setSearchRaw(s);
     setSelection([]);
     setSeen(new Set());
   }, []);
 
-  const view = views.find((v) => v.id === scope.viewId);
+  const view = views.find((v) => v.id === place.viewId);
+  const box = boxes.find((b) => b.id === place.boxId);
+  const title = box?.name ?? view?.name ?? "";
+  const placeQuery = box ? `box:${box.builtin ?? q(box.name)}` : (view?.query ?? "");
+
+  const scope = useMemo<Scope>(() => {
+    const all = [...accounts.map((a) => a.id), ...(imported ? [IMPORTED] : [])];
+    const ticked = all.filter((id) => !accountsOff.includes(id));
+    return {
+      location: only.location,
+      // An empty list would show all mail; with nothing ticked, none is shown.
+      accounts: ticked.length === all.length ? [] : ticked.length ? ticked : ["nothing-ticked"],
+      people: only.people.map((p) => p.key),
+      tags: only.tags,
+    };
+  }, [accounts, imported, accountsOff, only]);
 
   const saveView = useCallback(
     async (v: View) => {
@@ -214,13 +358,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const value = useMemo<Store>(
     () => ({
       views,
-      categories,
+      boxes,
+      rules,
+      tags,
+      keywords,
       accounts,
+      imported,
+      counts,
       settings,
       status,
       pendingOps,
+      place,
+      goTo,
+      title,
+      placeQuery,
+      only,
+      setOnly,
+      accountsOff,
+      setAccountsOff,
       scope,
-      setScope,
+      showAll,
       search,
       setSearch,
       selection,
@@ -232,9 +389,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       seen,
       markSeen,
       reloadMeta,
-      dialog,
-      open: setDialog,
-      close: () => setDialog(null),
+      reloadSoon,
+      dialogs,
+      open: (d) => setDialogs([d]),
+      openOver: (d) => setDialogs((all) => [...all, d]),
+      close: () => setDialogs((all) => all.slice(0, -1)),
       notices,
       notify,
       dismiss,
@@ -242,7 +401,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       view,
       saveView,
     }),
-    [views, categories, accounts, settings, status, pendingOps, scope, setScope, search, setSearch, selection, current, version, refresh, seen, markSeen, reloadMeta, dialog, notices, notify, dismiss, attempt, view, saveView],
+    [views, boxes, rules, tags, keywords, accounts, imported, counts, settings, status, pendingOps, place, goTo, title, placeQuery, only, setOnly, accountsOff, setAccountsOff, scope, showAll, search, setSearch, selection, current, version, refresh, seen, markSeen, reloadMeta, reloadSoon, dialogs, notices, notify, dismiss, attempt, view, saveView],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

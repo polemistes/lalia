@@ -8,13 +8,14 @@ import { summarize } from "../checkmail";
 import { useStore } from "../store";
 import { andQuery, layoutOf, MODE_LABEL, plural, type Mode } from "../util";
 import { AsyncButton, Icon, Menu } from "./common";
+import { TagMenu } from "./tags";
 
 export const MODES: Mode[] = ["list", "table", "conversation", "grid"];
 
 /** Search, display modes (workflow 15), and the commands that are not tied to one message. */
 export function Toolbar({ onMenu }: { onMenu?: () => void }) {
   const s = useStore();
-  const { view, search, setSearch, open, scope } = s;
+  const { view, search, setSearch, open, scope, placeQuery, title } = s;
   const [text, setText] = useState(search);
   useEffect(() => setText(search), [search]);
   const layout = layoutOf(view);
@@ -22,7 +23,7 @@ export function Toolbar({ onMenu }: { onMenu?: () => void }) {
   const setMode = (mode: Mode) => {
     if (view) void s.saveView({ ...view, layout: { ...layout, mode } });
   };
-  const currentFilter = andQuery(view?.query, scope.filter, search);
+  const currentFilter = andQuery(placeQuery, search);
 
   // Check every account now (a sync with its server), whatever its own
   // settings for automatic checks say.
@@ -42,7 +43,7 @@ export function Toolbar({ onMenu }: { onMenu?: () => void }) {
   return (
     <header className="toolbar">
       {onMenu && (
-        <button className="menu-button" onClick={onMenu} aria-label="Views, categories and places">
+        <button className="menu-button" onClick={onMenu} aria-label="Boxes, views and people">
           <Icon name="menu" size={18} />
         </button>
       )}
@@ -68,7 +69,7 @@ export function Toolbar({ onMenu }: { onMenu?: () => void }) {
           }}
         />
         {search && (
-          <button type="button" className="link" onClick={() => open({ kind: "view", query: andQuery(scope.filter, search) })} title="Save this search as a view">
+          <button type="button" className="link" onClick={() => open({ kind: "view", query: s.place.boxId ? andQuery(placeQuery, search) : search })} title="Save this search as a view">
             Save as view
           </button>
         )}
@@ -92,9 +93,13 @@ export function Toolbar({ onMenu }: { onMenu?: () => void }) {
         <AsyncButton onClick={checkMail} title="Check all accounts for new mail" label="Check mail">
           <Icon name="sync" /> <span className="wide-only">Check mail</span>
         </AsyncButton>
+        <TagMenu ids={s.selection.length ? s.selection : s.current !== null ? [s.current] : []} name="Tag selected messages" className="wide-only" onChanged={s.refresh} />
         <Menu label="More">
-          <button role="menuitem" onClick={() => open({ kind: "bulk", query: currentFilter, label: scope.label || view?.name })}>
+          <button role="menuitem" onClick={() => open({ kind: "bulk", query: currentFilter || "in:all", scope, label: title })}>
             Bulk actions…
+          </button>
+          <button role="menuitem" onClick={() => open({ kind: "filters" })}>
+            Filters…
           </button>
           <button role="menuitem" onClick={() => open({ kind: "duplicates" })}>
             Duplicates…

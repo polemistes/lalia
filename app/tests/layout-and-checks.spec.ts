@@ -160,7 +160,7 @@ test("the toolbar: Write and the filter button look like the others; More opens 
   expect(await looks(write)).toBe(await looks(page.getByRole("button", { name: "Check mail", exact: true })));
   await rows(page).first().click();
   const actions = page.getByRole("toolbar", { name: "Message actions" });
-  expect(await looks(actions.getByRole("button", { name: "Filter mail like this…" }))).toBe(await looks(actions.getByRole("button", { name: "Reply", exact: true })));
+  expect(await looks(actions.getByRole("button", { name: "Filter from this mail…" }))).toBe(await looks(actions.getByRole("button", { name: "Reply", exact: true })));
 
   // The menu hangs under More, from its left edge, at the size the window
   // opens with.
@@ -214,29 +214,29 @@ async function account(l: Lalia, dv: Dovecot): Promise<string> {
   return a.id;
 }
 
-test("checking mail: new mail is fetched without asking and announced, unless a filter or the account says no", async ({ page, lalia }) => {
+test("checking mail: new mail is fetched without asking and announced, unless its box or the account says no", async ({ page, lalia }) => {
   const dv = await lalia.dovecot(20);
   const id = await account(lalia, dv);
   await openApp(page, lalia);
 
-  // A filter made from a mail, with its notification turned off.
+  // A filter made from a mail, for a new box that announces nothing.
   dv.deliver(mail("Shop News <news@shop.example>", "Offers this week"));
   await page.getByRole("button", { name: "Check mail" }).click();
   await expect(page.getByText("Mail checked: 1 new message")).toBeVisible({ timeout: 30_000 });
   await search(page, "from:news@shop.example");
   await rows(page).first().click();
-  await page.getByRole("button", { name: "Filter mail like this…" }).click();
+  await page.getByRole("button", { name: "Filter from this mail…" }).click();
   const filter = page.getByTestId("filter-dialog");
-  await filter.getByLabel("A new category").check();
-  await filter.getByLabel("New category name").fill("Shops");
-  const quiet = filter.getByLabel("Show a notification when new mail like this arrives");
+  await filter.getByLabel("Put in box").selectOption({ label: "A new box…" });
+  await filter.getByLabel("New box name").fill("Shops");
+  const quiet = filter.getByLabel("Notify about new mail");
   await expect(quiet).toBeChecked();
   await quiet.uncheck();
   await shot(page, "filter-no-notification");
-  await filter.getByRole("button", { name: "Save rule" }).click();
+  await filter.getByRole("button", { name: "Save filter" }).click();
   await expect(filter).toHaveCount(0);
-  const rule = async () => (await lalia.api({ cmd: "list_categories" })).find((c: any) => c.name === "Shops").rules[0];
-  expect((await rule()).notify).toBe(false);
+  const shops = async () => (await lalia.api({ cmd: "list_boxes" })).find((b: any) => b.name === "Shops");
+  expect((await shops()).notify).toBe(false);
 
   // New mail arrives while the app is closed. When it opens, it checks
   // the account by itself, announces the one and keeps quiet about the
@@ -247,18 +247,18 @@ test("checking mail: new mail is fetched without asking and announced, unless a 
   await expect(page.getByText("New mail from Anna Berg: Lunch on Friday")).toBeVisible({ timeout: 30_000 });
   await expect(page.locator(".notice").filter({ hasText: "More offers" })).toHaveCount(0);
   await shot(page, "new-mail-notice");
-  expect(await count(lalia, "category:Shops")).toBe(2);
+  expect(await count(lalia, "box:Shops")).toBe(2);
   // The list shows it without being asked.
   await expect(rows(page).filter({ hasText: "Anna Berg" }).first()).toBeVisible();
 
-  // The rule's notification is turned on again in the category.
-  await page.locator('.sidebar [aria-label="Edit category Shops"]').click();
-  const cat = page.getByTestId("category-dialog");
-  const notify = cat.getByLabel("Notify about new mail");
+  // The box's notification is turned on again.
+  await page.getByRole("button", { name: "Edit box Shops" }).click();
+  const edit = page.getByTestId("box-dialog");
+  const notify = edit.getByLabel("Notify about new mail");
   await expect(notify).not.toBeChecked();
   await notify.check();
-  await expect.poll(async () => (await rule()).notify).toBe(true);
-  await cat.getByRole("button", { name: "Cancel" }).click();
+  await edit.getByRole("button", { name: "Save" }).click();
+  await expect.poll(async () => (await shops()).notify).toBe(true);
 
   // The account's settings: checked automatically every ten minutes and
   // announced, unless changed.

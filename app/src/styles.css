@@ -11,6 +11,7 @@
   --accent-soft: #e6ecfc;
   --select: #dbe4fb;
   --unread: #e7e9ee;
+  --dot: #d92d20;
   --danger: #b4372d;
   --ok: #2e8a5a;
   --server: #3a7bd5;
@@ -33,6 +34,7 @@
     --accent-soft: #263152;
     --select: #2b3858;
     --unread: #2c3039;
+    --dot: #ff5c50;
     --danger: #f07167;
     --ok: #5fc48f;
     --server: #7aa9f0;
@@ -187,7 +189,7 @@ kbd {
   background: var(--bg);
   /* Not wider: the buttons after it keep room to their right, where the
      More menu opens. */
-  max-width: 540px;
+  max-width: 440px;
 }
 .search input {
   flex: 1;
@@ -240,17 +242,24 @@ kbd {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   box-shadow: 0 6px 24px rgb(0 0 0 / 0.15);
-  display: flex;
-  flex-direction: column;
   min-width: 180px;
+  max-width: calc(100vw - 16px);
   z-index: 20;
   padding: 4px;
+}
+.menu-scroll {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+.menu-scroll > * {
+  flex: none;
 }
 .menu-items::before {
   content: "";
   position: absolute;
   top: -6px;
-  left: 20px;
+  left: calc(20px + var(--shift, 0px));
   width: 10px;
   height: 10px;
   background: var(--panel);
@@ -273,6 +282,18 @@ kbd {
 }
 .menu-items button:hover {
   background: var(--accent-soft);
+}
+.menu-items .tick {
+  width: 12px;
+  text-align: center;
+}
+.menu-form {
+  border-top: 1px solid var(--line);
+  margin-top: 4px;
+  padding: 6px 4px 2px;
+}
+.menu-form button {
+  border: 1px solid var(--line);
 }
 
 .body {
@@ -335,11 +356,45 @@ body.resizing iframe {
   flex-direction: column;
 }
 .sidebar h3 {
+  margin: 8px 0 2px;
+}
+.sidebar .fold {
+  width: 100%;
+  border: none;
+  background: none;
+  justify-content: flex-start;
+  gap: 5px;
+  padding: 3px 4px;
   font-size: 11px;
+  font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--muted);
-  margin: 14px 8px 4px;
+}
+.sidebar .fold:hover {
+  color: var(--text);
+}
+.sidebar .fold .icon {
+  transform: rotate(90deg);
+  transition: transform 0.1s;
+}
+.sidebar .folded .fold .icon {
+  transform: none;
+}
+.sidebar section {
+  flex: none;
+}
+/* A folding list inside a section. */
+.sidebar .sub h3 {
+  margin: 2px 0 0 4px;
+}
+.sidebar .sub .fold {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 400;
+  font-size: 12px;
+  white-space: normal;
+  text-align: left;
 }
 .sidebar ul {
   list-style: none;
@@ -352,7 +407,7 @@ body.resizing iframe {
   background: none;
   text-align: left;
   justify-content: flex-start;
-  padding: 5px 8px;
+  padding: 3px 8px;
 }
 .sidebar li button.active {
   background: var(--select);
@@ -364,9 +419,73 @@ body.resizing iframe {
 .sidebar li.with-tool {
   display: flex;
 }
-.sidebar li.with-tool > button:first-child {
+.sidebar li.with-tool > button:first-child,
+.sidebar li .main-button {
   flex: 1;
   min-width: 0;
+}
+.sidebar li .grow,
+.sidebar .pick .grow {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A row with a radio button or a checkbox (Location, Accounts). */
+.sidebar .pick {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 8px;
+  border-radius: var(--radius);
+}
+.sidebar .pick:hover {
+  background: var(--accent-soft);
+}
+.sidebar .pick.active {
+  font-weight: 600;
+}
+.sidebar .pick input {
+  margin: 0;
+  flex: none;
+}
+.sidebar .loc {
+  flex: none;
+}
+/* A tag's colour, which is also the checkbox that shows only its mail. */
+.swatch-check {
+  appearance: none;
+  flex: none;
+  align-self: center;
+  width: 14px;
+  height: 14px;
+  margin: 0 0 0 6px;
+  padding: 0;
+  border: 1px solid var(--c);
+  border-radius: 4px;
+  background: var(--c);
+  cursor: pointer;
+  display: grid;
+  place-content: center;
+}
+.swatch-check:checked::before {
+  content: "✓";
+  color: #fff;
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 700;
+}
+.sidebar .keyword {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 4px 1px 22px;
+  font-size: 12.5px;
+}
+.sidebar .keyword button {
+  width: auto;
+  flex: none;
+  padding: 2px 4px;
+  font-size: 12px;
 }
 .sidebar .tool {
   width: auto !important;
@@ -380,7 +499,167 @@ body.resizing iframe {
 .sidebar .add {
   color: var(--muted);
 }
+
+/* People: takes the height that is left and scrolls on its own. The pane
+   as a whole scrolls when that is less than the list needs to be useful. */
+.sidebar .people:not(.folded) {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+.people-panel {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 0 4px;
+}
+.people-panel .tabs button {
+  flex: 1;
+  justify-content: center;
+  padding: 3px 4px;
+}
+.people-tools {
+  display: flex;
+  gap: 4px;
+}
+.people-tools input {
+  flex: 1 1 60px;
+  padding: 3px 7px;
+}
+.icon-button {
+  padding: 3px 6px;
+  flex: none;
+}
+.icon-button.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.address-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 12.5px;
+}
+.address-filter label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.address-filter input:not([type="checkbox"]) {
+  flex: 1 1 70px;
+  padding: 2px 6px;
+}
+.address-filter input.short {
+  flex: 0 1 48px;
+}
+[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.people-status {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 2px 8px;
+  font-size: 12px;
+  padding: 0 2px;
+}
+.people-status .check {
+  gap: 4px;
+}
+.people-status select {
+  padding: 2px;
+}
+.people-status button {
+  font-size: 12px;
+  padding: 0 2px;
+}
+/* Its basis, not its long content, counts in the height of the pane. */
+.people-list {
+  flex: 1 1 200px;
+  min-height: 120px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.people-list p {
+  margin: 10px;
+  font-size: 12.5px;
+}
+.person {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 40px;
+  padding-left: 7px;
+  user-select: none;
+}
+.person:hover {
+  background: var(--accent-soft);
+}
+.person.active {
+  background: var(--select);
+}
+.person input {
+  margin: 0;
+  flex: none;
+}
+.person .who {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  background: none;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 0;
+  text-align: left;
+  line-height: 1.25;
+  padding: 0 6px;
+}
+.person .who > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.person small {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.in-personal {
+  color: var(--muted);
+  padding-right: 6px;
+}
+/* Over the row's right end, so that names keep the width. */
+.person-tools {
+  position: absolute;
+  right: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  opacity: 0;
+  background: var(--accent-soft);
+  pointer-events: none;
+}
+.person:hover .person-tools,
+.person:focus-within .person-tools {
+  opacity: 1;
+  pointer-events: auto;
+}
+.person-tools button {
+  border: none;
+  background: none;
+  padding: 4px 6px;
+}
 .sidebar-foot {
+  flex: none;
   margin-top: auto;
   padding: 8px;
   color: var(--muted);
@@ -469,8 +748,51 @@ body.resizing iframe {
   background: none;
   padding: 0 4px;
 }
-.chip-rule {
-  border: 1px dashed var(--accent);
+.chip.plain {
+  padding-right: 10px;
+}
+.chip .swatch {
+  margin-right: 2px;
+}
+/* What narrows the list: a chip for each ("Show only"). */
+.show-only {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 2px 12px 6px;
+  font-size: 12.5px;
+  max-height: 104px;
+  overflow-y: auto;
+  flex: none;
+}
+.show-only .chip {
+  min-width: 0;
+  max-width: 260px;
+}
+.chip-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Tags on a message in the list: small squares in the tags' colours. */
+.tag-marks {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  vertical-align: middle;
+  flex: none;
+}
+.tag-mark {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50% 2px 2px 50%;
+  flex: none;
 }
 .selection-bar {
   display: flex;
@@ -572,7 +894,7 @@ body.resizing iframe {
   flex: none;
 }
 .unread-dot.on {
-  background: var(--accent);
+  background: var(--dot);
 }
 .msg .subject {
   padding-left: 14px;
@@ -609,12 +931,6 @@ body.resizing iframe {
   gap: 3px;
   align-items: center;
   width: 30px;
-}
-.flags .dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--accent);
 }
 .icon-flag {
   color: #d9822b;
@@ -755,13 +1071,13 @@ body.resizing iframe {
   display: inline-flex;
   flex-wrap: wrap;
 }
-.cats {
+.marks {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
 }
-.cats select {
+.marks select {
   padding: 1px 4px;
   font-size: 12.5px;
 }
@@ -890,8 +1206,12 @@ body.resizing iframe {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
   padding: 10px 16px;
   border-top: 1px solid var(--line);
+}
+.modal-body > p {
+  margin: 0;
 }
 .field {
   display: flex;
@@ -1035,6 +1355,47 @@ table.plain td {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+.rules > li + li {
+  border-top: 1px solid var(--line);
+  padding-top: 4px;
+}
+.rules > li.off .what {
+  opacity: 0.55;
+}
+.rules .what {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+}
+.rules .what code {
+  overflow-wrap: anywhere;
+}
+.rules .does {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+.rules .mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.rules .order {
+  display: inline-flex;
+  flex: none;
+}
+.rules .confirm {
+  margin: 4px 0;
+  padding: 6px 8px;
+  background: var(--accent-soft);
+  border-radius: var(--radius);
+}
+.tag-picks {
+  gap: 4px 14px;
 }
 .colors .color {
   width: 22px;
@@ -1190,7 +1551,7 @@ table.plain td {
   }
 
   .app.phone .sidebar-host {
-    display: block;
+    display: flex;
     position: fixed;
     top: 0;
     bottom: 0;
@@ -1205,9 +1566,27 @@ table.plain td {
   .app.phone.drawer .sidebar-host {
     transform: none;
   }
+  .app.phone .sidebar-host {
+    flex-direction: column;
+  }
   .app.phone .sidebar {
     width: 100%;
-    height: 100%;
+    flex: 1;
+    min-height: 0;
+  }
+  .drawer-head {
+    flex: none;
+    border-bottom: 1px solid var(--line);
+  }
+  .drawer-head button {
+    border: none;
+    background: none;
+    padding: 10px 12px;
+  }
+  /* Fingers need more room than a pointer. */
+  .sidebar li button,
+  .sidebar .pick {
+    min-height: 36px;
   }
   .drawer-backdrop {
     position: fixed;
@@ -1283,5 +1662,11 @@ table.plain td {
 @media (hover: none) {
   .sidebar .tool {
     opacity: 0.7;
+  }
+  .person .person-tools {
+    position: static;
+    opacity: 0.8;
+    pointer-events: auto;
+    background: none;
   }
 }

@@ -125,7 +125,7 @@ function ContactEditor({ edit, groups, onSaved, onDeleted }: { edit: Edit; group
 }
 
 /** Contacts, groups, suggestions from mail, merging and vCard. */
-export function AddressBook() {
+export function AddressBook({ id, add }: { id?: string; add?: { name: string; address: string } }) {
   const s = useStore();
   const [tab, setTab] = useState<"contacts" | "suggestions" | "similar" | "vcard">("contacts");
   const [text, setText] = useState("");
@@ -133,7 +133,7 @@ export function AddressBook() {
   const [list, setList] = useState<Contact[]>([]);
   const [total, setTotal] = useState(0);
   const [groups, setGroups] = useState<ContactGroup[]>([]);
-  const [edit, setEdit] = useState<Edit | null>(null);
+  const [edit, setEdit] = useState<Edit | null>(add ? { ...empty, display_name: add.name, addresses: [{ address: add.address, label: "" }] } : null);
   const [suggestions, setSuggestions] = useState<ContactSuggestion[]>([]);
   const [similar, setSimilar] = useState<string[][]>([]);
   const [vpath, setVpath] = useState("");
@@ -158,6 +158,12 @@ export function AddressBook() {
     if (tab === "similar") void s.attempt(async () => setSimilar((await ask({ cmd: "merge_candidates" }, "contact_sets")).sets));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
+
+  // Opened to change one contact.
+  useEffect(() => {
+    if (id) void s.attempt(async () => setEdit({ ...(await ask({ cmd: "get_contact", args: { id } }, "contact")) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
 
   const byId = new Map(list.map((c) => [c.id, c]));
 
@@ -211,10 +217,12 @@ export function AddressBook() {
               onSaved={(c) => {
                 setEdit({ ...c });
                 void load();
+                s.refresh();
               }}
               onDeleted={() => {
                 setEdit(null);
                 void load();
+                s.refresh();
               }}
             />
           ) : (
@@ -259,11 +267,11 @@ export function AddressBook() {
                     <AsyncButton
                       className="link"
                       onClick={async () => {
-                        await s.attempt(() => ask({ cmd: "dismiss_suggestion", args: { address: g.address } }, "done"));
+                        await s.attempt(() => ask({ cmd: "hide_address", args: { address: g.address } }, "done"));
                         setSuggestions((x) => x.filter((y) => y.address !== g.address));
                       }}
                     >
-                      Not now
+                      Hide
                     </AsyncButton>
                   </td>
                 </tr>
