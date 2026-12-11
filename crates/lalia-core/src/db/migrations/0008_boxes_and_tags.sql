@@ -132,3 +132,8 @@ ALTER TABLE harvested_addresses ADD COLUMN seen INTEGER NOT NULL DEFAULT 0;
 UPDATE harvested_addresses SET seen =
     (SELECT count(DISTINCT a.message_id) FROM message_addresses a JOIN messages m ON m.id = a.message_id
       WHERE a.address = harvested_addresses.address AND m.trashed_at IS NULL AND a.kind IN ('from', 'to', 'cc', 'bcc'));
+
+-- With the size, so that sorting mail by its largest attachment reads the
+-- index only.
+DROP INDEX attachments_message;
+CREATE INDEX attachments_message ON attachments(message_id, size);

@@ -220,6 +220,21 @@ fn message(conn: &Connection, id: i64) -> Result<DuplicateMessage> {
     })
 }
 
+/// The copies and the size of a message, for the sums over all groups.
+fn copies_and_size(conn: &Connection, id: i64) -> Result<(u64, u64)> {
+    let mut st = conn.prepare_cached(
+        "SELECT (SELECT coalesce(sum(copies), 0) FROM message_imports i WHERE i.message_id = m.id)
+              + (SELECT count(*) FROM locations l WHERE l.message_id = m.id), m.size
+         FROM messages m WHERE m.id = ?1",
+    )?;
+    Ok(st.query_row([id], |r| {
+        Ok((
+            r.get::<_, i64>(0)?.max(1) as u64,
+            r.get::<_, i64>(1)?.max(0) as u64,
+        ))
+    })?)
+}
+
 /// Groups as (keep, [(level, other)]), sorted by the kept message's id.
 type RawGroup = (i64, Vec<(DuplicateLevel, i64)>);
 
@@ -297,9 +312,9 @@ fn raw_groups(conn: &Connection) -> Result<Vec<RawGroup>> {
 }
 
 impl Core {
-    /// Find duplicates. See the module documentation for the levels.
-    pub fn find_duplicates(&self, opts: &DuplicateOptions) -> Result<DuplicateReport> {
-        let scope: Option<std::collections::HashSet<i64>> = match &opts.query {
+    /// The groups with a message that the query finds, or all groups.
+    fn duplicate_groups(&self, query_text: Option<&str>) -> Result<Vec<RawGroup>> {
+        let scope: Option<std::collections::HashSet<i64>> = match query_text {
             Some(q) if !q.trim().is_empty() => {
                 let q = query::parse(q)?;
                 Some(
@@ -314,41 +329,54 @@ impl Core {
             }
             _ => None,
         };
-        let conn = self.db().conn();
-        let mut groups = raw_groups(&conn)?;
+        let mut groups = raw_groups(&self.db().conn())?;
         if let Some(s) = &scope {
             groups.retain(|(k, o)| s.contains(k) || o.iter().any(|(_, id)| s.contains(id)));
         }
+        Ok(groups)
+    }
+
+    /// Find duplicates. See the module documentation for the levels.
+    pub fn find_duplicates(&self, opts: &DuplicateOptions) -> Result<DuplicateReport> {
+        let groups = self.duplicate_groups(opts.query.as_deref())?;
+        let conn = self.db().conn();
         let mut report = DuplicateReport {
             total_groups: groups.len() as u64,
             ..DuplicateReport::default()
         };
-        for (i, (keep, others)) in groups.iter().enumerate() {
-            let in_page =
-                i as u64 >= opts.offset && (i as u64) < opts.offset.saturating_add(opts.limit);
-            let keep_msg = message(&conn, *keep)?;
-            report.identical += keep_msg.copies() - 1;
-            let mut group = DuplicateGroup {
-                keep: keep_msg,
-                others: Vec::new(),
-            };
+        // Mail that is both on a server and here is a group of its own, so
+        // there can be very many: the sums need little of each, and only the
+        // groups asked for are read in full.
+        for (keep, others) in &groups {
+            report.identical += copies_and_size(&conn, *keep)?.0 - 1;
             for (level, id) in others {
-                let m = message(&conn, *id)?;
-                report.identical += m.copies() - 1;
-                report.extra_size += m.size.max(0) as u64;
+                let (copies, size) = copies_and_size(&conn, *id)?;
+                report.identical += copies - 1;
+                report.extra_size += size;
                 match level {
                     DuplicateLevel::MessageId => report.message_id += 1,
                     DuplicateLevel::Content => report.content += 1,
                     DuplicateLevel::Identical => {}
                 }
-                group.others.push(DuplicateOther {
-                    level: *level,
-                    message: m,
-                });
             }
-            if in_page {
-                report.groups.push(group);
-            }
+        }
+        let page = groups
+            .iter()
+            .skip(usize::try_from(opts.offset).unwrap_or(usize::MAX))
+            .take(usize::try_from(opts.limit).unwrap_or(usize::MAX));
+        for (keep, others) in page {
+            report.groups.push(DuplicateGroup {
+                keep: message(&conn, *keep)?,
+                others: others
+                    .iter()
+                    .map(|(level, id)| {
+                        Ok(DuplicateOther {
+                            level: *level,
+                            message: message(&conn, *id)?,
+                        })
+                    })
+                    .collect::<Result<_>>()?,
+            });
         }
         Ok(report)
     }
@@ -358,27 +386,23 @@ impl Core {
     /// and answered state, their box and their tags. Undo with
     /// [`Core::undo_bulk`]; a dry run counts.
     pub fn trash_duplicates(&self, query_text: Option<&str>, dry_run: bool) -> Result<BulkResult> {
-        let report = self.find_duplicates(&DuplicateOptions {
-            query: query_text.map(str::to_owned),
-            offset: 0,
-            limit: u64::MAX,
-        })?;
-        let pairs: Vec<(i64, i64)> = report
-            .groups
+        let groups = self.duplicate_groups(query_text)?;
+        let pairs: Vec<(i64, i64)> = groups
             .iter()
-            .flat_map(|g| g.others.iter().map(move |o| (g.keep.id, o.message.id)))
+            .flat_map(|(keep, others)| others.iter().map(move |(_, other)| (*keep, *other)))
             .collect();
         let ids: Vec<i64> = pairs.iter().map(|p| p.1).collect();
-        let size: u64 = report
-            .groups
-            .iter()
-            .flat_map(|g| g.others.iter())
-            .map(|o| o.message.size.max(0) as u64)
-            .sum();
+        let mut size = 0;
+        {
+            let conn = self.db().conn();
+            for id in &ids {
+                size += copies_and_size(&conn, *id)?.1;
+            }
+        }
         let mut result = BulkResult {
             action_id: None,
             dry_run,
-            matched: report.total_groups,
+            matched: groups.len() as u64,
             changed: ids.len() as u64,
             total_size: size,
         };
