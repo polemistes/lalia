@@ -19,6 +19,9 @@
 //!   D, `date:D` is during D. D is `YYYY`, `YYYY-MM` or `YYYY-MM-DD`.
 //! - Sizes take K, M and G suffixes (powers of 1024).
 //! - Trashed messages are left out unless the query contains `in:trash`.
+//! - Own mail is mail whose sender is one of the user's own addresses, which
+//!   the compiler is given. `in:inbox`, `in:sent` and `in:drafts` are the
+//!   views of those names (PLAN.md, section 4).
 
 use rusqlite::types::Value;
 
@@ -43,14 +46,20 @@ pub struct Compiler {
     pub target: Target,
     /// "Now" for `older:` and `newer:`, as Unix time.
     pub now: i64,
+    /// The user's own addresses, lower-case.
+    own: Vec<String>,
     params: Vec<Value>,
 }
 
-/// Inbox membership: not in any category, or in a category that shows its
-/// mail there always, or unread in one that shows it until read.
-pub const INBOX_SQL: &str = "(NOT EXISTS (SELECT 1 FROM message_categories mc WHERE mc.message_id = m.id)
- OR EXISTS (SELECT 1 FROM message_categories mc JOIN categories c ON c.id = mc.category_id
-            WHERE mc.message_id = m.id AND (c.inbox_policy = 'always' OR (c.inbox_policy = 'until_read' AND m.is_read = 0))))";
+/// A draft: flagged as one, or in a folder for drafts.
+const DRAFT_SQL: &str = "(m.is_draft = 1 OR m.id IN (
+    SELECT l.message_id FROM folders f JOIN locations l ON l.folder_id = f.id WHERE f.role = 'drafts'
+    UNION ALL SELECT i.message_id FROM message_imports i WHERE i.role = 'drafts'))";
+
+/// In no box, or unread in a box whose mail stays in the Inbox until read.
+const UNBOXED_SQL: &str = "(NOT EXISTS (SELECT 1 FROM box_messages bm WHERE bm.message_id = m.id)
+    OR (m.is_read = 0 AND EXISTS (SELECT 1 FROM box_messages bm JOIN boxes b ON b.id = bm.box_id
+                                  WHERE bm.message_id = m.id AND b.stay_until_read = 1)))";
 
 /// Parse a size such as `5M`, `100k`, `1.5G` or `1234`.
 pub fn parse_size(v: &str) -> Result<i64> {
@@ -161,17 +170,19 @@ fn fts_query(column: Option<&str>, value: &str) -> String {
     }
 }
 
-fn like_escape(s: &str) -> String {
+pub(crate) fn like_escape(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
 }
 
 impl Compiler {
-    pub fn new(target: Target, now: i64) -> Self {
+    /// `own` are the user's own addresses, lower-case.
+    pub fn new(target: Target, now: i64, own: &[String]) -> Self {
         Self {
             target,
             now,
+            own: own.to_vec(),
             params: Vec::new(),
         }
     }
@@ -226,6 +237,27 @@ impl Compiler {
             Expr::Not(x) => format!("(NOT coalesce({}, 0))", self.expr(x)?),
             Expr::Term(t) => self.term(t)?,
         })
+    }
+
+    /// `column` is one of the user's own addresses.
+    fn own_address(&mut self, column: &str) -> String {
+        if self.own.is_empty() {
+            return "0".into();
+        }
+        let marks = vec!["?"; self.own.len()].join(",");
+        self.params
+            .extend(self.own.iter().map(|a| Value::from(a.clone())));
+        format!("{column} IN ({marks})")
+    }
+
+    /// Mail in a folder with a role, on a server or imported.
+    fn role(&mut self, role: &str) -> String {
+        let p1 = self.p(role.to_string());
+        let p2 = self.p(role.to_string());
+        format!(
+            "m.id IN (SELECT l.message_id FROM folders f JOIN locations l ON l.folder_id = f.id WHERE f.role = {p1}
+                      UNION ALL SELECT i.message_id FROM message_imports i WHERE i.role = {p2})"
+        )
     }
 
     fn addr_match(&mut self, kinds: &[&str], v: &str) -> String {
@@ -333,28 +365,37 @@ impl Compiler {
                 let p2 = self.p(format!("{}.%", like_escape(&lv)));
                 format!("(m.list_id = {p1} OR m.list_id LIKE {p2} ESCAPE '\\')")
             }
-            Field::Category => {
+            Field::Box => {
                 if lv == "none" {
-                    "NOT EXISTS (SELECT 1 FROM message_categories mc WHERE mc.message_id = m.id)"
-                        .into()
+                    "NOT EXISTS (SELECT 1 FROM box_messages bm WHERE bm.message_id = m.id)".into()
                 } else {
                     let p1 = self.p(lv.clone());
                     let p2 = self.p(v.to_string());
                     format!(
-                        "EXISTS (SELECT 1 FROM message_categories mc JOIN categories c ON c.id = mc.category_id WHERE mc.message_id = m.id AND (ulower(c.name) = {p1} OR c.id = {p2}))"
+                        "m.id IN (SELECT bm.message_id FROM boxes b JOIN box_messages bm ON bm.box_id = b.id WHERE {p1} IN (ulower(b.name), b.builtin) OR b.id = {p2})"
                     )
                 }
             }
+            Field::Role => {
+                if !crate::mail::roles::ROLES.contains(&lv.as_str()) {
+                    return Err(unknown(
+                        "role",
+                        "inbox, sent, drafts, trash, junk or archive",
+                    ));
+                }
+                self.role(&lv)
+            }
             Field::Has => match lv.as_str() {
                 "attachment" | "attachments" => "m.has_attachments = 1".into(),
-                "tag" | "keyword" => {
+                "tag" | "tags" => {
+                    "EXISTS (SELECT 1 FROM message_tags mt WHERE mt.message_id = m.id)".into()
+                }
+                "keyword" | "keywords" => {
                     "EXISTS (SELECT 1 FROM message_keywords k WHERE k.message_id = m.id)".into()
                 }
                 "list" => "m.list_id IS NOT NULL".into(),
-                "category" => {
-                    "EXISTS (SELECT 1 FROM message_categories mc WHERE mc.message_id = m.id)".into()
-                }
-                _ => return Err(unknown("has", "attachment, tag, list or category")),
+                "box" => "EXISTS (SELECT 1 FROM box_messages bm WHERE bm.message_id = m.id)".into(),
+                _ => return Err(unknown("has", "attachment, tag, keyword, list or box")),
             },
             Field::Is => match lv.as_str() {
                 "read" | "seen" => "m.is_read = 1".into(),
@@ -364,20 +405,48 @@ impl Compiler {
                 "answered" | "replied" => "m.is_answered = 1".into(),
                 "unanswered" => "m.is_answered = 0".into(),
                 "draft" => "m.is_draft = 1".into(),
+                "mine" => self.own_address("m.from_addr"),
                 _ => {
                     return Err(unknown(
                         "is",
-                        "read, unread, flagged, unflagged, answered, unanswered or draft",
+                        "read, unread, flagged, unflagged, answered, unanswered, draft or mine",
                     ));
                 }
             },
             Field::In => match lv.as_str() {
-                "inbox" => INBOX_SQL.into(),
+                "inbox" => {
+                    // Mail from others, and mail to oneself.
+                    let mine = self.own_address("m.from_addr");
+                    let to_me = self.own_address("o.address");
+                    format!(
+                        "(NOT {DRAFT_SQL} AND (NOT {mine} OR EXISTS (SELECT 1 FROM message_addresses o
+                            WHERE o.message_id = m.id AND o.kind IN ('to', 'cc', 'bcc') AND {to_me})) AND {UNBOXED_SQL})"
+                    )
+                }
+                "sent" => {
+                    let mine = self.own_address("m.from_addr");
+                    format!(
+                        "(({mine} AND NOT {DRAFT_SQL}) OR m.id IN (SELECT l.message_id FROM folders f
+                            JOIN locations l ON l.folder_id = f.id WHERE f.role = 'sent'))"
+                    )
+                }
+                "drafts" => DRAFT_SQL.into(),
                 "trash" => "m.trashed_at IS NOT NULL".into(),
                 "all" | "anywhere" => "1".into(),
-                _ => return Err(unknown("in", "inbox, trash or all")),
+                _ => return Err(unknown("in", "inbox, sent, drafts, trash or all")),
             },
             Field::Tag => {
+                if lv == "none" {
+                    "NOT EXISTS (SELECT 1 FROM message_tags mt WHERE mt.message_id = m.id)".into()
+                } else {
+                    let p1 = self.p(lv.clone());
+                    let p2 = self.p(v.to_string());
+                    format!(
+                        "m.id IN (SELECT mt.message_id FROM tags t JOIN message_tags mt ON mt.tag_id = t.id WHERE ulower(t.name) = {p1} OR t.id = {p2})"
+                    )
+                }
+            }
+            Field::Keyword => {
                 let p = self.p(lv);
                 format!(
                     "EXISTS (SELECT 1 FROM message_keywords k WHERE k.message_id = m.id AND ulower(k.keyword) = {p})"
@@ -441,13 +510,16 @@ impl Compiler {
                       OR EXISTS (SELECT 1 FROM message_imports i WHERE i.message_id = m.id AND (ulower(i.folder) = {p3} OR ulower(i.folder) LIKE {p4} ESCAPE '\\')))"
                 )
             }
+            Field::Account if lv == "none" => {
+                "NOT EXISTS (SELECT 1 FROM message_accounts ma WHERE ma.message_id = m.id)".into()
+            }
             Field::Account => {
                 let p1 = self.p(lv.clone());
                 let p2 = self.p(lv.clone());
                 let p3 = self.p(v.to_string());
                 format!(
-                    "EXISTS (SELECT 1 FROM locations l JOIN folders f ON f.id = l.folder_id JOIN accounts ac ON ac.id = f.account_id
-                             WHERE l.message_id = m.id AND (ulower(ac.name) = {p1} OR ulower(ac.email) = {p2} OR ac.id = {p3}))"
+                    "EXISTS (SELECT 1 FROM message_accounts ma JOIN accounts ac ON ac.id = ma.account_id
+                             WHERE ma.message_id = m.id AND (ulower(ac.name) = {p1} OR ulower(ac.email) = {p2} OR ac.id = {p3}))"
                 )
             }
             f if f.is_attachment() => match self.target {
@@ -491,11 +563,18 @@ impl Compiler {
                 }
             }
             Field::Id => {
-                let id: i64 = v
-                    .parse()
+                let ids: Vec<i64> = v
+                    .split(',')
+                    .map(|id| id.parse())
+                    .collect::<std::result::Result<_, _>>()
                     .map_err(|_| Error::invalid(format!("not a message id: '{v}'")))?;
-                let p = self.p(id);
-                format!("m.id = {p}")
+                if let [id] = ids[..] {
+                    let p = self.p(id);
+                    format!("m.id = {p}")
+                } else {
+                    let p = self.p(serde_json::to_string(&ids).expect("numbers encode"));
+                    format!("m.id IN (SELECT value FROM json_each({p}))")
+                }
             }
             Field::Thread => {
                 let id: i64 = v

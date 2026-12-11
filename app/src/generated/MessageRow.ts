@@ -6,6 +6,10 @@ import type { LocationState } from "./LocationState";
  */
 export type MessageRow = { id: number, thread_id: number, date: number, from_name: string, from_addr: string, subject: string, size: number, is_read: boolean, is_flagged: boolean, is_answered: boolean, is_draft: boolean, has_attachments: boolean, list_id: string | null, location: LocationState, 
 /**
+ * Ids of the message's tags, in the order of the tags.
+ */
+tags: Array<string>, 
+/**
  * Key of the group the row belongs to, when grouped.
  */
 group: string | null, };

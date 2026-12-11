@@ -10,10 +10,12 @@ use std::sync::Arc;
 
 use futures_util::TryStreamExt;
 use lalia_core::accounts::{AccountInput, Security, ServerSettings};
+use lalia_core::boxes::MailBoxInput;
 use lalia_core::bulk::{BulkAction, BulkRequest};
-use lalia_core::categories::{CategoryInput, InboxPolicy, RuleInput};
 use lalia_core::mail::canonicalize;
 use lalia_core::query::parse;
+use lalia_core::rules::RuleInput;
+use lalia_core::scope::Scope;
 use lalia_core::secrets::{MemorySecrets, SecretStore};
 use lalia_core::store::hash_bytes;
 use lalia_core::sync::{Faults, OpState};
@@ -283,6 +285,7 @@ async fn two_way_flags_and_changes_by_other_clients() {
         .bulk(&BulkRequest {
             action: BulkAction::MarkRead,
             query: q.clone(),
+            scope: Scope::default(),
             dry_run: false,
         })
         .unwrap();
@@ -414,14 +417,20 @@ async fn move_to_device_and_back() {
     assert!(!ids.is_empty());
 
     // Dry run: counts only.
-    let dry = env.core.move_to_device(&q, true).unwrap();
+    let dry = env
+        .core
+        .move_to_device(&q, &Scope::default(), true)
+        .unwrap();
     assert!(dry.dry_run);
     assert_eq!(dry.messages as usize, ids.len());
     assert!(dry.bytes > 0);
     assert!(env.core.list_pending_ops(None).unwrap().is_empty());
     assert_eq!(env.count("SELECT count(*) FROM messages WHERE kept = 1"), 0);
 
-    let done = env.core.move_to_device(&q, false).unwrap();
+    let done = env
+        .core
+        .move_to_device(&q, &Scope::default(), false)
+        .unwrap();
     assert_eq!(done.messages, dry.messages);
     assert_eq!(done.server_copies, dry.server_copies);
     assert_eq!(
@@ -461,11 +470,11 @@ async fn move_to_device_and_back() {
     let back_q = "location:device-only";
     let dry = env
         .core
-        .move_to_server(back_q, &env.account, "INBOX", true)
+        .move_to_server(back_q, &Scope::default(), &env.account, "INBOX", true)
         .unwrap();
     assert_eq!(dry.server_copies as usize, ids.len());
     env.core
-        .move_to_server(back_q, &env.account, "INBOX", false)
+        .move_to_server(back_q, &Scope::default(), &env.account, "INBOX", false)
         .unwrap();
     let r = env.core.sync_account(&env.account).await.unwrap();
     assert_eq!(r.ops_done as usize, ids.len());
@@ -500,12 +509,13 @@ async fn offline_changes_are_replayed() {
         .bulk(&BulkRequest {
             action: BulkAction::MarkRead,
             query: format!("id:{one}"),
+            scope: Scope::default(),
             dry_run: false,
         })
         .unwrap();
     let other = env.ids(&format!("location:server -id:{one}"))[0];
     env.core
-        .move_to_device(&format!("id:{other}"), false)
+        .move_to_device(&format!("id:{other}"), &Scope::default(), false)
         .unwrap();
     for _ in 0..2 {
         let e = env.core.sync_account(&env.account).await.unwrap_err();
@@ -615,7 +625,9 @@ async fn interrupted_upload_is_not_sent_twice() {
     };
     env.core.sync_account(&env.account).await.unwrap();
     let id = env.ids("folder:INBOX")[0];
-    env.core.move_to_device(&format!("id:{id}"), false).unwrap();
+    env.core
+        .move_to_device(&format!("id:{id}"), &Scope::default(), false)
+        .unwrap();
     env.core.sync_account(&env.account).await.unwrap();
     let hash: String = env
         .core
@@ -627,7 +639,13 @@ async fn interrupted_upload_is_not_sent_twice() {
         .unwrap();
 
     env.core
-        .move_to_server(&format!("id:{id}"), &env.account, "Archive", false)
+        .move_to_server(
+            &format!("id:{id}"),
+            &Scope::default(),
+            &env.account,
+            "Archive",
+            false,
+        )
         .unwrap();
     env.core.set_faults(Faults {
         fail_after_append: true,
@@ -669,7 +687,7 @@ async fn deletion_needs_a_verified_local_copy() {
     let id = env.ids("folder:INBOX")[0];
     let report = env
         .core
-        .delete_from_server(&format!("id:{id}"), false)
+        .delete_from_server(&format!("id:{id}"), &Scope::default(), false)
         .unwrap();
     assert_eq!(report.messages, 1);
     // The local copy went to the trash and can be restored.
@@ -812,39 +830,51 @@ async fn new_mail_is_announced_once_and_only_when_wanted() {
     assert!(r.new_messages > 0);
     assert_eq!(r.new_mail, Default::default());
 
-    // A rule that keeps quiet about a newsletter.
-    let cat = env
-        .core
-        .save_category(&CategoryInput {
+    // A box that keeps quiet about a newsletter, and one that does not.
+    let mut news = MailBoxInput {
+        id: None,
+        name: "News".into(),
+        color: None,
+        stay_until_read: false,
+        notify: false,
+    };
+    news.id = Some(env.core.save_box(&news).unwrap().id);
+    env.core
+        .save_box(&MailBoxInput {
             id: None,
-            name: "News".into(),
-            color: None,
-            inbox_policy: InboxPolicy::UntilRead,
+            name: "Friends".into(),
+            notify: true,
+            ..news.clone()
         })
         .unwrap();
-    let rule = env
-        .core
-        .save_rule(&RuleInput {
-            id: None,
-            category_id: cat.id.clone(),
-            query: "from:news@shop.example".into(),
-            enabled: true,
-            notify: false,
-        })
-        .unwrap();
-    assert!(!rule.notify);
-    assert!(!env.core.get_category(&cat.id).unwrap().rules[0].notify);
+    for (query, target) in [
+        ("from:news@shop.example", "News"),
+        ("from:anna", "Friends"),
+        ("from:prize@spam.example", "Junk"),
+    ] {
+        env.core
+            .save_rule(&RuleInput {
+                id: None,
+                query: query.into(),
+                box_id: Some(target.into()),
+                tags: vec![],
+                enabled: true,
+            })
+            .unwrap();
+    }
 
     let mut s = env.session().await;
     let anna = mail("Anna Berg <anna@friends.example>", "Lunch on Friday");
     for (folder, flags, raw) in [
         ("INBOX", None, anna.clone()),
         ("INBOX", None, mail("bo@friends.example", "No name here")),
-        // Not announced: read elsewhere, the user's own, quiet by rule,
-        // and mail in the folders for sent mail, trash and junk.
+        // Not announced: read elsewhere, the user's own, in a quiet box,
+        // put in Junk by a filter, and mail in the folders for sent mail,
+        // trash and junk.
         ("INBOX", Some("(\\Seen)"), mail("c@friends.example", "Seen")),
         ("INBOX", None, mail("Tester <tester@example.org>", "My own")),
         ("INBOX", None, mail("News <news@shop.example>", "Offers")),
+        ("INBOX", None, mail("prize@spam.example", "You won")),
         ("Sent", None, mail("d@friends.example", "In sent")),
         ("Trash", None, mail("e@friends.example", "In trash")),
         ("Junk", None, mail("f@friends.example", "In junk")),
@@ -852,7 +882,7 @@ async fn new_mail_is_announced_once_and_only_when_wanted() {
         s.append(folder, flags, None, &raw).await.unwrap();
     }
     let r = env.core.sync_account(&env.account).await.unwrap();
-    assert_eq!(r.new_messages, 8);
+    assert_eq!(r.new_messages, 9);
     assert_eq!(r.new_mail.count, 2, "{:?}", r.new_mail);
     let mut told: Vec<(&str, &str)> = r
         .new_mail
@@ -868,22 +898,17 @@ async fn new_mail_is_announced_once_and_only_when_wanted() {
             ("bo@friends.example", "No name here")
         ]
     );
-    // The rule still sorted the newsletter.
-    assert_eq!(env.ids("category:News").len(), 1);
+    assert_eq!(env.ids("box:news").len(), 1);
+    assert_eq!(env.ids("box:friends").len(), 1);
+    assert_eq!(env.ids("box:junk -role:junk").len(), 1);
+    assert_eq!(env.ids("box:junk role:junk").len(), 1);
     // Told once: the next sync has nothing new.
     let r = env.core.sync_account(&env.account).await.unwrap();
     assert_eq!(r.new_mail, Default::default());
 
-    // With the rule's announcement on again, its mail is announced.
-    env.core
-        .save_rule(&RuleInput {
-            id: Some(rule.id.clone()),
-            category_id: cat.id.clone(),
-            query: rule.query.clone(),
-            enabled: true,
-            notify: true,
-        })
-        .unwrap();
+    // With the box's announcement on, its mail is announced.
+    news.notify = true;
+    env.core.save_box(&news).unwrap();
     s.append(
         "INBOX",
         None,

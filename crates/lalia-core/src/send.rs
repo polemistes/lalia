@@ -307,7 +307,12 @@ impl Core {
                 },
             )?;
             let id = added.id();
-            crate::categories::apply_rules(&tx, None, Some(&[id]))?;
+            // Whose mail it is, also before (or without) a copy on the server.
+            tx.execute(
+                "INSERT OR IGNORE INTO message_accounts (message_id, account_id) VALUES (?1, ?2)",
+                params![id, account.id],
+            )?;
+            crate::rules::apply(&tx, Some(&[id]), None)?;
             if let Some(folder) = &sent_folder {
                 let now = crate::time::now();
                 tx.execute(
@@ -367,7 +372,8 @@ impl Core {
             )
             .optional()?
             .ok_or_else(|| Error::not_found(format!("message {message}")))?;
-        // The account: given, or the one the message is on, or the first.
+        // The account: given, or the one the message belongs to (where it is
+        // now, if it has been on several), or the first.
         let account = match account {
             Some(a) => {
                 load_account(&conn, a)?;
@@ -375,8 +381,10 @@ impl Core {
             }
             None => conn
                 .query_row(
-                    "SELECT f.account_id FROM locations l JOIN folders f ON f.id = l.folder_id
-                     WHERE l.message_id = ?1 LIMIT 1",
+                    "SELECT ma.account_id FROM message_accounts ma WHERE ma.message_id = ?1
+                     ORDER BY EXISTS (SELECT 1 FROM locations l JOIN folders f ON f.id = l.folder_id
+                                      WHERE l.message_id = ?1 AND f.account_id = ma.account_id) DESC
+                     LIMIT 1",
                     [message],
                     |r| r.get(0),
                 )

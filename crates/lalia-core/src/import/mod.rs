@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use crate::mail::roles::role_of_import;
 use crate::mail::{Flags, NewMessage, add_message, canonicalize, find_by_hash};
 use crate::store::hash_bytes;
 use crate::{Core, Error, ErrorKind, Result};
@@ -440,15 +441,22 @@ impl Core {
                 let n = copies.entry((added.id(), m.folder.clone())).or_insert(0);
                 *n += 1;
                 tx.prepare_cached(
-                    "INSERT INTO message_imports (message_id, source_id, folder, copies) VALUES (?1, ?2, ?3, ?4)
+                    "INSERT INTO message_imports (message_id, source_id, folder, copies, role) VALUES (?1, ?2, ?3, ?4, ?5)
                      ON CONFLICT (message_id, source_id, folder) DO UPDATE SET copies = max(copies, excluded.copies)",
                 )?
-                .execute(params![added.id(), sid, m.folder, *n])?;
+                .execute(params![
+                    added.id(),
+                    sid,
+                    m.folder,
+                    *n,
+                    role_of_import(&m.folder)
+                ])?;
             }
         }
-        // New mail goes through the category rules, after its import folder
-        // is recorded so that folder: rules see it.
-        crate::categories::apply_rules(&tx, None, Some(&new_ids))?;
+        // Its keywords set its tags, and then it goes through the filters,
+        // after its import folder is recorded so that folder: filters see it.
+        crate::tags::from_keywords(&tx, &new_ids)?;
+        crate::rules::apply(&tx, Some(&new_ids), None)?;
         // The stored files are durable before the rows that point at them.
         pending.sync()?;
         tx.commit()?;

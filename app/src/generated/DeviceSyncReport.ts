@@ -17,7 +17,7 @@ sent: number,
  */
 uploaded: boolean, 
 /**
- * Categories or groups with the same name that were made one.
+ * Boxes, tags or groups with the same name that were made one.
  */
 merged: number, 
 /**
@@ -26,6 +26,6 @@ merged: number,
  */
 not_applied: number, 
 /**
- * Messages put in categories by rules that arrived.
+ * Messages put in boxes by filters that arrived.
  */
 rule_additions: number, };

@@ -6,11 +6,13 @@
 use std::collections::BTreeSet;
 
 use lalia_core::Core;
+use lalia_core::boxes::MailBoxInput;
 use lalia_core::bulk::{BulkAction, BulkRequest};
-use lalia_core::categories::{CategoryInput, InboxPolicy};
 use lalia_core::import::ImportOptions;
 use lalia_core::query::parse;
+use lalia_core::scope::{Scope, ScopeLocation};
 use lalia_core::settings::Settings;
+use lalia_core::tags::TagInput;
 use lalia_testkit::fixtures::mbox::{MboxOptions, write_mbox};
 use lalia_testkit::fixtures::{Config, Message, generate};
 
@@ -46,6 +48,7 @@ fn req(action: BulkAction, query: &str, dry_run: bool) -> BulkRequest {
     BulkRequest {
         action,
         query: query.into(),
+        scope: Scope::default(),
         dry_run,
     }
 }
@@ -53,14 +56,47 @@ fn req(action: BulkAction, query: &str, dry_run: bool) -> BulkRequest {
 #[test]
 fn dry_run_execute_undo_for_every_action() {
     let (_d, core) = setup();
-    let cat = core
-        .save_category(&CategoryInput {
+    let target = core
+        .save_box(&MailBoxInput {
             id: None,
             name: "Bulk".into(),
             color: None,
-            inbox_policy: InboxPolicy::Always,
+            stay_until_read: false,
+            notify: true,
         })
         .unwrap();
+    core.save_box(&MailBoxInput {
+        id: None,
+        name: "Before".into(),
+        color: None,
+        stay_until_read: false,
+        notify: true,
+    })
+    .unwrap();
+    // Some of the mail the actions change is in another box already, and
+    // some has the tag already: undo must put back exactly that.
+    core.move_to_box(
+        "before",
+        &ids(&core, "has:attachment larger:20K")
+            .into_iter()
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let tag = core
+        .save_tag(&TagInput {
+            id: None,
+            name: "Pile".into(),
+            color: None,
+        })
+        .unwrap();
+    core.tag_messages(
+        "pile",
+        &ids(&core, "has:list").into_iter().collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let off: Vec<i64> = ids(&core, "has:attachment has:list").into_iter().collect();
+    assert!(!off.is_empty());
+    core.untag_messages("pile", &off).unwrap();
     let cases: Vec<(BulkAction, &str, &str)> = vec![
         // action, query, query that holds for every changed message after
         (BulkAction::MarkRead, "has:attachment", "is:read"),
@@ -68,29 +104,40 @@ fn dry_run_execute_undo_for_every_action() {
         (BulkAction::Flag, "has:list", "is:flagged"),
         (BulkAction::Unflag, "is:flagged", "is:unflagged"),
         (
-            BulkAction::AssignCategory {
-                category: "bulk".into(),
+            BulkAction::MoveToBox {
+                target: "bulk".into(),
             },
             "has:attachment",
-            "category:bulk",
+            "box:bulk",
+        ),
+        (BulkAction::ToInbox, "has:attachment", "box:none"),
+        (
+            BulkAction::AddTag { tag: "pile".into() },
+            "has:attachment",
+            "tag:pile",
         ),
         (
-            BulkAction::UnassignCategory {
-                category: cat.id.clone(),
+            BulkAction::RemoveTag {
+                tag: tag.id.clone(),
             },
-            "has:attachment larger:20K",
-            "-category:bulk",
+            "larger:5K",
+            "-tag:pile",
         ),
         (BulkAction::Trash, "has:list", "in:trash"),
         (BulkAction::Restore, "larger:5K", "-in:trash"),
     ];
     for (action, query, after) in cases {
-        let snapshot = |core: &Core| -> Vec<(i64, bool, bool, Option<i64>, i64)> {
+        type State = (i64, bool, bool, Option<i64>, Option<String>);
+        let snapshot = |core: &Core| -> Vec<State> {
             core.db()
                 .conn()
                 .prepare(
                     "SELECT id, is_read, is_flagged, trashed_at IS NOT NULL,
-                            (SELECT count(*) FROM message_categories mc WHERE mc.message_id = m.id) FROM messages m ORDER BY id",
+                            (SELECT count(*) || coalesce(max(box_id || source), '') FROM box_messages b WHERE b.message_id = m.id)
+                            || '/' || (SELECT count(*) FROM placed_by_hand p WHERE p.message_id = m.id)
+                            || '/' || (SELECT coalesce(group_concat(tag_id), '') FROM (SELECT tag_id FROM message_tags t WHERE t.message_id = m.id ORDER BY tag_id))
+                            || '/' || (SELECT coalesce(group_concat(tag_id), '') FROM (SELECT tag_id FROM tag_removals t WHERE t.message_id = m.id ORDER BY tag_id))
+                            FROM messages m ORDER BY id",
                 )
                 .unwrap()
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, Option<i64>>(3)?, r.get(4)?)))
@@ -98,17 +145,6 @@ fn dry_run_execute_undo_for_every_action() {
                 .map(Result::unwrap)
                 .collect()
         };
-        if matches!(action, BulkAction::UnassignCategory { .. }) {
-            // The assign case was undone; give the category members.
-            core.bulk(&req(
-                BulkAction::AssignCategory {
-                    category: cat.id.clone(),
-                },
-                "has:attachment",
-                false,
-            ))
-            .unwrap();
-        }
         let before = snapshot(&core);
         let dry = core.bulk(&req(action.clone(), query, true)).unwrap();
         assert!(dry.dry_run && dry.action_id.is_none());
@@ -151,7 +187,7 @@ fn dry_run_execute_undo_for_every_action() {
             changed.is_subset(&sat),
             "{action:?}: not all changed messages satisfy {after}"
         );
-        assert_ne!(snapshot(&core), before);
+        assert!(snapshot(&core) != before, "{action:?} changed nothing");
         // Running it again changes nothing.
         assert_eq!(
             core.bulk(&req(action.clone(), query, true))
@@ -176,14 +212,16 @@ fn dry_run_execute_undo_for_every_action() {
         }
     }
     let log = core.list_bulk_actions(100).unwrap();
-    assert_eq!(log.len(), 10);
+    assert_eq!(log.len(), 11);
     assert!(log.windows(2).all(|p| p[0].id > p[1].id));
-    assert_eq!(log.iter().filter(|r| r.undone_at.is_some()).count(), 8);
-    // Recorded with the category's id, so undo survives a rename.
-    assert!(log.iter().any(|r| r.action
-        == BulkAction::AssignCategory {
-            category: cat.id.clone()
-        }));
+    assert_eq!(log.iter().filter(|r| r.undone_at.is_some()).count(), 10);
+    // Recorded with the ids, so undo survives a rename.
+    for action in [
+        BulkAction::MoveToBox { target: target.id },
+        BulkAction::AddTag { tag: tag.id },
+    ] {
+        assert!(log.iter().any(|r| r.action == action));
+    }
 }
 
 #[test]
@@ -204,22 +242,58 @@ fn restore_runs_on_the_trash_and_bad_input_is_refused() {
         core.bulk(&req(BulkAction::Trash, "is:read group:year", true))
             .is_err()
     );
-    assert!(
-        core.bulk(&req(
-            BulkAction::AssignCategory {
-                category: "nope".into()
-            },
-            "",
-            true
-        ))
-        .is_err()
-    );
+    for action in [
+        BulkAction::MoveToBox {
+            target: "nope".into(),
+        },
+        BulkAction::AddTag { tag: "nope".into() },
+        BulkAction::RemoveTag { tag: "nope".into() },
+    ] {
+        assert!(core.bulk(&req(action, "", true)).is_err());
+    }
     assert!(core.undo_bulk(999).is_err());
     // An action that changes nothing is not recorded.
     let none = core
         .bulk(&req(BulkAction::MarkRead, "zzqqxxnothing", false))
         .unwrap();
     assert_eq!((none.changed, none.action_id), (0, None));
+}
+
+/// A bulk action changes what is shown: the query and the scope together.
+#[test]
+fn a_scope_narrows_a_bulk_action() {
+    let (_d, core) = setup();
+    let kept = ids(&core, "has:attachment");
+    core.db()
+        .conn()
+        .execute_batch(
+            "INSERT INTO accounts (id, name, email, created_at, updated_at) VALUES ('a', 'A', 'a@example.org', 0, 0);
+             INSERT INTO folders (id, account_id, path) VALUES (1, 'a', 'INBOX');
+             INSERT INTO locations (message_id, folder_id, uid) SELECT id, 1, id FROM messages WHERE id % 3 = 0;",
+        )
+        .unwrap();
+    let request = BulkRequest {
+        scope: Scope {
+            location: ScopeLocation::Both,
+            accounts: vec!["a".into()],
+            ..Scope::default()
+        },
+        ..req(BulkAction::Trash, "has:attachment", false)
+    };
+    let dry = core
+        .bulk(&BulkRequest {
+            dry_run: true,
+            ..request.clone()
+        })
+        .unwrap();
+    let done = core.bulk(&request).unwrap();
+    let want: BTreeSet<i64> = kept.into_iter().filter(|id| id % 3 == 0).collect();
+    assert!(!want.is_empty());
+    assert_eq!(ids(&core, "in:trash"), want);
+    assert_eq!(
+        (dry.changed, done.changed),
+        (want.len() as u64, dry.changed)
+    );
 }
 
 #[test]
@@ -314,4 +388,50 @@ fn empty_trash_respects_retention_and_servers() {
                 .unwrap(),
         )
         .unwrap();
+}
+
+/// Acting on the messages selected in the list: their ids in one term,
+/// however many they are. Only a short form is kept in the list of actions.
+#[test]
+fn many_selected_messages() {
+    let (_d, core) = setup();
+    let all = core
+        .matching_ids(&lalia_core::query::parse("is:unflagged").unwrap())
+        .unwrap();
+    assert!(all.len() > 1000);
+    let joined = |sep: &str| {
+        all.iter()
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(sep)
+    };
+    let ids = format!("id:{}", joined(","));
+    let p = core
+        .bulk(&BulkRequest {
+            action: BulkAction::Flag,
+            query: ids.clone(),
+            scope: Scope::default(),
+            dry_run: false,
+        })
+        .unwrap();
+    assert_eq!((p.matched, p.changed), (all.len() as u64, all.len() as u64));
+    let log = core.list_bulk_actions(1).unwrap();
+    assert!(log[0].query.starts_with("id:") && log[0].query.len() < 600);
+    let undone = core.undo_bulk(p.action_id.unwrap()).unwrap();
+    assert_eq!(undone.changed, all.len() as u64);
+
+    // The same text comes back from the syntax tree.
+    let q = lalia_core::query::parse(&ids).unwrap();
+    assert_eq!(lalia_core::query::print(&q), ids);
+    // A list longer than any other query may be.
+    let long = format!("id:{}", vec!["123456"; 100_000].join(","));
+    assert!(lalia_core::query::parse(&long).is_ok());
+    assert!(lalia_core::query::parse(&"from:a ".repeat(3000)).is_err());
+    for bad in ["id:1,", "id:,", "id:1,x"] {
+        assert!(
+            core.matching_ids(&lalia_core::query::parse(bad).unwrap())
+                .is_err(),
+            "{bad} accepted"
+        );
+    }
 }

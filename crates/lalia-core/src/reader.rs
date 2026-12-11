@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Robert Emil Berge
 
 //! Reading one message: its headers, text, sanitized HTML, attachments,
-//! categories and where it is. Also quiet flag changes for the reader
+//! box and tags and where it is. Also quiet flag changes for the reader
 //! (opening a message marks it read without filling the undo history).
 
 use std::borrow::Cow;
@@ -15,9 +15,10 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::Core;
-use crate::categories::Membership;
+use crate::boxes::Placement;
 use crate::error::{Error, Result};
 use crate::sync::queue_flags;
+use crate::tags::TagMark;
 
 /// One address in a header.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,7 +101,10 @@ pub struct MessageDetail {
     /// Remote content was allowed for this message or its sender.
     pub remote_allowed: bool,
     pub attachments: Vec<MessageAttachment>,
-    pub categories: Vec<Membership>,
+    /// The box it is in; None when it is in none.
+    #[serde(rename = "box")]
+    pub placement: Option<Placement>,
+    pub tags: Vec<TagMark>,
 }
 
 /// Flag changes from the reader. Unset fields stay as they are.
@@ -332,7 +336,8 @@ impl Core {
                 .remote_content_senders
                 .iter()
                 .any(|s| s.eq_ignore_ascii_case(&from_addr));
-        let categories = self.message_categories(id)?;
+        let placement = self.message_box(id)?;
+        let tags = self.message_tags(id)?;
 
         let mut detail = MessageDetail {
             id,
@@ -362,7 +367,8 @@ impl Core {
             remote_blocked: 0,
             remote_allowed: remote_ok,
             attachments: Vec::new(),
-            categories,
+            placement,
+            tags,
         };
 
         if let (Some(hash), true) = (hash, stored) {

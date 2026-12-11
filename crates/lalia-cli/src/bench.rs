@@ -33,19 +33,52 @@ fn attachments(query: &str) -> Value {
     json!({ "cmd": "search", "args": { "query": query, "target": "attachments", "limit": 200 } })
 }
 
+fn view(id: &str, scope: Value) -> Value {
+    json!({ "cmd": "run_view", "args": { "id": id, "limit": 200, "scope": scope } })
+}
+
+fn addresses(sort: &str) -> Value {
+    json!({ "cmd": "list_addresses", "args": { "sort": sort, "limit": 200 } })
+}
+
 /// The cases, in the order the UI tends to need them.
 fn cases(core: &Arc<Core>) -> Result<Vec<(&'static str, Vec<Value>)>> {
     let all = core.search("", &Default::default())?;
     let last = all.total.saturating_sub(200);
     let first_id = all.messages.first().map(|m| m.id).unwrap_or(0);
+    let person = all.messages.first().map(|m| m.from_addr.clone());
+    // The accounts and the largest box, where there are any (`lalia dev
+    // organize` makes some).
+    let accounts: Vec<String> = core
+        .list_accounts()?
+        .into_iter()
+        .take(2)
+        .map(|a| a.id)
+        .collect();
+    let mail_box = core
+        .list_boxes()?
+        .into_iter()
+        .max_by_key(|b| b.total)
+        .map(|b| format!("box:\"{}\"", b.name))
+        .unwrap_or_default();
+    let tags: Vec<String> = core.list_tags()?.into_iter().map(|t| t.id).collect();
     Ok(vec![
         (
-            "sidebar: views, categories, status",
+            "left pane: views, boxes, tags, accounts",
             vec![
                 json!({ "cmd": "list_views" }),
-                json!({ "cmd": "list_categories" }),
+                json!({ "cmd": "list_boxes" }),
+                json!({ "cmd": "list_tags" }),
+                json!({ "cmd": "unknown_keywords" }),
+                json!({ "cmd": "list_accounts" }),
                 json!({ "cmd": "status" }),
             ],
+        ),
+        (
+            "left pane: unread counts",
+            ["inbox", "unread", "drafts"]
+                .map(|id| json!({ "cmd": "run_view", "args": { "id": id, "query": "is:unread", "limit": 0 } }))
+                .to_vec(),
         ),
         ("all mail, first page", vec![search("")]),
         (
@@ -62,6 +95,27 @@ fn cases(core: &Arc<Core>) -> Result<Vec<(&'static str, Vec<Value>)>> {
         ),
         ("inbox", vec![search("in:inbox")]),
         ("unread in the inbox", vec![search("in:inbox is:unread")]),
+        ("unread", vec![view("unread", json!({}))]),
+        ("sent", vec![view("sent", json!({}))]),
+        ("drafts", vec![view("drafts", json!({}))]),
+        ("one box", vec![search(&mail_box)]),
+        (
+            "inbox, one person",
+            vec![view("inbox", json!({ "people": person.as_slice() }))],
+        ),
+        (
+            "inbox, two accounts",
+            vec![view("inbox", json!({ "accounts": accounts }))],
+        ),
+        (
+            "inbox, one tag, only on the server",
+            vec![view(
+                "inbox",
+                json!({ "tags": tags.first().map(std::slice::from_ref).unwrap_or_default(), "location": "server_only" }),
+            )],
+        ),
+        ("collected addresses by name", vec![addresses("name")]),
+        ("collected addresses, recent", vec![addresses("recent")]),
         (
             "open a message",
             vec![

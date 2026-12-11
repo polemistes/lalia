@@ -14,6 +14,7 @@ query: string, grouping: string | null, sort: string | null,
  */
 layout: Record<string, unknown>, 
 /**
- * `inbox`, `all`, `attachments` or `trash` for the built-in views.
+ * `inbox`, `unread`, `sent`, `drafts`, `all`, `attachments` or `trash`
+ * for the built-in views.
  */
 builtin: string | null, position: number, };

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Emil Berge
 
-//! Categories, rules, views and contacts kept in step between devices,
+//! Boxes, tags, filters, views and contacts kept in step between devices,
 //! through a folder on the user's own IMAP account (PLAN.md, M6).
 //!
-//! The folder holds one message per part ("organizing": categories, rules
+//! The folder holds one message per part ("organizing": boxes, tags, filters
 //! and views; "contacts": contacts and groups). A message carries the whole
 //! state of its part: every item with its content and the time it was last
 //! changed, and a marker for every deleted item. A device joins that state
@@ -14,6 +14,9 @@
 //!
 //! To know what changed here, the device keeps what it last agreed with
 //! the folder in `device_sync_items` and compares its tables with that.
+//!
+//! Which box a message is in stays on each device, where the filters decide
+//! it; which tags it has travels as keywords on the mail's server copies.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -34,25 +37,23 @@ pub const FOLDER: &str = "Lalia-Settings";
 /// The role the folder gets in the folder table. Mail sync skips it.
 pub const FOLDER_ROLE: &str = "lalia-settings";
 /// The newest format this program reads and writes. Messages with a higher
-/// number are left alone. Format 2: a rule can say `"notify": false`.
-const FORMAT: u64 = 2;
+/// number are left alone.
+const FORMAT: u64 = 3;
 
-/// The format a snapshot needs: the oldest that can say what is in it, so
-/// that a device with an older program is shut out only by content it
-/// would lose.
-fn format_of(items: &Items) -> u64 {
-    let quiet_rule = items.get("rule").is_some_and(|rules| {
-        live(rules).any(|(_, d)| d.get("notify").and_then(Value::as_bool) == Some(false))
-    });
-    if quiet_rule { 2 } else { 1 }
+/// The format of a part. It goes up only for a part whose content changes,
+/// so that a device with an older program is shut out only by content it
+/// would lose. Format 3: boxes, tags and one list of filters instead of
+/// categories with rules.
+fn format_of(part: &str) -> u64 {
+    if part == "organizing" { 3 } else { 1 }
 }
 const HEADER: &str = "X-Lalia-Settings";
 const ATTACHMENT: &str = "lalia-settings.json";
 
 /// The parts and the kinds of item in each, in the order they are applied
-/// (a rule needs its category, a contact its groups).
+/// (a rule needs its box and tags, a contact its groups).
 const PARTS: &[(&str, &[&str])] = &[
-    ("organizing", &["category", "rule", "view"]),
+    ("organizing", &["box", "tag", "rule", "view"]),
     ("contacts", &["contact_group", "contact"]),
 ];
 
@@ -72,12 +73,12 @@ pub struct DeviceSyncReport {
     pub sent: u64,
     /// A new message was written to the folder.
     pub uploaded: bool,
-    /// Categories or groups with the same name that were made one.
+    /// Boxes, tags or groups with the same name that were made one.
     pub merged: u64,
     /// Items from another device that this program could not use. They
     /// are kept in the folder untouched.
     pub not_applied: u64,
-    /// Messages put in categories by rules that arrived.
+    /// Messages put in boxes by filters that arrived.
     pub rule_additions: u64,
 }
 
@@ -183,9 +184,14 @@ fn live(kind: &Kind) -> impl Iterator<Item = (&String, &Value)> {
 /// Make live items with the same name (ignoring case) one: the smallest id
 /// stays, the others become deletions. Returns loser → survivor.
 fn dedupe_by_name(kind: &mut Kind) -> BTreeMap<String, String> {
+    dedupe_by(kind, "name")
+}
+
+/// [`dedupe_by_name`], for another property than the name.
+fn dedupe_by(kind: &mut Kind, property: &str) -> BTreeMap<String, String> {
     let mut by_name: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (id, d) in live(kind) {
-        if let Some(name) = d.get("name").and_then(Value::as_str) {
+        if let Some(name) = d.get(property).and_then(Value::as_str) {
             by_name
                 .entry(name.trim().to_lowercase())
                 .or_default()
@@ -205,38 +211,77 @@ fn dedupe_by_name(kind: &mut Kind) -> BTreeMap<String, String> {
     merged
 }
 
+fn strings(d: &Value, key: &str) -> Vec<String> {
+    d.get(key)
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn alive(items: &Items, kind: &str) -> BTreeSet<String> {
+    items
+        .get(kind)
+        .map(|k| live(k).map(|(id, _)| id.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// The names in `ids` after merges, without those that are gone, in order.
+fn follow(
+    ids: &[String],
+    merges: &BTreeMap<String, String>,
+    alive: &BTreeSet<String>,
+) -> Vec<String> {
+    let set: BTreeSet<String> = ids
+        .iter()
+        .map(|g| merges.get(g).unwrap_or(g).clone())
+        .filter(|g| alive.contains(g))
+        .collect();
+    set.into_iter().collect()
+}
+
 /// Settle what joining can leave inconsistent, the same way on every
-/// device: one category or group per name, no rule without its category,
-/// no membership of a group that is gone. Returns category merges
-/// (loser → survivor) and how many items were merged.
-fn normalize(items: &mut Items) -> (BTreeMap<String, String>, u64) {
-    let mut category_merges = BTreeMap::new();
+/// device: one box, tag or group per name and one tag per keyword, no rule
+/// that names a box or tag that is gone, none without any, and no
+/// membership of a group that is gone. Returns how many items were merged.
+fn normalize(items: &mut Items) -> u64 {
     let mut merged = 0;
-    if let Some(cats) = items.get_mut("category") {
-        category_merges = dedupe_by_name(cats);
-        merged += category_merges.len() as u64;
-        let alive: BTreeSet<String> = live(cats).map(|(id, _)| id.clone()).collect();
-        if let Some(rules) = items.get_mut("rule") {
-            for e in rules.values_mut() {
-                let Some(d) = e.data.as_mut() else { continue };
-                let cat = d
-                    .get("category")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if let Some(to) = category_merges.get(&cat) {
-                    d["category"] = json!(to);
-                    e.stamp += 1;
-                } else if !alive.contains(&cat) {
-                    e.data = None;
-                    e.stamp += 1;
-                }
+    let box_merges = items.get_mut("box").map(dedupe_by_name).unwrap_or_default();
+    merged += box_merges.len() as u64;
+    let mut tag_merges = BTreeMap::new();
+    if let Some(tags) = items.get_mut("tag") {
+        tag_merges = dedupe_by(tags, "keyword");
+        for (from, to) in dedupe_by_name(tags) {
+            // A survivor of the first round can lose the second.
+            for target in tag_merges.values_mut().filter(|t| **t == from) {
+                *target = to.clone();
             }
+            tag_merges.insert(from, to);
         }
-    } else if let Some(rules) = items.get_mut("rule") {
-        for e in rules.values_mut().filter(|e| e.data.is_some()) {
-            e.data = None;
-            e.stamp += 1;
+        merged += tag_merges.len() as u64;
+    }
+    let (boxes, tags) = (alive(items, "box"), alive(items, "tag"));
+    if let Some(rules) = items.get_mut("rule") {
+        for e in rules.values_mut() {
+            let Some(d) = e.data.as_mut() else { continue };
+            let box_before = d.get("box").and_then(Value::as_str).map(String::from);
+            let box_after = box_before
+                .as_ref()
+                .map(|b| box_merges.get(b).unwrap_or(b).clone())
+                .filter(|b| boxes.contains(b));
+            let tags_before = strings(d, "tags");
+            let tags_after = follow(&tags_before, &tag_merges, &tags);
+            if box_after.is_none() && tags_after.is_empty() {
+                e.data = None;
+                e.stamp += 1;
+            } else if box_after != box_before || tags_after != tags_before {
+                d["box"] = json!(box_after);
+                d["tags"] = json!(tags_after);
+                e.stamp += 1;
+            }
         }
     }
     let group_merges = items
@@ -244,35 +289,19 @@ fn normalize(items: &mut Items) -> (BTreeMap<String, String>, u64) {
         .map(dedupe_by_name)
         .unwrap_or_default();
     merged += group_merges.len() as u64;
-    let alive: BTreeSet<String> = items
-        .get("contact_group")
-        .map(|g| live(g).map(|(id, _)| id.clone()).collect())
-        .unwrap_or_default();
+    let groups = alive(items, "contact_group");
     if let Some(contacts) = items.get_mut("contact") {
         for e in contacts.values_mut() {
             let Some(d) = e.data.as_mut() else { continue };
-            let before: Vec<String> = d
-                .get("groups")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let after: BTreeSet<String> = before
-                .iter()
-                .map(|g| group_merges.get(g).unwrap_or(g).clone())
-                .filter(|g| alive.contains(g))
-                .collect();
-            let after: Vec<String> = after.into_iter().collect();
+            let before = strings(d, "groups");
+            let after = follow(&before, &group_merges, &groups);
             if after != before {
                 d["groups"] = json!(after);
                 e.stamp += 1;
             }
         }
     }
-    (category_merges, merged)
+    merged
 }
 
 /// An item as it is in the tables now.
@@ -280,9 +309,10 @@ struct Local {
     data: Value,
     /// For choosing the time of a change made here.
     updated_at: i64,
-    /// A built-in view nobody has changed: it must not win over what
-    /// another device has done with the same view.
-    untouched_builtin: bool,
+    /// Made by the program (a built-in view, the Junk box and its filter,
+    /// a tag for one of Thunderbird's labels) and never changed: it must not
+    /// win over what another device has done with the same item.
+    untouched: bool,
 }
 
 fn read_kind(conn: &Connection, kind: &str) -> Result<BTreeMap<String, Local>> {
@@ -293,47 +323,88 @@ fn read_kind(conn: &Connection, kind: &str) -> Result<BTreeMap<String, Local>> {
             Local {
                 data,
                 updated_at,
-                untouched_builtin: false,
+                untouched: false,
             },
         );
     };
     match kind {
-        "category" => {
+        "box" => {
             let mut st = conn.prepare(
-                "SELECT id, name, color, inbox_policy, position, updated_at FROM categories",
+                "SELECT id, name, color, position, stay_until_read, notify, builtin, created_at, updated_at FROM boxes",
             )?;
             let mut rows = st.query([])?;
             while let Some(r) = rows.next()? {
-                put(
+                let (created, updated): (i64, i64) = (r.get(7)?, r.get(8)?);
+                out.insert(
                     r.get(0)?,
-                    json!({
-                        "name": r.get::<_, String>(1)?,
-                        "color": r.get::<_, Option<String>>(2)?,
-                        "inbox_policy": r.get::<_, String>(3)?,
-                        "position": r.get::<_, i64>(4)?,
-                    }),
-                    r.get(5)?,
+                    Local {
+                        data: json!({
+                            "name": r.get::<_, String>(1)?,
+                            "color": r.get::<_, Option<String>>(2)?,
+                            "position": r.get::<_, i64>(3)?,
+                            "stay_until_read": r.get::<_, bool>(4)?,
+                            "notify": r.get::<_, bool>(5)?,
+                        }),
+                        updated_at: updated,
+                        untouched: r.get::<_, Option<String>>(6)?.is_some() && created == updated,
+                    },
+                );
+            }
+        }
+        "tag" => {
+            let mut st = conn.prepare(
+                "SELECT id, name, color, position, keyword, created_at, updated_at FROM tags",
+            )?;
+            let mut rows = st.query([])?;
+            while let Some(r) = rows.next()? {
+                let id: String = r.get(0)?;
+                let (created, updated): (i64, i64) = (r.get(5)?, r.get(6)?);
+                let untouched = crate::tags::is_label(&id) && created == updated;
+                out.insert(
+                    id,
+                    Local {
+                        data: json!({
+                            "name": r.get::<_, String>(1)?,
+                            "color": r.get::<_, Option<String>>(2)?,
+                            "position": r.get::<_, i64>(3)?,
+                            "keyword": r.get::<_, String>(4)?,
+                        }),
+                        updated_at: updated,
+                        untouched,
+                    },
                 );
             }
         }
         "rule" => {
+            let mut tags: HashMap<String, Vec<String>> = HashMap::new();
+            let mut st =
+                conn.prepare("SELECT rule_id, tag_id FROM rule_tags ORDER BY rule_id, tag_id")?;
+            let mut rows = st.query([])?;
+            while let Some(r) = rows.next()? {
+                tags.entry(r.get(0)?).or_default().push(r.get(1)?);
+            }
             let mut st = conn.prepare(
-                "SELECT id, category_id, query, enabled, position, updated_at, notify FROM rules",
+                "SELECT id, query, box_id, enabled, position, builtin, created_at, updated_at FROM rules",
             )?;
             let mut rows = st.query([])?;
             while let Some(r) = rows.next()? {
-                let mut data = json!({
-                    "category": r.get::<_, String>(1)?,
-                    "query": r.get::<_, String>(2)?,
+                let id: String = r.get(0)?;
+                let (created, updated): (i64, i64) = (r.get(6)?, r.get(7)?);
+                let data = json!({
+                    "query": r.get::<_, String>(1)?,
+                    "box": r.get::<_, Option<String>>(2)?,
+                    "tags": tags.remove(&id).unwrap_or_default(),
                     "enabled": r.get::<_, bool>(3)?,
                     "position": r.get::<_, i64>(4)?,
                 });
-                // Only when it is off, so that rules written before there
-                // was such a setting stay as they were.
-                if !r.get::<_, bool>(6)? {
-                    data["notify"] = json!(false);
-                }
-                put(r.get(0)?, data, r.get(5)?);
+                out.insert(
+                    id,
+                    Local {
+                        data,
+                        updated_at: updated,
+                        untouched: r.get::<_, Option<String>>(5)?.is_some() && created == updated,
+                    },
+                );
             }
         }
         "view" => {
@@ -364,7 +435,7 @@ fn read_kind(conn: &Connection, kind: &str) -> Result<BTreeMap<String, Local>> {
                     Local {
                         data,
                         updated_at: updated,
-                        untouched_builtin: builtin.is_some() && created == updated,
+                        untouched: builtin.is_some() && created == updated,
                     },
                 );
             }
@@ -478,11 +549,11 @@ fn local_state(conn: &Connection, kinds: &[&str], now: i64) -> Result<(Items, u6
                     }
                 }
                 None => {
-                    if !l.untouched_builtin {
+                    if !l.untouched {
                         changed += 1;
                     }
                     Entry {
-                        stamp: if l.untouched_builtin {
+                        stamp: if l.untouched {
                             0
                         } else {
                             l.updated_at.min(now)
@@ -525,58 +596,113 @@ fn text<'a>(d: &'a Value, key: &str) -> Option<&'a str> {
 fn upsert(conn: &Connection, kind: &str, id: &str, d: &Value, stamp: i64) -> Result<bool> {
     let position = d.get("position").and_then(Value::as_i64).unwrap_or(0);
     match kind {
-        "category" => {
-            let (Some(name), Some(policy)) = (text(d, "name"), text(d, "inbox_policy")) else {
+        "box" => {
+            let Some(name) = text(d, "name").map(str::trim) else {
                 return Ok(false);
             };
-            let name = name.trim();
+            if name.is_empty() || name.eq_ignore_ascii_case("none") {
+                return Ok(false);
+            }
+            let is_junk = id == crate::boxes::JUNK_BOX_ID;
+            let flag = |key: &str, or: bool| d.get(key).and_then(Value::as_bool).unwrap_or(or);
+            conn.execute(
+                "INSERT INTO boxes (id, name, color, position, stay_until_read, notify, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+                 ON CONFLICT (id) DO UPDATE SET name = excluded.name, color = excluded.color,
+                     position = excluded.position, stay_until_read = excluded.stay_until_read,
+                     notify = excluded.notify, updated_at = excluded.updated_at",
+                params![
+                    id,
+                    name,
+                    text(d, "color"),
+                    if is_junk { -1 } else { position.max(0) },
+                    flag("stay_until_read", false),
+                    flag("notify", true) && !is_junk,
+                    stamp
+                ],
+            )?;
+        }
+        "tag" => {
+            let (Some(name), Some(keyword)) = (text(d, "name").map(str::trim), text(d, "keyword"))
+            else {
+                return Ok(false);
+            };
             if name.is_empty()
                 || name.eq_ignore_ascii_case("none")
-                || !matches!(policy, "until_read" | "always" | "never")
+                || !crate::tags::is_valid_keyword(keyword)
+            {
+                return Ok(false);
+            }
+            let same: Option<bool> = conn
+                .query_row(
+                    "SELECT keyword = ?2 COLLATE NOCASE FROM tags WHERE id = ?1",
+                    [id, keyword],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match same {
+                // A tag's keyword never changes; another one is not ours to
+                // interpret.
+                Some(false) => return Ok(false),
+                Some(true) => {
+                    conn.execute(
+                        "UPDATE tags SET name = ?2, color = ?3, position = ?4, keyword = ?5, updated_at = ?6 WHERE id = ?1",
+                        params![id, name, text(d, "color"), position.max(0), keyword, stamp],
+                    )?;
+                }
+                None => {
+                    conn.execute(
+                        "INSERT INTO tags (id, name, color, position, keyword, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                        params![id, name, text(d, "color"), position.max(0), keyword, stamp],
+                    )?;
+                    // Mail here may have the keyword already.
+                    crate::tags::tag_mail_with_keyword(conn, id, keyword)?;
+                }
+            }
+        }
+        "rule" => {
+            let (Some(query), Some(enabled)) =
+                (text(d, "query"), d.get("enabled").and_then(Value::as_bool))
+            else {
+                return Ok(false);
+            };
+            if id == crate::rules::JUNK_RULE_ID {
+                conn.execute(
+                    "UPDATE rules SET enabled = ?2, updated_at = ?3 WHERE id = ?1",
+                    params![id, enabled, stamp],
+                )?;
+                return Ok(true);
+            }
+            let target = text(d, "box");
+            let tags = strings(d, "tags");
+            let known: bool = conn.query_row(
+                "SELECT (?1 IS NULL OR EXISTS (SELECT 1 FROM boxes WHERE id = ?1))
+                    AND NOT EXISTS (SELECT 1 FROM json_each(?2) WHERE value NOT IN (SELECT id FROM tags))",
+                params![target, json!(tags).to_string()],
+                |r| r.get(0),
+            )?;
+            if !known
+                || (target.is_none() && tags.is_empty())
+                || crate::rules::check_rule_query(query).is_err()
             {
                 return Ok(false);
             }
             conn.execute(
-                "INSERT INTO categories (id, name, color, inbox_policy, position, created_at, updated_at)
+                "INSERT INTO rules (id, query, box_id, enabled, position, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
-                 ON CONFLICT (id) DO UPDATE SET name = excluded.name, color = excluded.color,
-                     inbox_policy = excluded.inbox_policy, position = excluded.position,
-                     updated_at = excluded.updated_at",
-                params![id, name, text(d, "color"), policy, position, stamp],
-            )?;
-        }
-        "rule" => {
-            let (Some(cat), Some(query), Some(enabled)) = (
-                text(d, "category"),
-                text(d, "query"),
-                d.get("enabled").and_then(Value::as_bool),
-            ) else {
-                return Ok(false);
-            };
-            let known: Option<i64> = conn
-                .query_row("SELECT 1 FROM categories WHERE id = ?1", [cat], |r| {
-                    r.get(0)
-                })
-                .optional()?;
-            if known.is_none() || crate::categories::check_rule_query(query).is_err() {
-                return Ok(false);
-            }
-            conn.execute(
-                "INSERT INTO rules (id, category_id, query, enabled, position, created_at, updated_at, notify)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)
-                 ON CONFLICT (id) DO UPDATE SET category_id = excluded.category_id, query = excluded.query,
+                 ON CONFLICT (id) DO UPDATE SET query = excluded.query, box_id = excluded.box_id,
                      enabled = excluded.enabled, position = excluded.position,
-                     updated_at = excluded.updated_at, notify = excluded.notify",
-                params![
-                    id,
-                    cat,
-                    query,
-                    enabled,
-                    position,
-                    stamp,
-                    d.get("notify").and_then(Value::as_bool).unwrap_or(true)
-                ],
+                     updated_at = excluded.updated_at",
+                params![id, query, target, enabled, position.max(0), stamp],
             )?;
+            conn.execute("DELETE FROM rule_tags WHERE rule_id = ?1", [id])?;
+            for t in tags {
+                conn.execute(
+                    "INSERT OR IGNORE INTO rule_tags (rule_id, tag_id) VALUES (?1, ?2)",
+                    params![id, t],
+                )?;
+            }
         }
         "view" => {
             let (Some(name), Some(target), Some(query), Some(layout)) = (
@@ -689,9 +815,10 @@ fn upsert(conn: &Connection, kind: &str, id: &str, d: &Value, stamp: i64) -> Res
 
 fn delete(conn: &Connection, kind: &str, id: &str) -> Result<()> {
     let sql = match kind {
-        "category" => "DELETE FROM categories WHERE id = ?1",
-        "rule" => "DELETE FROM rules WHERE id = ?1",
-        // Built-in views are never deleted.
+        // What the program makes itself is never deleted.
+        "box" => "DELETE FROM boxes WHERE id = ?1 AND builtin IS NULL",
+        "rule" => "DELETE FROM rules WHERE id = ?1 AND builtin IS NULL",
+        "tag" => "DELETE FROM tags WHERE id = ?1",
         "view" => "DELETE FROM views WHERE id = ?1 AND builtin IS NULL",
         "contact_group" => "DELETE FROM contact_groups WHERE id = ?1",
         "contact" => "DELETE FROM contacts WHERE id = ?1",
@@ -705,38 +832,95 @@ fn delete(conn: &Connection, kind: &str, id: &str) -> Result<()> {
 struct Applied {
     changed: u64,
     not_applied: u64,
-    /// Categories or rules changed: the rules must run on the mail here.
+    /// Boxes or rules changed: the rules must run on the mail here.
     rules_changed: bool,
 }
 
-/// Make the tables equal to the joined state and remember that state.
-fn apply(
-    conn: &Connection,
-    kinds: &[&str],
-    merged: &Items,
-    category_merges: &BTreeMap<String, String>,
-) -> Result<Applied> {
-    let mut out = Applied::default();
-    // Mail in a category that was made one with another moves along.
-    for (from, to) in category_merges {
-        for table in ["message_categories", "category_exclusions"] {
-            conn.execute(
-                &format!("UPDATE OR IGNORE {table} SET category_id = ?2 WHERE category_id = ?1"),
-                [from, to],
-            )?;
+/// The live item that stands in for one that is deleted: with the same
+/// keyword, or else the same name. Two devices that each made a box or tag
+/// of one name end up with one of them, and the mail moves along.
+fn stand_in<'a>(want: &'a Kind, gone: &Value) -> Option<&'a String> {
+    ["keyword", "name"].iter().find_map(|key| {
+        let value = gone.get(*key)?.as_str()?.trim().to_lowercase();
+        live(want)
+            .find(|(_, d)| text(d, key).is_some_and(|t| t.trim().to_lowercase() == value))
+            .map(|(id, _)| id)
+    })
+}
+
+/// Mail of a tag that is about to be deleted, to be given to its stand-in.
+struct Moving {
+    from: crate::tags::TagKey,
+    to: String,
+    tagged: Vec<i64>,
+    removed: Vec<i64>,
+}
+
+/// Deal with the mail of a tag before the tag is deleted. With a stand-in,
+/// remember the mail; without, the keyword goes from the mail, here and on
+/// its servers.
+fn leave_tag(conn: &Connection, id: &str, to: Option<&String>) -> Result<Option<Moving>> {
+    let Some(from) = crate::tags::load_key(conn, id)? else {
+        return Ok(None);
+    };
+    let ids = |table: &str| -> Result<Vec<i64>> {
+        Ok(conn
+            .prepare(&format!("SELECT message_id FROM {table} WHERE tag_id = ?1"))?
+            .query_map([id], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?)
+    };
+    let tagged = ids("message_tags")?;
+    match to {
+        Some(to) => Ok(Some(Moving {
+            to: to.clone(),
+            tagged,
+            removed: ids("tag_removals")?,
+            from,
+        })),
+        None => {
+            crate::tags::remove(conn, &from, &tagged, crate::tags::Origin::Undo)?;
+            Ok(None)
         }
     }
+}
+
+/// Give the mail of a deleted tag to its stand-in.
+fn arrive_tag(conn: &Connection, m: &Moving) -> Result<()> {
+    let Some(to) = crate::tags::load_key(conn, &m.to)? else {
+        return Ok(());
+    };
+    crate::tags::replace(conn, &m.from, &to, &m.tagged)?;
+    crate::tags::mark_removed(conn, &to.id, &m.removed)
+}
+
+/// Make the tables equal to the joined state and remember that state.
+fn apply(conn: &Connection, kinds: &[&str], merged: &Items) -> Result<Applied> {
+    let mut out = Applied::default();
     let empty = Kind::new();
     for kind in kinds {
         let want = merged.get(*kind).unwrap_or(&empty);
         let current = read_kind(conn, kind)?;
         let mut unusable: BTreeSet<&String> = BTreeSet::new();
+        let mut moving: Vec<Moving> = Vec::new();
+        // Boxes are deleted after the new ones are made, so that mail can
+        // move from one to the other; tags before, because two cannot have
+        // the same keyword.
+        let mut late: Vec<(&String, &String)> = Vec::new();
         for (id, e) in want {
-            if e.data.is_none() && current.contains_key(id) {
-                delete(conn, kind, id)?;
-                out.changed += 1;
-                out.rules_changed |= matches!(*kind, "category" | "rule");
+            let Some(l) = current.get(id).filter(|_| e.data.is_none()) else {
+                continue;
+            };
+            let to = stand_in(want, &l.data);
+            match (*kind, to) {
+                ("box", Some(to)) => late.push((id, to)),
+                ("tag", to) => {
+                    moving.extend(leave_tag(conn, id, to)?);
+                    delete(conn, kind, id)?;
+                }
+                _ => delete(conn, kind, id)?,
             }
+            out.changed += 1;
+            out.rules_changed |= matches!(*kind, "box" | "rule");
         }
         let changes: Vec<(&String, &Value, i64)> = want
             .iter()
@@ -756,11 +940,21 @@ fn apply(
         for (id, d, stamp) in changes {
             if upsert(conn, kind, id, d, stamp)? {
                 out.changed += 1;
-                out.rules_changed |= matches!(*kind, "category" | "rule");
+                out.rules_changed |= matches!(*kind, "box" | "rule");
             } else {
                 out.not_applied += 1;
                 unusable.insert(id);
             }
+        }
+        for (from, to) in late {
+            conn.execute(
+                "UPDATE box_messages SET box_id = ?2 WHERE box_id = ?1 AND EXISTS (SELECT 1 FROM boxes WHERE id = ?2)",
+                [from, to],
+            )?;
+            delete(conn, kind, from)?;
+        }
+        for m in &moving {
+            arrive_tag(conn, m)?;
         }
         if *kind == "contact_group" {
             // A group whose new content could not be used keeps its name.
@@ -840,7 +1034,7 @@ fn build_message(snapshot: &Snapshot) -> Result<Vec<u8>> {
             )),
         )
         .text_body(
-            "Lalia keeps your categories, rules, views and contacts the same on all your \
+            "Lalia keeps your boxes, tags, filters, views and contacts the same on all your \
              devices with the messages in this folder. Please leave them alone: Lalia \
              replaces them itself.\r\n",
         )
@@ -953,7 +1147,7 @@ impl Core {
         self.device_sync_status()
     }
 
-    /// Sync categories, rules, views and contacts with the settings folder
+    /// Sync boxes, tags, filters, views and contacts with the settings folder
     /// now, on a connection of its own. Waits for a mail sync that is
     /// running.
     pub async fn device_sync(&self) -> Result<DeviceSyncReport> {
@@ -1024,6 +1218,9 @@ impl Core {
 
         // Read what the folder holds.
         let mut remote: Vec<(u32, Snapshot)> = Vec::new();
+        // Messages in an older format say nothing this program uses. They
+        // are replaced at the next write.
+        let mut outdated: Vec<(u32, String)> = Vec::new();
         if !uids.is_empty() {
             let set = uid_set(&uids);
             let fetched: Vec<async_imap::types::Fetch> = cmd("FETCH", async {
@@ -1039,6 +1236,9 @@ impl Core {
                     continue;
                 };
                 match parse_message(body) {
+                    Parsed::Snapshot(s) if s.format < format_of(&s.part) => {
+                        outdated.push((uid, s.part));
+                    }
                     Parsed::Snapshot(s) => remote.push((uid, s)),
                     Parsed::Unknown => {}
                     Parsed::Newer => {
@@ -1074,23 +1274,27 @@ impl Core {
                         .collect();
                     join(&mut merged, &known);
                 }
-                let (category_merges, merged_count) = normalize(&mut merged);
-                report.merged += merged_count;
-                let applied = apply(&tx, kinds, &merged, &category_merges)?;
+                report.merged += normalize(&mut merged);
+                let applied = apply(&tx, kinds, &merged)?;
                 report.received += applied.changed;
                 report.not_applied += applied.not_applied;
                 rules_changed |= applied.rules_changed;
-                let same = theirs.len() == 1 && theirs[0].1.items == merged;
+                let old: Vec<u32> = outdated
+                    .iter()
+                    .filter(|(_, p)| p == part)
+                    .map(|(uid, _)| *uid)
+                    .collect();
+                let same = theirs.len() == 1 && theirs[0].1.items == merged && old.is_empty();
                 if !same {
                     uploads.push((
                         Snapshot {
-                            format: format_of(&merged),
+                            format: format_of(part),
                             part: (*part).to_string(),
                             device: device.clone(),
                             written: now,
                             items: merged,
                         },
-                        theirs.iter().map(|(uid, _)| *uid).collect(),
+                        theirs.iter().map(|(uid, _)| *uid).chain(old).collect(),
                     ));
                 }
             }
@@ -1100,10 +1304,7 @@ impl Core {
                 set_setting(&tx, KEY_SEEN, None)?;
             }
             if rules_changed {
-                report.rule_additions = crate::categories::apply_rules(&tx, None, None)?
-                    .iter()
-                    .map(|c| c.1)
-                    .sum();
+                report.rule_additions = crate::rules::apply_boxes(&tx)?.boxes.values().sum();
             }
             tx.commit()?;
         }
@@ -1176,7 +1377,7 @@ mod tests {
     #[test]
     fn the_newest_change_wins_in_any_order() {
         let a = items(
-            "category",
+            "box",
             &[
                 ("1", entry(10, Some(json!({"name": "old"})))),
                 ("2", entry(10, Some(json!({"name": "kept"})))),
@@ -1185,7 +1386,7 @@ mod tests {
             ],
         );
         let b = items(
-            "category",
+            "box",
             &[
                 ("1", entry(20, Some(json!({"name": "new"})))),
                 ("2", entry(10, None)),
@@ -1199,7 +1400,7 @@ mod tests {
         let mut ba = b.clone();
         join(&mut ba, &a);
         assert_eq!(ab, ba);
-        let c = &ab["category"];
+        let c = &ab["box"];
         assert_eq!(c["1"].data, Some(json!({"name": "new"})));
         // The same second: the item stays, the deletion loses.
         assert_eq!(c["2"].data, Some(json!({"name": "kept"})));
@@ -1216,48 +1417,67 @@ mod tests {
 
     #[test]
     fn same_names_become_one() {
+        let named = |stamp: i64, name: &str| entry(stamp, Some(json!({ "name": name })));
+        let tag =
+            |name: &str, keyword: &str| entry(5, Some(json!({ "name": name, "keyword": keyword })));
+        let rule = |b: Option<&str>, tags: &[&str]| {
+            entry(
+                3,
+                Some(json!({ "box": b, "tags": tags, "query": "from:x" })),
+            )
+        };
         let mut i = items(
-            "category",
+            "box",
             &[
-                ("b", entry(10, Some(json!({"name": "Family"})))),
-                ("a", entry(20, Some(json!({"name": "family"})))),
-                ("c", entry(5, Some(json!({"name": "Work"})))),
+                ("b", named(10, "Family")),
+                ("a", named(20, "family")),
+                ("c", named(5, "Work")),
                 ("d", entry(7, None)),
             ],
         );
         i.extend(items(
-            "rule",
+            "tag",
             &[
-                (
-                    "r1",
-                    entry(3, Some(json!({"category": "b", "query": "from:x"}))),
-                ),
-                (
-                    "r2",
-                    entry(3, Some(json!({"category": "c", "query": "from:y"}))),
-                ),
-                (
-                    "r3",
-                    entry(3, Some(json!({"category": "d", "query": "from:z"}))),
-                ),
+                // u and v share a keyword. (w only has the name of v, which goes.)
+                ("w", tag("Later", "later_2")),
+                ("v", tag("Later", "later")),
+                ("u", tag("Soon", "LATER")),
+                ("x", tag("Read", "read")),
+                ("y", entry(7, None)),
             ],
         ));
-        let (merges, n) = normalize(&mut i);
-        assert_eq!(n, 1);
-        assert_eq!(merges.get("b").map(String::as_str), Some("a"));
-        assert_eq!(i["category"]["b"], entry(11, None));
-        assert!(i["category"]["a"].data.is_some());
-        // The rule of the merged category moved, the rule of the deleted
-        // category is deleted.
-        assert_eq!(
-            i["rule"]["r1"],
-            entry(4, Some(json!({"category": "a", "query": "from:x"})))
-        );
+        i.extend(items(
+            "rule",
+            &[
+                ("r1", rule(Some("b"), &[])),
+                ("r2", rule(Some("c"), &["x"])),
+                ("r3", rule(Some("d"), &[])),
+                ("r4", rule(Some("d"), &["v", "x"])),
+                ("r5", rule(None, &["y"])),
+            ],
+        ));
+        let n = normalize(&mut i);
+        assert_eq!(n, 2);
+        assert_eq!(i["box"]["b"], entry(11, None));
+        assert!(i["box"]["a"].data.is_some());
+        assert_eq!(alive(&i, "tag"), ["u", "w", "x"].map(String::from).into());
+        // The rule of the merged box moved, the rule of the deleted box is
+        // deleted unless it has tags.
+        let content = |r: &str| {
+            i["rule"][r]
+                .data
+                .clone()
+                .map(|d| (d["box"].clone(), d["tags"].clone()))
+        };
+        assert_eq!(content("r1"), Some((json!("a"), json!([]))));
+        assert_eq!(i["rule"]["r1"].stamp, 4);
         assert_eq!(i["rule"]["r2"].stamp, 3);
         assert_eq!(i["rule"]["r3"], entry(4, None));
+        assert_eq!(content("r4"), Some((Value::Null, json!(["u", "x"]))));
+        assert_eq!(i["rule"]["r5"], entry(4, None));
         // Settled: a second pass changes nothing.
         let before = i.clone();
-        assert_eq!(normalize(&mut i).1, 0);
+        assert_eq!(normalize(&mut i), 0);
         assert_eq!(i, before);
     }
 
@@ -1349,7 +1569,7 @@ mod tests {
             device: "d".into(),
             written: 1_800_000_000,
             items: items(
-                "category",
+                "box",
                 &[
                     (
                         "1",

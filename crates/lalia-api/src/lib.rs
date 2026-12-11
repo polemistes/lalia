@@ -14,12 +14,10 @@ mod types;
 pub use lalia_core::accounts::{
     Account, AccountInput, AccountRemoval, AuthMethod, Security, ServerSettings,
 };
+pub use lalia_core::addresses::{AddressFilter, AddressList, CollectedAddress, PeopleSort};
 pub use lalia_core::attachments::{SavedAttachment, ThumbnailReport};
+pub use lalia_core::boxes::{JUNK_BOX_ID, MailBox, MailBoxInput, Placement, PlacementSource};
 pub use lalia_core::bulk::{BulkAction, BulkRecord, BulkRequest, BulkResult, PurgeReport};
-pub use lalia_core::categories::{
-    Category, CategoryChange, CategoryInput, InboxPolicy, Membership, MembershipSource, Rule,
-    RuleInput, RulePreview, RuleRun, RuleSuggestion, SuggestionKind,
-};
 pub use lalia_core::contacts::{
     Contact, ContactAddress, ContactGroup, ContactInput, ContactList, ContactSuggestion,
     HarvestReport, VcardImportReport,
@@ -32,12 +30,17 @@ pub use lalia_core::duplicates::{
 pub use lalia_core::reader::{
     FlagChange, HeaderAddress, MessageAttachment, MessageDetail, MessagePlace,
 };
+pub use lalia_core::rules::{
+    BoxAddition, Rule, RuleInput, RulePreview, RuleRun, RuleSuggestion, SuggestionKind, TagAddition,
+};
+pub use lalia_core::scope::{Scope, ScopeLocation};
 pub use lalia_core::send::{Draft, DraftAttachment, Recipient, ReplyKind, SendReport};
 pub use lalia_core::settings::Settings;
 pub use lalia_core::sync::{
     Folder, FolderError, MoveReport, NewMail, NewMailMessage, OpPayload, OpState, PendingOp,
     ServerCopy, SyncReport,
 };
+pub use lalia_core::tags::{Tag, TagDeletion, TagInput, TagMark, UnknownKeyword};
 pub use lalia_core::vcard::{VcardParam, VcardProperty};
 pub use search::*;
 pub use types::*;
@@ -162,12 +165,14 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
             offset,
             limit,
             counts,
+            scope,
         } => {
             let opts = lalia_core::query::SearchOptions {
                 target: target.into(),
                 offset,
                 limit,
                 counts,
+                scope,
                 ..Default::default()
             };
             let r = blocking(core, move |c| c.search(&query, &opts)).await?;
@@ -195,9 +200,10 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
             query,
             offset,
             limit,
+            scope,
         } => {
             let r = blocking(core, move |c| {
-                c.run_view(&id, query.as_deref(), offset, limit)
+                c.run_view(&id, query.as_deref(), &scope, offset, limit)
             })
             .await?;
             Ok(Response::Search(r.into()))
@@ -213,56 +219,78 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
                 text: lalia_core::query::print(&q),
             })
         }
-        Command::ListCategories => Ok(Response::Categories(
-            blocking(core, |c| c.list_categories()).await?,
+        Command::ListBoxes => Ok(Response::MailBoxes(
+            blocking(core, |c| c.list_boxes()).await?,
         )),
-        Command::SaveCategory(input) => Ok(Response::Category(
-            blocking(core, move |c| c.save_category(&input)).await?,
+        Command::SaveBox(input) => Ok(Response::MailBox(
+            blocking(core, move |c| c.save_box(&input)).await?,
         )),
-        Command::DeleteCategory { id } => {
-            blocking(core, move |c| c.delete_category(&id)).await?;
+        Command::DeleteBox { id } => {
+            blocking(core, move |c| c.delete_box(&id)).await?;
             Ok(Response::Done)
         }
-        Command::OrderCategories { ids } => {
-            blocking(core, move |c| c.order_categories(&ids)).await?;
+        Command::OrderBoxes { ids } => {
+            blocking(core, move |c| c.order_boxes(&ids)).await?;
             Ok(Response::Done)
         }
+        Command::MoveToBox {
+            target,
+            message_ids,
+        } => Ok(Response::Count {
+            count: blocking(core, move |c| c.move_to_box(&target, &message_ids)).await?,
+        }),
+        Command::ToInbox { message_ids } => Ok(Response::Count {
+            count: blocking(core, move |c| c.to_inbox(&message_ids)).await?,
+        }),
+        Command::ListRules => Ok(Response::Rules(blocking(core, |c| c.list_rules()).await?)),
         Command::SaveRule(input) => Ok(Response::Rule(
             blocking(core, move |c| c.save_rule(&input)).await?,
         )),
-        Command::DeleteRule { id, remove_members } => Ok(Response::CategoryChange(
-            blocking(core, move |c| c.delete_rule(&id, remove_members)).await?,
+        Command::DeleteRule { id, remove_members } => Ok(Response::Count {
+            count: blocking(core, move |c| c.delete_rule(&id, remove_members)).await?,
+        }),
+        Command::OrderRules { ids } => {
+            blocking(core, move |c| c.order_rules(&ids)).await?;
+            Ok(Response::Done)
+        }
+        Command::RunRules { rule, dry_run } => Ok(Response::RuleRun(
+            blocking(core, move |c| c.run_rules(rule.as_deref(), dry_run)).await?,
         )),
-        Command::RunRules { category, dry_run } => Ok(Response::RuleRun(
-            blocking(core, move |c| c.run_rules(category.as_deref(), dry_run)).await?,
-        )),
-        Command::PreviewRule { category, query } => Ok(Response::RulePreview(
-            blocking(core, move |c| c.preview_rule(&category, &query)).await?,
+        Command::PreviewRule(input) => Ok(Response::RulePreview(
+            blocking(core, move |c| c.preview_rule(&input)).await?,
         )),
         Command::SuggestRules { message_id } => Ok(Response::RuleSuggestions(
             blocking(core, move |c| c.suggest_rules(message_id)).await?,
         )),
-        Command::AssignCategory {
-            category,
-            message_ids,
-        } => Ok(Response::Count {
-            count: blocking(core, move |c| c.assign_category(&category, &message_ids)).await?,
+        Command::ListTags => Ok(Response::Tags(blocking(core, |c| c.list_tags()).await?)),
+        Command::SaveTag(input) => Ok(Response::Tag(
+            blocking(core, move |c| c.save_tag(&input)).await?,
+        )),
+        Command::DeleteTag { id, dry_run } => Ok(Response::TagDeletion(
+            blocking(core, move |c| c.delete_tag(&id, dry_run)).await?,
+        )),
+        Command::OrderTags { ids } => {
+            blocking(core, move |c| c.order_tags(&ids)).await?;
+            Ok(Response::Done)
+        }
+        Command::TagMessages { tag, message_ids } => Ok(Response::Count {
+            count: blocking(core, move |c| c.tag_messages(&tag, &message_ids)).await?,
         }),
-        Command::UnassignCategory {
-            category,
-            message_ids,
-        } => Ok(Response::Count {
-            count: blocking(core, move |c| c.unassign_category(&category, &message_ids)).await?,
+        Command::UntagMessages { tag, message_ids } => Ok(Response::Count {
+            count: blocking(core, move |c| c.untag_messages(&tag, &message_ids)).await?,
         }),
+        Command::UnknownKeywords => Ok(Response::UnknownKeywords(
+            blocking(core, |c| c.unknown_keywords()).await?,
+        )),
+        Command::AdoptKeyword { keyword, name } => Ok(Response::Tag(
+            blocking(core, move |c| c.adopt_keyword(&keyword, name.as_deref())).await?,
+        )),
         Command::ReadMessage { id, allow_remote } => Ok(Response::Message(Box::new(
             blocking(core, move |c| c.read_message(id, allow_remote)).await?,
         ))),
         Command::SetFlags(change) => Ok(Response::Count {
             count: blocking(core, move |c| c.set_flags(&change)).await?,
         }),
-        Command::MessageCategories { message_id } => Ok(Response::Memberships(
-            blocking(core, move |c| c.message_categories(message_id)).await?,
-        )),
         Command::FindDuplicates(opts) => Ok(Response::Duplicates(
             blocking(core, move |c| c.find_duplicates(&opts)).await?,
         )),
@@ -302,11 +330,12 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
         Command::ListContacts {
             text,
             group,
+            sort,
             offset,
             limit,
         } => Ok(Response::Contacts(
             blocking(core, move |c| {
-                c.list_contacts(&text, group.as_deref(), offset, limit)
+                c.list_contacts(&text, group.as_deref(), sort, offset, limit)
             })
             .await?,
         )),
@@ -355,10 +384,31 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
         Command::AcceptSuggestion { address } => Ok(Response::Contact(
             blocking(core, move |c| c.accept_suggestion(&address)).await?,
         )),
-        Command::DismissSuggestion { address } => {
-            blocking(core, move |c| c.dismiss_suggestion(&address)).await?;
+        Command::ListAddresses {
+            filter,
+            sort,
+            offset,
+            limit,
+        } => Ok(Response::Addresses(
+            blocking(core, move |c| {
+                c.list_addresses(&filter, sort, offset, limit)
+            })
+            .await?,
+        )),
+        Command::HideAddress { address } => {
+            blocking(core, move |c| c.hide_address(&address)).await?;
             Ok(Response::Done)
         }
+        Command::UnhideAddress { address } => {
+            blocking(core, move |c| c.unhide_address(&address)).await?;
+            Ok(Response::Done)
+        }
+        Command::HideAddresses { filter, dry_run } => Ok(Response::Count {
+            count: blocking(core, move |c| c.hide_addresses(&filter, dry_run)).await?,
+        }),
+        Command::UnhideAddresses { filter, dry_run } => Ok(Response::Count {
+            count: blocking(core, move |c| c.unhide_addresses(&filter, dry_run)).await?,
+        }),
         Command::HarvestAddresses => Ok(Response::Harvest(
             blocking(core, |c| c.harvest_addresses()).await?,
         )),
@@ -468,17 +518,22 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
             blocking(core, move |c| c.cancel_pending_op(id)).await?;
             Ok(Response::Done)
         }
-        Command::MoveToDevice { query, dry_run } => Ok(Response::Move(
-            blocking(core, move |c| c.move_to_device(&query, dry_run)).await?,
+        Command::MoveToDevice {
+            query,
+            scope,
+            dry_run,
+        } => Ok(Response::Move(
+            blocking(core, move |c| c.move_to_device(&query, &scope, dry_run)).await?,
         )),
         Command::MoveToServer {
             query,
             account,
             folder,
+            scope,
             dry_run,
         } => Ok(Response::Move(
             blocking(core, move |c| {
-                c.move_to_server(&query, &account, &folder, dry_run)
+                c.move_to_server(&query, &scope, &account, &folder, dry_run)
             })
             .await?,
         )),
@@ -486,15 +541,20 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
             query,
             account,
             folder,
+            scope,
             dry_run,
         } => Ok(Response::Move(
             blocking(core, move |c| {
-                c.move_on_server(&query, &account, &folder, dry_run)
+                c.move_on_server(&query, &scope, &account, &folder, dry_run)
             })
             .await?,
         )),
-        Command::DeleteFromServer { query, dry_run } => Ok(Response::Move(
-            blocking(core, move |c| c.delete_from_server(&query, dry_run)).await?,
+        Command::DeleteFromServer {
+            query,
+            scope,
+            dry_run,
+        } => Ok(Response::Move(
+            blocking(core, move |c| c.delete_from_server(&query, &scope, dry_run)).await?,
         )),
         Command::Send { draft, dry_run } => Ok(Response::Sent(core.send(&draft, dry_run).await?)),
         Command::ReplyDraft {
@@ -643,7 +703,7 @@ mod tests {
         let v = run(serde_json::json!({"cmd": "run_view", "args": {"id": id}})).await;
         assert_eq!(v["ok"]["data"]["total"], 1);
         let v = run(serde_json::json!({"cmd": "list_views"})).await;
-        assert_eq!(v["ok"]["data"].as_array().unwrap().len(), 5);
+        assert_eq!(v["ok"]["data"].as_array().unwrap().len(), 8);
         let v = run(serde_json::json!({"cmd": "delete_view", "args": {"id": id}})).await;
         assert_eq!(v["ok"]["type"], "done");
         let v = run(serde_json::json!({"cmd": "delete_view", "args": {"id": "inbox"}})).await;
@@ -694,13 +754,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn categories_over_json() {
+    async fn boxes_filters_and_tags_over_json() {
         let (d, core) = core();
         let mbox = d.path().join("x.mbox");
         std::fs::write(
             &mbox,
             "From - Sat Dec  5 10:40:38 2026\nFrom: A <a@example.org>\nTo: t@example.net\nSubject: hello there\nList-Id: <news.example.org>\n\nbody\n\n\
-             From - Sat Dec  5 11:40:38 2026\nFrom: B <b@example.org>\nSubject: other\n\nbody\n",
+             From - Sat Dec  5 11:40:38 2026\nFrom: B <b@example.org>\nSubject: other\nX-Mozilla-Keys: $label1 stuff\n\nbody\n",
         )
         .unwrap();
         core.import(&mbox, &Default::default()).unwrap();
@@ -711,10 +771,23 @@ mod tests {
                 serde_json::from_str::<serde_json::Value>(&out).unwrap()
             }
         };
-        let v = run(serde_json::json!({"cmd": "save_category", "args": {"name": "News", "inbox_policy": "never"}})).await;
-        assert_eq!(v["ok"]["type"], "category", "{v}");
-        let cat = v["ok"]["data"]["id"].as_str().unwrap().to_owned();
-        let v = run(serde_json::json!({"cmd": "suggest_rules", "args": {"message_id": 1}})).await;
+        let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        let v = run(json(
+            r#"{"cmd": "save_box", "args": {"name": "News", "stay_until_read": false}}"#,
+        ))
+        .await;
+        assert_eq!(v["ok"]["type"], "mail_box", "{v}");
+        assert_eq!(v["ok"]["data"]["notify"], true);
+        let v = run(json(
+            r##"{"cmd": "save_tag", "args": {"name": "Read later", "color": "#336699"}}"##,
+        ))
+        .await;
+        assert_eq!(v["ok"]["data"]["keyword"], "read_later", "{v}");
+        let tag = v["ok"]["data"]["id"].as_str().unwrap().to_owned();
+        let v = run(json(
+            r#"{"cmd": "suggest_rules", "args": {"message_id": 1}}"#,
+        ))
+        .await;
         let list = v["ok"]["data"]
             .as_array()
             .unwrap()
@@ -723,32 +796,116 @@ mod tests {
             .unwrap()["query"]
             .clone();
         assert_eq!(list, "list:news.example.org");
-        let v = run(serde_json::json!({"cmd": "save_rule", "args": {"category_id": cat, "query": list, "enabled": true}})).await;
+        let args = serde_json::json!({"query": list, "box_id": "news", "tags": ["read later"]});
+        let v = run(serde_json::json!({"cmd": "preview_rule", "args": args})).await;
+        assert_eq!(v["ok"]["data"]["matches"], 1, "{v}");
+        assert_eq!(v["ok"]["data"]["run"]["boxes"][0]["added"], 1);
+        assert_eq!(v["ok"]["data"]["run"]["tags"][0]["server_copies"], 0);
+        let v = run(serde_json::json!({"cmd": "save_rule", "args": args})).await;
         assert_eq!(v["ok"]["type"], "rule", "{v}");
         let rule = v["ok"]["data"]["id"].as_str().unwrap().to_owned();
-        let v = run(serde_json::json!({"cmd": "run_rules", "args": {"dry_run": true}})).await;
-        assert_eq!(v["ok"]["data"]["categories"][0]["added"], 1, "{v}");
-        let v = run(serde_json::json!({"cmd": "run_rules", "args": {}})).await;
-        assert_eq!(v["ok"]["data"]["categories"][0]["added"], 1);
-        let v =
-            run(serde_json::json!({"cmd": "search", "args": {"query": "in:inbox", "limit": 0}}))
-                .await;
+        let v = run(json(r#"{"cmd": "run_rules", "args": {"dry_run": true}}"#)).await;
+        assert_eq!(v["ok"]["data"]["boxes"][0]["added"], 1, "{v}");
+        let v = run(serde_json::json!({"cmd": "run_rules", "args": {"rule": rule}})).await;
+        assert_eq!(v["ok"]["data"]["tags"][0]["added"], 1, "{v}");
+        let v = run(json(r#"{"cmd": "run_view", "args": {"id": "inbox"}}"#)).await;
         assert_eq!(v["ok"]["data"]["total"], 1);
-        let v = run(serde_json::json!({"cmd": "assign_category", "args": {"category": "news", "message_ids": [2]}})).await;
-        assert_eq!(v["ok"]["data"]["count"], 1, "{v}");
+        // Show only: the tag, and nothing that has no account is on one.
+        let scope = serde_json::json!({"tags": [tag]});
         let v =
-            run(serde_json::json!({"cmd": "message_categories", "args": {"message_id": 2}})).await;
-        assert_eq!(v["ok"]["data"][0]["source"], "manual");
-        let v = run(serde_json::json!({"cmd": "list_categories"})).await;
-        assert_eq!(v["ok"]["data"][0]["total"], 2);
-        assert_eq!(v["ok"]["data"][0]["rules"].as_array().unwrap().len(), 1);
+            run(serde_json::json!({"cmd": "search", "args": {"query": "", "scope": scope}})).await;
+        assert_eq!(v["ok"]["data"]["total"], 1, "{v}");
+        assert_eq!(v["ok"]["data"]["messages"][0]["tags"][0], tag.as_str());
+        let v = run(json(r#"{"cmd": "run_view", "args": {"id": "all", "scope": {"location": "device_only", "accounts": ["none"]}}}"#)).await;
+        assert_eq!(v["ok"]["data"]["total"], 2, "{v}");
+        let v = run(json(
+            r#"{"cmd": "run_view", "args": {"id": "all", "scope": {"colour": "red"}}}"#,
+        ))
+        .await;
+        assert_eq!(v["err"]["kind"], "invalid_input", "{v}");
+
+        let v = run(json(
+            r#"{"cmd": "move_to_box", "args": {"box": "news", "message_ids": [2]}}"#,
+        ))
+        .await;
+        assert_eq!(v["ok"]["data"]["count"], 1, "{v}");
+        let v = run(json(r#"{"cmd": "read_message", "args": {"id": 2}}"#)).await;
+        assert_eq!(v["ok"]["data"]["box"]["source"], "hand", "{v}");
+        assert_eq!(v["ok"]["data"]["tags"][0]["name"], "Important");
+        let v = run(json(r#"{"cmd": "list_boxes"}"#)).await;
+        assert_eq!(v["ok"]["type"], "mail_boxes");
+        assert_eq!(v["ok"]["data"][0]["builtin"], "junk");
+        assert_eq!(v["ok"]["data"][1]["total"], 2);
+        let v = run(json(
+            r#"{"cmd": "to_inbox", "args": {"message_ids": [1, 2]}}"#,
+        ))
+        .await;
+        assert_eq!(v["ok"]["data"]["count"], 2);
+        let v = run(json(r#"{"cmd": "unknown_keywords"}"#)).await;
+        assert_eq!(v["ok"]["data"][0]["keyword"], "stuff", "{v}");
+        let v = run(json(
+            r#"{"cmd": "adopt_keyword", "args": {"keyword": "stuff"}}"#,
+        ))
+        .await;
+        assert_eq!(v["ok"]["data"]["total"], 1, "{v}");
+        let v = run(serde_json::json!({"cmd": "untag_messages", "args": {"tag": tag, "message_ids": [1, 2]}})).await;
+        assert_eq!(v["ok"]["data"]["count"], 1);
+        let v = run(
+            serde_json::json!({"cmd": "tag_messages", "args": {"tag": tag, "message_ids": [1, 2]}}),
+        )
+        .await;
+        assert_eq!(v["ok"]["data"]["count"], 2);
+        let v = run(serde_json::json!({"cmd": "delete_tag", "args": {"id": tag, "dry_run": true}}))
+            .await;
+        assert_eq!(v["ok"]["data"]["messages"], 2, "{v}");
+        let v = run(json(r#"{"cmd": "list_rules"}"#)).await;
+        assert_eq!(v["ok"]["data"].as_array().unwrap().len(), 2);
+        let v = run(serde_json::json!({"cmd": "order_rules", "args": {"ids": [rule]}})).await;
+        assert_eq!(v["ok"]["type"], "done");
         let v = run(
             serde_json::json!({"cmd": "delete_rule", "args": {"id": rule, "remove_members": true}}),
         )
         .await;
-        assert_eq!(v["ok"]["data"]["removed"], 1, "{v}");
-        let v = run(serde_json::json!({"cmd": "save_rule", "args": {"category_id": cat, "query": "category:x", "enabled": true}})).await;
+        assert_eq!(v["ok"]["data"]["count"], 0, "{v}");
+        let v = run(json(
+            r#"{"cmd": "save_rule", "args": {"query": "box:x", "box_id": "news"}}"#,
+        ))
+        .await;
         assert_eq!(v["err"]["kind"], "invalid_input");
+        let v = run(json(r#"{"cmd": "delete_box", "args": {"id": "junk"}}"#)).await;
+        assert_eq!(v["err"]["kind"], "invalid_input");
+
+        // The collected address book.
+        let v = run(json(
+            r#"{"cmd": "list_addresses", "args": {"sort": "recent", "limit": 2}}"#,
+        ))
+        .await;
+        assert_eq!(v["ok"]["type"], "addresses", "{v}");
+        assert_eq!(v["ok"]["data"]["total"], 3);
+        assert_eq!(v["ok"]["data"]["addresses"][0]["address"], "b@example.org");
+        let filter = serde_json::json!({"filter": {"domain": "example.org"}, "dry_run": true});
+        let v = run(serde_json::json!({"cmd": "hide_addresses", "args": filter})).await;
+        assert_eq!(v["ok"]["data"]["count"], 2, "{v}");
+        let v = run(json(
+            r#"{"cmd": "hide_address", "args": {"address": "a@example.org"}}"#,
+        ))
+        .await;
+        assert_eq!(v["ok"]["type"], "done");
+        let v = run(json(
+            r#"{"cmd": "list_addresses", "args": {"filter": {"hidden": true}}}"#,
+        ))
+        .await;
+        assert_eq!(v["ok"]["data"]["total"], 1);
+        let v = run(json(
+            r#"{"cmd": "unhide_addresses", "args": {"filter": {}}}"#,
+        ))
+        .await;
+        assert_eq!(v["ok"]["data"]["count"], 1);
+        let v = run(json(
+            r#"{"cmd": "list_contacts", "args": {"sort": "recent"}}"#,
+        ))
+        .await;
+        assert_eq!(v["ok"]["data"]["total"], 0, "{v}");
     }
 
     #[tokio::test]
@@ -788,7 +945,7 @@ mod tests {
         assert_eq!(v["ok"]["data"]["changed"], 1, "{v}");
         let v = run(serde_json::json!({"cmd": "bulk", "args": {"action": {"action": "trash"}, "query": "", "dry_run": false}})).await;
         assert_eq!(v["ok"]["data"]["changed"], 2, "{v}");
-        let v = run(serde_json::json!({"cmd": "bulk", "args": {"action": {"action": "assign_category", "category": "x"}, "query": ""}})).await;
+        let v = run(serde_json::json!({"cmd": "bulk", "args": {"action": {"action": "move_to_box", "box": "x"}, "query": ""}})).await;
         assert_eq!(v["err"]["kind"], "not_found", "{v}");
         let v = run(serde_json::json!({"cmd": "list_bulk_actions", "args": {}})).await;
         assert_eq!(v["ok"]["data"].as_array().unwrap().len(), 2);

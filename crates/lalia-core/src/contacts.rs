@@ -7,7 +7,7 @@
 //! Harvesting counts, for every address in mail, how often it was the
 //! sender and how often the user wrote to it (as To, Cc or Bcc of mail sent
 //! from one of the user's own addresses). Addresses that are not contacts,
-//! not the user's own, not dismissed and not automatic senders are offered
+//! not the user's own, not hidden and not automatic senders are offered
 //! as suggestions, most used first.
 
 use std::collections::{BTreeSet, HashMap};
@@ -15,6 +15,7 @@ use std::collections::{BTreeSet, HashMap};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use crate::addresses::{PeopleSort, is_automatic};
 use crate::vcard::{self, Card, VcardParam, VcardProperty};
 use crate::{Core, Error, Result};
 
@@ -111,31 +112,6 @@ pub struct VcardImportReport {
     /// Cards with neither a name nor an address.
     pub skipped: u64,
     pub groups_created: u64,
-}
-
-/// Local parts of automatic senders that are not offered as contacts.
-const AUTOMATIC: &[&str] = &[
-    "noreply",
-    "no-reply",
-    "no_reply",
-    "donotreply",
-    "do-not-reply",
-    "mailer-daemon",
-    "postmaster",
-    "bounce",
-    "bounces",
-    "notifications",
-    "notification",
-    "notify",
-    "newsletter",
-    "info-noreply",
-];
-
-fn is_automatic(address: &str) -> bool {
-    let local = address.split('@').next().unwrap_or("");
-    AUTOMATIC.iter().any(|a| {
-        local == *a || local.starts_with(&format!("{a}+")) || local.starts_with(&format!("{a}-"))
-    }) || local.starts_with("bounce")
 }
 
 pub(crate) fn normalize_address(a: &str) -> Result<String> {
@@ -427,16 +403,17 @@ impl Core {
         let mut conn = self.db().conn();
         let tx = conn.transaction()?;
         tx.execute(
-            "CREATE TEMP TABLE IF NOT EXISTS harvest_counts (address TEXT PRIMARY KEY, name TEXT, seen_from INTEGER, seen_to INTEGER, last_seen INTEGER)",
+            "CREATE TEMP TABLE IF NOT EXISTS harvest_counts (address TEXT PRIMARY KEY, name TEXT, seen INTEGER, seen_from INTEGER, seen_to INTEGER, last_seen INTEGER)",
             [],
         )?;
         tx.execute("DELETE FROM temp.harvest_counts", [])?;
         // Mail the user sent: from one of their addresses.
         tx.execute(
-            "INSERT INTO temp.harvest_counts (address, name, seen_from, seen_to, last_seen)
+            "INSERT INTO temp.harvest_counts (address, name, seen, seen_from, seen_to, last_seen)
              SELECT a.address,
                     (SELECT a2.name FROM message_addresses a2 JOIN messages m2 ON m2.id = a2.message_id
                       WHERE a2.address = a.address AND a2.name != '' ORDER BY m2.date DESC LIMIT 1),
+                    count(DISTINCT a.message_id),
                     count(DISTINCT CASE WHEN a.kind = 'from' THEN a.message_id END),
                     count(DISTINCT CASE WHEN a.kind IN ('to', 'cc', 'bcc') AND m.from_addr IN (SELECT value FROM json_each(?1))
                                         THEN a.message_id END),
@@ -447,15 +424,21 @@ impl Core {
             [&own_json],
         )?;
         tx.execute(
-            "INSERT INTO harvested_addresses (address, name, seen_from, seen_to, last_seen)
-             SELECT address, coalesce(name, ''), seen_from, seen_to, last_seen FROM temp.harvest_counts WHERE true
-             ON CONFLICT (address) DO UPDATE SET name = excluded.name, seen_from = excluded.seen_from,
+            "INSERT INTO harvested_addresses (address, name, seen, seen_from, seen_to, last_seen)
+             SELECT address, coalesce(name, ''), seen, seen_from, seen_to, last_seen FROM temp.harvest_counts WHERE true
+             ON CONFLICT (address) DO UPDATE SET name = excluded.name, seen = excluded.seen, seen_from = excluded.seen_from,
                seen_to = excluded.seen_to, last_seen = excluded.last_seen",
             [],
         )?;
         // Addresses no longer in any mail.
         tx.execute(
             "DELETE FROM harvested_addresses WHERE dismissed = 0 AND address NOT IN (SELECT address FROM temp.harvest_counts)",
+            [],
+        )?;
+        // Hidden ones are remembered, in case they are seen again.
+        tx.execute(
+            "UPDATE harvested_addresses SET seen = 0, seen_from = 0, seen_to = 0, last_seen = NULL
+             WHERE address NOT IN (SELECT address FROM temp.harvest_counts)",
             [],
         )?;
         tx.execute("DELETE FROM temp.harvest_counts", [])?;
@@ -503,17 +486,6 @@ impl Core {
             }
         }
         Ok(out)
-    }
-
-    /// Stop suggesting an address.
-    pub fn dismiss_suggestion(&self, address: &str) -> Result<()> {
-        let a = normalize_address(address)?;
-        self.db().conn().execute(
-            "INSERT INTO harvested_addresses (address, dismissed) VALUES (?1, 1)
-             ON CONFLICT (address) DO UPDATE SET dismissed = 1",
-            [a],
-        )?;
-        Ok(())
     }
 
     /// Make a contact from a suggested address, with the name it was seen
@@ -593,11 +565,13 @@ impl Core {
     }
 
     /// Contacts whose name, address or notes contain `text` (ignoring
-    /// case), or all, by name. `group` limits to one group.
+    /// case), or all, by name or with the newest mail first. `group` limits
+    /// to one group.
     pub fn list_contacts(
         &self,
         text: &str,
         group: Option<&str>,
+        sort: PeopleSort,
         offset: u64,
         limit: u64,
     ) -> Result<ContactList> {
@@ -615,10 +589,17 @@ impl Core {
             params![t, gid],
             |r| r.get(0),
         )?;
+        let recent = match sort {
+            PeopleSort::Name => "",
+            PeopleSort::Recent => {
+                "(SELECT max(h.last_seen) FROM contact_addresses a JOIN harvested_addresses h ON h.address = a.address
+                   WHERE a.contact_id = c.id) DESC,"
+            }
+        };
         let ids: Vec<String> = conn
             .prepare(&format!(
                 "SELECT c.id FROM contacts c WHERE {cond}
-                 ORDER BY ulower(CASE WHEN c.display_name = '' THEN
+                 ORDER BY {recent} ulower(CASE WHEN c.display_name = '' THEN
                    (SELECT address FROM contact_addresses a WHERE a.contact_id = c.id ORDER BY position LIMIT 1)
                    ELSE c.display_name END), c.id
                  LIMIT ?3 OFFSET ?4"
@@ -920,28 +901,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn automatic_senders() {
-        for a in [
-            "noreply@x.org",
-            "no-reply@x.org",
-            "bounces+123@x.org",
-            "mailer-daemon@x.org",
-            "notifications@x.org",
-        ] {
-            assert!(is_automatic(a), "{a}");
-        }
-        for a in ["anna@x.org", "noreen@x.org", "info@x.org"] {
-            assert!(!is_automatic(a), "{a}");
-        }
-    }
-
-    #[test]
     fn addresses_are_checked() {
         assert_eq!(
             normalize_address(" <Anna@Example.ORG> ").unwrap(),
             "anna@example.org"
         );
-        for bad in ["", "anna", "@x.org", "anna@", "a b@x.org"] {
+        for bad in ["", "anna", "@example.org", "anna@", "a b@example.org"] {
             assert!(normalize_address(bad).is_err(), "{bad}");
         }
     }

@@ -5,9 +5,10 @@
 //! only call into it through `lalia-api`.
 
 pub mod accounts;
+pub mod addresses;
 pub mod attachments;
+pub mod boxes;
 pub mod bulk;
-pub mod categories;
 pub mod contacts;
 pub mod db;
 pub mod device_sync;
@@ -16,15 +17,19 @@ pub mod error;
 pub mod imap;
 pub mod import;
 pub mod mail;
+mod names;
 pub mod paths;
 pub mod query;
 pub mod reader;
+pub mod rules;
+pub mod scope;
 pub mod secrets;
 pub mod send;
 pub mod settings;
 pub mod smtp;
 pub mod store;
 pub mod sync;
+pub mod tags;
 pub mod time;
 pub mod vcard;
 pub mod views;
@@ -52,7 +57,10 @@ pub struct Status {
     pub messages: u64,
     pub stored_messages: u64,
     pub accounts: u64,
-    pub categories: u64,
+    /// Boxes the user made (the Junk box is always there).
+    pub boxes: u64,
+    pub tags: u64,
+    pub filters: u64,
 }
 
 impl Core {
@@ -80,6 +88,7 @@ impl Core {
             sync_turn: tokio::sync::Mutex::new(()),
         };
         core.ensure_builtin_views()?;
+        core.ensure_junk_box()?;
         Ok(core)
     }
 
@@ -109,7 +118,9 @@ impl Core {
             messages: count("SELECT count(*) FROM messages")?,
             stored_messages: count("SELECT count(*) FROM messages WHERE stored = 1")?,
             accounts: count("SELECT count(*) FROM accounts")?,
-            categories: count("SELECT count(*) FROM categories")?,
+            boxes: count("SELECT count(*) FROM boxes WHERE builtin IS NULL")?,
+            tags: count("SELECT count(*) FROM tags")?,
+            filters: count("SELECT count(*) FROM rules WHERE builtin IS NULL")?,
         })
     }
 }

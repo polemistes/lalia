@@ -11,6 +11,7 @@ use lalia_core::attachments::THUMB_SIZE;
 use lalia_core::bulk::{BulkAction, BulkRequest};
 use lalia_core::import::ImportOptions;
 use lalia_core::query::{SearchOptions, Target, parse};
+use lalia_core::scope::Scope;
 use lalia_testkit::fixtures::mbox::{MboxOptions, write_mbox};
 use lalia_testkit::fixtures::{Config, Fixture, Message, generate, sha256_hex};
 
@@ -151,6 +152,7 @@ fn the_same_file_is_recognized() {
     core.bulk(&BulkRequest {
         action: BulkAction::Trash,
         query: format!("id:{one}"),
+        scope: Scope::default(),
         dry_run: false,
     })
     .unwrap();
@@ -327,6 +329,7 @@ fn unreadable_images_are_marked_and_thumbnails_follow_the_trash() {
     core.bulk(&BulkRequest {
         action: BulkAction::Trash,
         query: "subject:m1 OR subject:m2".into(),
+        scope: Scope::default(),
         dry_run: false,
     })
     .unwrap();
@@ -335,6 +338,7 @@ fn unreadable_images_are_marked_and_thumbnails_follow_the_trash() {
     core.bulk(&BulkRequest {
         action: BulkAction::Trash,
         query: "".into(),
+        scope: Scope::default(),
         dry_run: false,
     })
     .unwrap();
@@ -346,12 +350,20 @@ fn unreadable_images_are_marked_and_thumbnails_follow_the_trash() {
 fn the_attachments_view() {
     let (_d, core, _fx) = setup(400, 0);
     let n = all_attachments(&core).len() as u64;
-    let v = core.run_view("attachments", None, 0, 50).unwrap();
+    let v = core
+        .run_view("attachments", None, &Scope::default(), 0, 50)
+        .unwrap();
     assert_eq!(v.total, n);
     assert_eq!(v.groups.iter().map(|g| g.count).sum::<u64>(), n);
     assert!(v.groups.iter().any(|g| g.key == "image/png"));
     let narrowed = core
-        .run_view("attachments", Some("attachment:type:pdf"), 0, 1000)
+        .run_view(
+            "attachments",
+            Some("attachment:type:pdf"),
+            &Scope::default(),
+            0,
+            1000,
+        )
         .unwrap();
     assert!(narrowed.total > 0 && narrowed.total < n);
     assert!(

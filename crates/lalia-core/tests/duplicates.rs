@@ -249,7 +249,7 @@ fn trash_duplicates_merges_state_and_undoes() {
         .len() as u64;
     assert_eq!(dup_yes, 2 * separate);
 
-    // Give one duplicate a flag and a category the kept copy lacks.
+    // Give one duplicate a flag, a box and a tag the kept copy lacks.
     let g = before.groups.iter().find(|g| !g.others.is_empty()).unwrap();
     let (keep, other) = (g.keep.id, g.others[0].message.id);
     {
@@ -265,15 +265,22 @@ fn trash_duplicates_merges_state_and_undoes() {
         )
         .unwrap();
     }
-    let cat = core
-        .save_category(&lalia_core::categories::CategoryInput {
-            id: None,
-            name: "Saved".into(),
-            color: None,
-            inbox_policy: lalia_core::categories::InboxPolicy::UntilRead,
-        })
-        .unwrap();
-    core.assign_category(&cat.id, &[other]).unwrap();
+    core.save_box(&lalia_core::boxes::MailBoxInput {
+        id: None,
+        name: "Saved".into(),
+        color: None,
+        stay_until_read: true,
+        notify: true,
+    })
+    .unwrap();
+    core.move_to_box("saved", &[other]).unwrap();
+    core.save_tag(&lalia_core::tags::TagInput {
+        id: None,
+        name: "Receipt".into(),
+        color: None,
+    })
+    .unwrap();
+    core.tag_messages("receipt", &[other]).unwrap();
 
     let total = core.matching_ids(&parse("").unwrap()).unwrap().len() as u64;
     let dry = core.trash_duplicates(None, true).unwrap();
@@ -298,7 +305,7 @@ fn trash_duplicates_merges_state_and_undoes() {
     let after = all(&core);
     assert_eq!(after.message_id + after.content, 0);
     assert_eq!(after.identical, before.identical);
-    // The kept copy took over the flag, read state and category.
+    // The kept copy took over the flag, read state, box and tag.
     let (f, r): (bool, bool) = core
         .db()
         .conn()
@@ -309,11 +316,12 @@ fn trash_duplicates_merges_state_and_undoes() {
         )
         .unwrap();
     assert!(f && r);
+    assert_eq!(core.message_box(keep).unwrap().unwrap().name, "Saved");
     assert!(
-        core.message_categories(keep)
+        core.message_tags(keep)
             .unwrap()
             .iter()
-            .any(|m| m.category_id == cat.id)
+            .any(|t| t.name == "Receipt")
     );
     // In the trash, they are found with in:trash.
     assert_eq!(

@@ -301,7 +301,13 @@ fn flatten_or(items: Vec<Expr>) -> Vec<Expr> {
 
 /// Parse query text.
 pub fn parse(input: &str) -> Result<Query> {
-    if input.len() > 10_000 {
+    // Digits and commas are not counted: `id:` with the messages the user
+    // selected, which may be many, is long but simple.
+    let long = input
+        .bytes()
+        .filter(|b| !b.is_ascii_digit() && *b != b',')
+        .count();
+    if long > 10_000 || input.len() > 20_000_000 {
         return Err(Error::invalid("query is too long"));
     }
     let toks = lex(input)?;
@@ -456,12 +462,12 @@ mod tests {
 
     #[test]
     fn plan_examples_parse() {
-        let q = parse("from:anna@example.org category:family has:attachment").unwrap();
+        let q = parse("from:anna@example.org box:family has:attachment").unwrap();
         assert_eq!(
             q.filter,
             Some(Expr::And(vec![
                 t(Field::From, "anna@example.org"),
-                t(Field::Category, "family"),
+                t(Field::Box, "family"),
                 t(Field::Has, "attachment"),
             ]))
         );
@@ -562,7 +568,7 @@ mod tests {
     #[test]
     fn round_trip() {
         for s in [
-            "from:anna@example.org category:family has:attachment",
+            "from:anna@example.org box:family has:attachment",
             "(list:rust-users OR domain:rust-lang.org) -is:read",
             r#"subject:"two words" -(a OR b) "say \"hi\"" "from:literal" x"#,
             "a OR (b c) OR -d",

@@ -22,6 +22,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0005_scale.sql"),
     include_str!("migrations/0006_device_sync.sql"),
     include_str!("migrations/0007_check_and_notify.sql"),
+    include_str!("migrations/0008_boxes_and_tags.sql"),
 ];
 
 /// The schema version a fresh database ends up at.
@@ -78,7 +79,8 @@ impl Db {
 
 /// SQL functions the queries use. `ulower(x)` lowercases with Unicode rules
 /// (SQLite's `lower()` handles ASCII only), so that `from:Øystein` matches
-/// "Øystein".
+/// "Øystein". `folder_role(x)` is the role of an imported folder by its name
+/// (a migration uses it).
 fn register_functions(conn: &Connection) -> Result<()> {
     use rusqlite::functions::FunctionFlags;
     conn.create_scalar_function(
@@ -93,6 +95,24 @@ fn register_functions(conn: &Connection) -> Result<()> {
                 rusqlite::types::ValueRef::Null => None,
                 other => Some(format!("{other:?}").to_lowercase()),
             })
+        },
+    )?;
+    conn.create_scalar_function(
+        "folder_role",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let folder = ctx.get::<Option<String>>(0)?;
+            Ok(folder.and_then(|f| crate::mail::roles::role_of_import(&f)))
+        },
+    )?;
+    conn.create_scalar_function(
+        "is_automatic",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let address = ctx.get::<String>(0)?;
+            Ok(crate::addresses::is_automatic(&address))
         },
     )?;
     Ok(())

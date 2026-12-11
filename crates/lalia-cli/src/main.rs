@@ -8,6 +8,8 @@ mod bench;
 #[cfg(feature = "dev-bridge")]
 mod bridge;
 mod dev;
+mod organize;
+mod pretend;
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -16,9 +18,8 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use lalia_api::{
-    BulkAction, BulkRequest, CategoryInput, Command, ContactAddress, ContactInput,
-    DuplicateOptions, ImportKind, InboxPolicy, Reply, Response, RuleInput, SearchTarget, ViewInput,
-    dispatch, dispatch_json,
+    BulkAction, BulkRequest, Command, ContactAddress, ContactInput, DuplicateOptions, ImportKind,
+    PeopleSort, Reply, Response, Scope, SearchTarget, ViewInput, dispatch, dispatch_json,
 };
 use lalia_core::Core;
 
@@ -60,18 +61,31 @@ enum Cmd {
         query: String,
         #[command(flatten)]
         page: PageArgs,
+        #[command(flatten)]
+        scope: organize::ScopeArgs,
     },
     /// List, show, save, delete and run views.
     #[command(subcommand)]
     Views(ViewsCmd),
-    /// Categories, their rules and manual membership.
-    #[command(subcommand, alias = "cat")]
-    Categories(CategoriesCmd),
+    /// Boxes: the places received mail is sorted into.
+    #[command(subcommand, name = "box", alias = "boxes")]
+    Boxes(organize::BoxCmd),
+    /// Filters: one ordered list of rules that put mail in boxes and add
+    /// tags.
+    #[command(subcommand, name = "rule", alias = "rules")]
+    Rules(organize::RuleCmd),
+    /// Tags, which follow the mail to servers as IMAP keywords.
+    #[command(subcommand, name = "tag", alias = "tags")]
+    Tags(organize::TagCmd),
+    /// The addresses found in mail: list, hide, add to the address book.
+    #[command(subcommand)]
+    People(organize::PeopleCmd),
     /// Find duplicates, and move the extra copies to the trash.
     #[command(subcommand, alias = "dup")]
     Duplicates(DuplicatesCmd),
     /// Act on all messages a query selects: trash, restore, mark read or
-    /// unread, flag, unflag, assign or unassign a category. Undoable.
+    /// unread, flag, unflag, move to a box or the Inbox, add or remove a
+    /// tag. Undoable.
     #[command(subcommand)]
     Bulk(BulkCmd),
     /// The address book: contacts, groups, suggestions, vCard.
@@ -101,7 +115,7 @@ enum Cmd {
     /// Server changes waiting to be sent: list, retry failed, cancel.
     #[command(subcommand)]
     Ops(OpsCmd),
-    /// Keep categories, rules, views and contacts the same on all your
+    /// Keep boxes, filters, tags, views and contacts the same on all your
     /// devices, through a folder on one account's server.
     #[command(subcommand)]
     DeviceSync(DeviceSyncCmd),
@@ -212,80 +226,9 @@ enum ViewsCmd {
         limit: u64,
         #[arg(long)]
         json: bool,
+        #[command(flatten)]
+        scope: organize::ScopeArgs,
     },
-}
-
-#[derive(Subcommand)]
-enum CategoriesCmd {
-    /// List categories with counts and rules.
-    List,
-    /// Create a category, or change it with --id.
-    Save {
-        #[arg(long)]
-        id: Option<String>,
-        #[arg(long)]
-        name: String,
-        /// until-read, always or never: when the category's mail shows in
-        /// the inbox.
-        #[arg(long, default_value = "until-read", value_parser = parse_policy)]
-        inbox: InboxPolicy,
-        #[arg(long)]
-        color: Option<String>,
-    },
-    /// Delete a category (id or name). The mail stays.
-    Delete { category: String },
-    /// Add a rule to a category. It applies to new mail; use `run` for the
-    /// mail already there.
-    AddRule {
-        category: String,
-        query: String,
-        #[arg(long)]
-        disabled: bool,
-        /// Do not announce new mail this rule matches.
-        #[arg(long)]
-        no_notify: bool,
-    },
-    /// Delete a rule.
-    DeleteRule {
-        id: String,
-        /// Also take out the messages only this rule put in the category.
-        #[arg(long)]
-        remove_members: bool,
-    },
-    /// Run rules over existing mail (one category, or all). Only adds.
-    Run {
-        category: Option<String>,
-        #[arg(long)]
-        dry_run: bool,
-    },
-    /// Show what a rule would match and add, without saving it.
-    Preview { category: String, query: String },
-    /// Suggest rules from one message's sender, domain, list, subject and
-    /// recipient.
-    Suggest { message_id: i64 },
-    /// Put messages in a category by hand.
-    Assign {
-        category: String,
-        #[arg(required = true)]
-        message_ids: Vec<i64>,
-    },
-    /// Take messages out of a category by hand; rules will not put them back.
-    Unassign {
-        category: String,
-        #[arg(required = true)]
-        message_ids: Vec<i64>,
-    },
-    /// The categories a message is in.
-    Of { message_id: i64 },
-}
-
-fn parse_policy(s: &str) -> Result<InboxPolicy, String> {
-    match s {
-        "until-read" | "until_read" => Ok(InboxPolicy::UntilRead),
-        "always" => Ok(InboxPolicy::Always),
-        "never" => Ok(InboxPolicy::Never),
-        _ => Err("expected until-read, always or never".into()),
-    }
 }
 
 /// Run a command and print its response as JSON.
@@ -328,12 +271,15 @@ enum DuplicatesCmd {
 #[derive(Subcommand)]
 enum BulkCmd {
     /// Run an action: trash, restore, mark-read, mark-unread, flag, unflag,
-    /// assign or unassign (with --category).
+    /// move-to-box (with --box), to-inbox, add-tag or remove-tag (with
+    /// --tag).
     Run {
         action: String,
         query: String,
+        #[arg(long = "box", value_name = "BOX")]
+        target: Option<String>,
         #[arg(long)]
-        category: Option<String>,
+        tag: Option<String>,
         #[arg(long)]
         dry_run: bool,
     },
@@ -354,6 +300,9 @@ enum ContactsCmd {
         text: String,
         #[arg(long)]
         group: Option<String>,
+        /// name, or recent for the newest mail first.
+        #[arg(long, default_value = "name", value_parser = organize::parse_sort)]
+        sort: PeopleSort,
         #[arg(long, default_value_t = 0)]
         offset: u64,
         #[arg(long, default_value_t = 100)]
@@ -407,8 +356,6 @@ enum ContactsCmd {
     },
     /// Make a contact from a suggested address.
     Accept { address: String },
-    /// Stop suggesting an address.
-    Dismiss { address: String },
     /// Count the addresses in mail again.
     Harvest,
     /// Import a vCard file.
@@ -713,8 +660,8 @@ enum SettingsCmd {
     },
 }
 
-fn bulk_action(name: &str, category: Option<String>) -> Result<BulkAction> {
-    let need = |c: Option<String>| c.context("this action needs --category");
+fn bulk_action(name: &str, target: Option<String>, tag: Option<String>) -> Result<BulkAction> {
+    let tag = || tag.context("this action needs --tag");
     Ok(match name {
         "trash" => BulkAction::Trash,
         "restore" => BulkAction::Restore,
@@ -722,14 +669,14 @@ fn bulk_action(name: &str, category: Option<String>) -> Result<BulkAction> {
         "mark-unread" | "unread" => BulkAction::MarkUnread,
         "flag" => BulkAction::Flag,
         "unflag" => BulkAction::Unflag,
-        "assign" => BulkAction::AssignCategory {
-            category: need(category)?,
+        "move-to-box" => BulkAction::MoveToBox {
+            target: target.context("this action needs --box")?,
         },
-        "unassign" => BulkAction::UnassignCategory {
-            category: need(category)?,
-        },
+        "to-inbox" => BulkAction::ToInbox,
+        "add-tag" => BulkAction::AddTag { tag: tag()? },
+        "remove-tag" => BulkAction::RemoveTag { tag: tag()? },
         _ => bail!(
-            "unknown action '{name}': use trash, restore, mark-read, mark-unread, flag, unflag, assign or unassign"
+            "unknown action '{name}': use trash, restore, mark-read, mark-unread, flag, unflag, move-to-box, to-inbox, add-tag or remove-tag"
         ),
     })
 }
@@ -844,9 +791,12 @@ fn print_message(m: &lalia_api::MessageDetail) {
     for p in &m.places {
         println!("  {} / {}", p.account_name, p.folder);
     }
-    if !m.categories.is_empty() {
-        let names: Vec<&str> = m.categories.iter().map(|c| c.name.as_str()).collect();
-        println!("Categories: {}", names.join(", "));
+    if let Some(b) = &m.placement {
+        println!("Box: {}", b.name);
+    }
+    if !m.tags.is_empty() {
+        let names: Vec<&str> = m.tags.iter().map(|t| t.name.as_str()).collect();
+        println!("Tags: {}", names.join(", "));
     }
     println!();
     if m.available {
@@ -930,8 +880,9 @@ async fn run(cli: Cli) -> Result<()> {
                 r => bail!("unexpected response {r:?}"),
             }
         }
-        Cmd::Search { query, page } => {
+        Cmd::Search { query, page, scope } => {
             let core = open_core(cli.data_dir)?;
+            let scope = scope.resolve(&core)?;
             let cmd = Command::Search {
                 query,
                 target: if page.attachments {
@@ -942,6 +893,7 @@ async fn run(cli: Cli) -> Result<()> {
                 offset: page.offset,
                 limit: page.limit,
                 counts: true,
+                scope,
             };
             match dispatch(&core, cmd).await? {
                 Response::Search(r) => print_result(&r, page.json)?,
@@ -1006,12 +958,14 @@ async fn run(cli: Cli) -> Result<()> {
                     offset,
                     limit,
                     json,
+                    scope,
                 } => {
                     let cmd = Command::RunView {
                         id,
                         query,
                         offset,
                         limit,
+                        scope: scope.resolve(&core)?,
                     };
                     match dispatch(&core, cmd).await? {
                         Response::Search(r) => print_result(&r, json)?,
@@ -1020,85 +974,10 @@ async fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
-        Cmd::Categories(cmd) => {
-            let core = open_core(cli.data_dir)?;
-            let cmd = match cmd {
-                CategoriesCmd::List => {
-                    match dispatch(&core, Command::ListCategories).await? {
-                        Response::Categories(cs) => {
-                            for c in cs {
-                                println!(
-                                    "{}  {:24} {:>7} {:>7} unread  inbox: {}",
-                                    c.id,
-                                    clip(&c.name, 24),
-                                    c.total,
-                                    c.unread,
-                                    c.inbox_policy.as_str()
-                                );
-                                for r in c.rules {
-                                    println!(
-                                        "    rule {}{}  {}",
-                                        r.id,
-                                        if r.enabled { "" } else { " (off)" },
-                                        r.query
-                                    );
-                                }
-                            }
-                        }
-                        r => bail!("unexpected response {r:?}"),
-                    }
-                    return Ok(());
-                }
-                CategoriesCmd::Save {
-                    id,
-                    name,
-                    inbox,
-                    color,
-                } => Command::SaveCategory(CategoryInput {
-                    id,
-                    name,
-                    color,
-                    inbox_policy: inbox,
-                }),
-                CategoriesCmd::Delete { category } => Command::DeleteCategory { id: category },
-                CategoriesCmd::AddRule {
-                    category,
-                    query,
-                    disabled,
-                    no_notify,
-                } => Command::SaveRule(RuleInput {
-                    id: None,
-                    category_id: category,
-                    query,
-                    enabled: !disabled,
-                    notify: !no_notify,
-                }),
-                CategoriesCmd::DeleteRule { id, remove_members } => {
-                    Command::DeleteRule { id, remove_members }
-                }
-                CategoriesCmd::Run { category, dry_run } => Command::RunRules { category, dry_run },
-                CategoriesCmd::Preview { category, query } => {
-                    Command::PreviewRule { category, query }
-                }
-                CategoriesCmd::Suggest { message_id } => Command::SuggestRules { message_id },
-                CategoriesCmd::Assign {
-                    category,
-                    message_ids,
-                } => Command::AssignCategory {
-                    category,
-                    message_ids,
-                },
-                CategoriesCmd::Unassign {
-                    category,
-                    message_ids,
-                } => Command::UnassignCategory {
-                    category,
-                    message_ids,
-                },
-                CategoriesCmd::Of { message_id } => Command::MessageCategories { message_id },
-            };
-            dispatch_print(&core, cmd).await?;
-        }
+        Cmd::Boxes(cmd) => organize::boxes(&open_core(cli.data_dir)?, cmd).await?,
+        Cmd::Rules(cmd) => organize::rules(&open_core(cli.data_dir)?, cmd).await?,
+        Cmd::Tags(cmd) => organize::tags(&open_core(cli.data_dir)?, cmd).await?,
+        Cmd::People(cmd) => organize::people(&open_core(cli.data_dir)?, cmd).await?,
         Cmd::Duplicates(cmd) => {
             let core = open_core(cli.data_dir)?;
             let cmd = match cmd {
@@ -1123,11 +1002,13 @@ async fn run(cli: Cli) -> Result<()> {
                 BulkCmd::Run {
                     action,
                     query,
-                    category,
+                    target,
+                    tag,
                     dry_run,
                 } => Command::Bulk(BulkRequest {
-                    action: bulk_action(&action, category)?,
+                    action: bulk_action(&action, target, tag)?,
                     query,
+                    scope: Scope::default(),
                     dry_run,
                 }),
                 BulkCmd::Undo { action_id } => Command::UndoBulk { action_id },
@@ -1141,6 +1022,7 @@ async fn run(cli: Cli) -> Result<()> {
                 ContactsCmd::List {
                     text,
                     group,
+                    sort,
                     offset,
                     limit,
                 } => {
@@ -1149,6 +1031,7 @@ async fn run(cli: Cli) -> Result<()> {
                         Command::ListContacts {
                             text,
                             group,
+                            sort,
                             offset,
                             limit,
                         },
@@ -1209,7 +1092,6 @@ async fn run(cli: Cli) -> Result<()> {
                 },
                 ContactsCmd::Suggestions { limit } => Command::ContactSuggestions { limit },
                 ContactsCmd::Accept { address } => Command::AcceptSuggestion { address },
-                ContactsCmd::Dismiss { address } => Command::DismissSuggestion { address },
                 ContactsCmd::Harvest => Command::HarvestAddresses,
                 ContactsCmd::Import { path, dry_run } => Command::ImportVcards {
                     path: path.to_string_lossy().into_owned(),
@@ -1357,7 +1239,11 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Move(cmd) => {
             let core = open_core(cli.data_dir)?;
             let cmd = match cmd {
-                MoveCmd::Device { query, dry_run } => Command::MoveToDevice { query, dry_run },
+                MoveCmd::Device { query, dry_run } => Command::MoveToDevice {
+                    query,
+                    scope: Scope::default(),
+                    dry_run,
+                },
                 MoveCmd::Server {
                     query,
                     account,
@@ -1365,6 +1251,7 @@ async fn run(cli: Cli) -> Result<()> {
                     dry_run,
                 } => Command::MoveToServer {
                     query,
+                    scope: Scope::default(),
                     account,
                     folder,
                     dry_run,
@@ -1376,11 +1263,16 @@ async fn run(cli: Cli) -> Result<()> {
                     dry_run,
                 } => Command::MoveOnServer {
                     query,
+                    scope: Scope::default(),
                     account,
                     folder,
                     dry_run,
                 },
-                MoveCmd::Delete { query, dry_run } => Command::DeleteFromServer { query, dry_run },
+                MoveCmd::Delete { query, dry_run } => Command::DeleteFromServer {
+                    query,
+                    scope: Scope::default(),
+                    dry_run,
+                },
             };
             dispatch_print(&core, cmd).await?;
         }
@@ -1459,6 +1351,7 @@ async fn run(cli: Cli) -> Result<()> {
                 bench::print(&timings);
             }
         }
+        Cmd::Dev(dev::DevCmd::Organize) => pretend::organize(&open_core(cli.data_dir)?)?,
         Cmd::Dev(cmd) => dev::run(cmd).await?,
     }
     Ok(())

@@ -2,12 +2,14 @@
 // Copyright (C) 2026 Robert Emil Berge
 
 //! A TCP proxy on 127.0.0.1 that can refuse connections or cut them after a
-//! number of bytes, to test offline queues and interrupted transfers.
+//! number of bytes, to test offline queues and interrupted transfers. It
+//! also remembers the lines a client sends, to count IMAP commands, and can
+//! make a server look like one that does not take new keywords.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
@@ -22,8 +24,18 @@ pub enum ProxyMode {
     CutAfter(u64),
 }
 
+/// What a relay does besides forwarding.
+#[derive(Clone, Default)]
+struct Watch {
+    /// Lines sent by clients.
+    sent: Arc<Mutex<Vec<String>>>,
+    /// Take `\*` out of PERMANENTFLAGS.
+    no_new_keywords: Arc<AtomicBool>,
+}
+
 pub struct FlakyProxy {
     pub port: u16,
+    watch: Watch,
     mode: Arc<Mutex<ProxyMode>>,
     connections: Arc<AtomicUsize>,
     cuts: Arc<AtomicUsize>,
@@ -38,20 +50,27 @@ impl FlakyProxy {
         let mode = Arc::new(Mutex::new(ProxyMode::Pass));
         let connections = Arc::new(AtomicUsize::new(0));
         let cuts = Arc::new(AtomicUsize::new(0));
-        let (m, c, k) = (mode.clone(), connections.clone(), cuts.clone());
+        let watch = Watch::default();
+        let (m, c, k, w) = (
+            mode.clone(),
+            connections.clone(),
+            cuts.clone(),
+            watch.clone(),
+        );
         let task = tokio::spawn(async move {
             while let Ok((client, _)) = listener.accept().await {
                 c.fetch_add(1, Ordering::SeqCst);
                 let mode = *m.lock().expect("lock");
                 let cuts = k.clone();
+                let watch = w.clone();
                 tokio::spawn(async move {
                     match mode {
                         ProxyMode::Refuse => drop(client),
                         ProxyMode::Pass => {
-                            let _ = relay(client, target_port, u64::MAX, cuts).await;
+                            let _ = relay(client, target_port, u64::MAX, cuts, watch).await;
                         }
                         ProxyMode::CutAfter(n) => {
-                            let _ = relay(client, target_port, n, cuts).await;
+                            let _ = relay(client, target_port, n, cuts, watch).await;
                         }
                     }
                 });
@@ -59,6 +78,7 @@ impl FlakyProxy {
         });
         Ok(Self {
             port,
+            watch,
             mode,
             connections,
             cuts,
@@ -69,6 +89,17 @@ impl FlakyProxy {
     /// Change the mode for new connections.
     pub fn set_mode(&self, mode: ProxyMode) {
         *self.mode.lock().expect("lock") = mode;
+    }
+
+    /// Make the server look like one whose folders take no new keywords.
+    pub fn refuse_new_keywords(&self, refuse: bool) {
+        self.watch.no_new_keywords.store(refuse, Ordering::SeqCst);
+    }
+
+    /// The lines clients have sent since the last call, for counting
+    /// commands.
+    pub fn take_sent(&self) -> Vec<String> {
+        std::mem::take(&mut *self.watch.sent.lock().expect("lock"))
     }
 
     /// Connections accepted so far.
@@ -93,6 +124,7 @@ async fn relay(
     target_port: u16,
     limit: u64,
     cuts: Arc<AtomicUsize>,
+    watch: Watch,
 ) -> std::io::Result<()> {
     let server = TcpStream::connect(("127.0.0.1", target_port)).await?;
     let (mut cr, mut cw) = client.into_split();
@@ -105,12 +137,23 @@ async fn relay(
         allowed
     };
     let b1 = budget.clone();
+    let sent = watch.sent.clone();
     let up = async move {
         let mut buf = vec![0u8; 16 * 1024];
+        let mut line = Vec::new();
         loop {
             let n = cr.read(&mut buf).await?;
             if n == 0 {
                 return Ok::<bool, std::io::Error>(false);
+            }
+            for b in &buf[..n] {
+                if *b == b'\n' {
+                    let text = String::from_utf8_lossy(&line).trim_end().to_string();
+                    sent.lock().expect("lock").push(text);
+                    line.clear();
+                } else {
+                    line.push(*b);
+                }
             }
             let ok = take(&b1, n);
             sw.write_all(&buf[..ok]).await?;
@@ -120,8 +163,25 @@ async fn relay(
         }
     };
     let b2 = budget.clone();
+    let rewrite = watch.no_new_keywords.load(Ordering::SeqCst);
     let down = async move {
         let mut buf = vec![0u8; 16 * 1024];
+        if rewrite {
+            // Whole lines, so that the one to change is never split.
+            let mut lines = tokio::io::BufReader::new(sr);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                if lines.read_until(b'\n', &mut line).await? == 0 {
+                    return Ok(false);
+                }
+                if line.starts_with(b"* OK [PERMANENTFLAGS") {
+                    let text = String::from_utf8_lossy(&line).replace(" \\*)", ")");
+                    line = text.into_bytes();
+                }
+                cw.write_all(&line).await?;
+            }
+        }
         loop {
             let n = sr.read(&mut buf).await?;
             if n == 0 {

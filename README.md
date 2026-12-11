@@ -2,15 +2,17 @@
 
 An email client built for organizing, sorting and filtering large amounts of mail, with a good address book.
 
-- Categories with rules, created from any mail in a couple of clicks
-- An inbox that is a view: choose which mail shows there until it is read
+- Boxes to sort mail into, and filters that fill them, made from any mail in a couple of clicks
+- Tags that follow the mail to your other devices and other mail programs, as IMAP keywords
+- An inbox that is a view: what is in no box yet, and what you want there until it is read
+- "Show only": narrow anything to a place, accounts, people or tags
 - Mail on the server and mail kept on your device, searchable together
 - Views that combine a search, grouping, sorting and layout
 - An attachment browser with thumbnails and a viewer
 - Duplicate detection, bulk archive and purge with preview and undo
 - Import from mbox and Maildir
 
-**Status:** the core is built and tested (milestone M1): import, search and views, categories and rules, duplicates, bulk actions with undo, attachments, the address book, two-way IMAP sync and sending all work from the command line (`lalia --help`). The desktop app is built too (M2), with every one of the fifteen workflows in [PLAN.md](PLAN.md) tested in a browser by Playwright. It stays fast with 200,000 messages (M3): they import in about two minutes, and every list and search answers in under a quarter of a second. Linux packages are built too (M4): an Arch package from this repository, and deb, rpm and AppImage from the `build` workflow on GitHub. Nothing is published as a release yet.
+**Status:** the core is built and tested (milestone M1): import, search and views, boxes, filters and tags, duplicates, bulk actions with undo, attachments, the address book, two-way IMAP sync and sending all work from the command line (`lalia --help`). The desktop app is built too (M2), with every one of the fifteen workflows in [PLAN.md](PLAN.md) tested in a browser by Playwright. It stays fast with 200,000 messages (M3): they import in about two minutes, and every list and search answers in under a quarter of a second. Linux packages are built too (M4): an Arch package from this repository, and deb, rpm and AppImage from the `build` workflow on GitHub. Nothing is published as a release yet.
 
 ## Running from source
 

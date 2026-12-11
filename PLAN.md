@@ -101,7 +101,7 @@ Searching for keywords directly, tags or not, is `keyword:`.
 
 **Checking mail and notifications.** Each account says whether its mail is checked automatically, how often (in minutes), and whether new mail is announced. The core decides which accounts are due (`lalia sync --due`) and which new mail is worth announcing: mail not known before, unread, not sent by the user, in a folder that has been synced before (so the first sync of an account is quiet), not in sent, drafts, trash or junk, and not put in the Junk box. A box can turn the announcement off for the mail that goes into it. Checks of one data directory never run at the same time. The app asks for the due checks while it is open, and once at start for every account that is checked automatically; it shows the result as a desktop notification, or as a notice in the window where there is none (Android, the development bridge).
 
-**Identifiers.** Categories, rules, views and contacts have UUIDs from the start, so they can be synced between devices in M6.
+**Identifiers.** Boxes, filters, tags, views and contacts have UUIDs from the start, so they can be synced between devices in M6.
 
 ### Query language
 
@@ -125,6 +125,7 @@ Fields for boxes and the built-in views (from M8):
 - `is:mine`: own mail.
 - `role:inbox|sent|drafts|trash|junk|archive`: mail in a server folder with that role, or imported from a folder of that name (Junk also matches Spam).
 - `account:none`: mail that belongs to no account.
+- `id:` with one message id or several (`id:3,5,8`): the messages selected in the list.
 
 A rule may not use `box:`, `has:box` or `in:` (except `in:all`), because those depend on rules themselves. It may use `role:` and `is:mine`.
 
@@ -204,7 +205,7 @@ Check: `cargo test` green locally and in CI; generator produces a 10,000-mail mb
 | Store and import (mbox, Maildir) | 6, 7 | Import of the 10,000-mail fixture is complete, repeatable and adds nothing on a second run; Thunderbird read status and tags are kept |
 | Duplicate detection | 8 | Finds all planted duplicates at three levels: identical bytes, same Message-ID, same sender/date/body |
 | Query engine and views | 9, 10, 11 | Parser round-trip tests; result sets match a slow reference implementation |
-| Categories and rules | 1, 2, 3 | Rule from a message's features, retroactive run, manual override, inbox policy |
+| Boxes, filters and tags | 1, 2, 3 | Filter from a message's features, retroactive run, placing by hand, staying in the Inbox until read |
 | Attachments | 11, 12, 13 | Extraction, hashes, thumbnails, attachment-targeted views |
 | Contacts | address book | Harvesting, merge, groups, vCard import and export round-trip |
 | IMAP sync and locations | 4, 5 | Two-way sync against Dovecot, move to device and back, offline queue replay, interrupted-transfer recovery |

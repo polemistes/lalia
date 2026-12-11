@@ -2,7 +2,8 @@
 import type { SuggestionKind } from "./SuggestionKind";
 
 /**
- * A rule built from one feature of a message, for "filter mail like this".
+ * A query built from one feature of a message, for "filter mail like
+ * this".
  */
 export type RuleSuggestion = { kind: SuggestionKind, query: string, 
 /**

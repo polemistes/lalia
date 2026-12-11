@@ -99,6 +99,9 @@ pub enum DevCmd {
         #[arg(long, default_value_t = 1)]
         seed: u64,
     },
+    /// Give a data directory with generated mail three accounts (without
+    /// servers), boxes, filters and tags. Refuses one that has accounts.
+    Organize,
     /// Append a fixture to an IMAP account on this machine (test servers
     /// only: the host must be a loopback address).
     ImapFill {
@@ -353,6 +356,7 @@ pub async fn run(cmd: DevCmd) -> Result<()> {
         }
         DevCmd::Bench { .. } => unreachable!("the bench needs the data directory; main runs it"),
         #[cfg(feature = "dev-bridge")]
+        DevCmd::Organize => unreachable!("needs the data directory; main runs it"),
         DevCmd::Bridge { .. } => unreachable!("the bridge needs the data directory; main runs it"),
     }
     Ok(())

@@ -8,4 +8,9 @@ role: string | null, selectable: boolean,
 /**
  * Known messages in the folder.
  */
-messages: number, last_sync: number | null, };
+messages: number, last_sync: number | null, 
+/**
+ * The server lets programs add keywords here. Where it does not, the
+ * tags of the mail in the folder stay on this device.
+ */
+takes_keywords: boolean, };

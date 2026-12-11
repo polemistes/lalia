@@ -13,7 +13,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::query::{self, Expr, Field, Query};
+use crate::scope::Scope;
 use crate::sync::queue_flags;
+use crate::tags::{self, Origin};
 use crate::{Core, Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,13 +30,21 @@ pub enum BulkAction {
     MarkUnread,
     Flag,
     Unflag,
-    /// Put in a category by hand.
-    AssignCategory {
-        category: String,
+    /// Move into a box by hand; filters leave them there.
+    MoveToBox {
+        /// A box, by id or name.
+        #[serde(rename = "box")]
+        target: String,
     },
-    /// Take out of a category by hand; rules will not put them back.
-    UnassignCategory {
-        category: String,
+    /// Move back to the Inbox by hand; filters leave them there.
+    ToInbox,
+    /// Add a tag, given by id or name.
+    AddTag {
+        tag: String,
+    },
+    /// Take off a tag by hand; filters will not put it back.
+    RemoveTag {
+        tag: String,
     },
 }
 
@@ -44,6 +54,9 @@ pub struct BulkRequest {
     pub action: BulkAction,
     /// The messages to act on, in the query language.
     pub query: String,
+    /// Narrows the messages further.
+    #[serde(default)]
+    pub scope: Scope,
     #[serde(default)]
     pub dry_run: bool,
 }
@@ -152,16 +165,32 @@ impl Core {
                 None => trash,
             });
         }
-        let ids = self.matching_ids(&Query {
-            filter: q.filter,
-            group: None,
-            sort: None,
-        })?;
+        let ids = self.matching_ids_in(
+            &Query {
+                filter: q.filter,
+                group: None,
+                sort: None,
+            },
+            &req.scope,
+        )?;
         let mut conn = self.db().conn();
-        let cat = match &req.action {
-            BulkAction::AssignCategory { category } | BulkAction::UnassignCategory { category } => {
-                Some(crate::categories::category_id(&conn, category)?)
-            }
+        // The action with the box's or tag's id, so that undo works after a
+        // rename.
+        let action = match &req.action {
+            BulkAction::MoveToBox { target } => BulkAction::MoveToBox {
+                target: crate::boxes::box_id(&conn, target)?,
+            },
+            BulkAction::AddTag { tag } => BulkAction::AddTag {
+                tag: tags::load(&conn, tag)?.id,
+            },
+            BulkAction::RemoveTag { tag } => BulkAction::RemoveTag {
+                tag: tags::load(&conn, tag)?.id,
+            },
+            a => a.clone(),
+        };
+        let arg = match &action {
+            BulkAction::MoveToBox { target } => Some(target.as_str()),
+            BulkAction::AddTag { tag } | BulkAction::RemoveTag { tag } => Some(tag.as_str()),
             _ => None,
         };
         let pred = match &req.action {
@@ -171,15 +200,21 @@ impl Core {
             BulkAction::MarkUnread => "m.is_read = 1".to_string(),
             BulkAction::Flag => "m.is_flagged = 0".to_string(),
             BulkAction::Unflag => "m.is_flagged = 1".to_string(),
-            BulkAction::AssignCategory { .. } => {
-                "NOT EXISTS (SELECT 1 FROM message_categories x WHERE x.message_id = m.id AND x.category_id = ?2)".to_string()
+            BulkAction::MoveToBox { .. } => {
+                "NOT EXISTS (SELECT 1 FROM box_messages x WHERE x.message_id = m.id AND x.box_id = ?2)".to_string()
             }
-            BulkAction::UnassignCategory { .. } => {
-                "EXISTS (SELECT 1 FROM message_categories x WHERE x.message_id = m.id AND x.category_id = ?2)".to_string()
+            BulkAction::ToInbox => {
+                "EXISTS (SELECT 1 FROM box_messages x WHERE x.message_id = m.id)".to_string()
+            }
+            BulkAction::AddTag { .. } => {
+                "NOT EXISTS (SELECT 1 FROM message_tags x WHERE x.message_id = m.id AND x.tag_id = ?2)".to_string()
+            }
+            BulkAction::RemoveTag { .. } => {
+                "EXISTS (SELECT 1 FROM message_tags x WHERE x.message_id = m.id AND x.tag_id = ?2)".to_string()
             }
         };
         let tx = conn.transaction()?;
-        let (changed, size) = filter_ids_with(&tx, &ids, &pred, cat.as_deref())?;
+        let (changed, size) = filter_ids_with(&tx, &ids, &pred, arg)?;
         let mut result = BulkResult {
             action_id: None,
             dry_run: req.dry_run,
@@ -191,7 +226,15 @@ impl Core {
             return Ok(result);
         }
         let now = crate::time::now();
-        match &req.action {
+        // What undo needs to know about each message.
+        let mut before: Vec<(i64, String)> = Vec::new();
+        let places = |moved: Vec<(i64, crate::boxes::Before)>| -> Vec<(i64, String)> {
+            moved
+                .into_iter()
+                .map(|(id, b)| (id, serde_json::to_string(&b).expect("place encodes")))
+                .collect()
+        };
+        match &action {
             BulkAction::Trash => set_column(
                 &tx,
                 &changed,
@@ -216,24 +259,31 @@ impl Core {
                 set_column(&tx, &changed, "is_flagged = 0")?;
                 queue_flags(&tx, &changed, &[], &["\\Flagged"])?;
             }
-            BulkAction::AssignCategory { .. } => {
-                crate::categories::assign(&tx, cat.as_deref().expect("resolved"), &changed)?;
+            BulkAction::MoveToBox { target } => {
+                before = places(crate::boxes::move_to_box(&tx, target, &changed)?);
             }
-            BulkAction::UnassignCategory { .. } => {
-                crate::categories::unassign(&tx, cat.as_deref().expect("resolved"), &changed)?;
+            BulkAction::ToInbox => {
+                before = places(crate::boxes::to_inbox(&tx, &changed)?);
+            }
+            BulkAction::AddTag { tag } => {
+                // Adding a tag forgets that it was once taken off.
+                before = tags::removed_from(&tx, tag, &changed)?
+                    .into_iter()
+                    .map(|id| (id, "removed".to_string()))
+                    .collect();
+                tags::add(&tx, &tags::load(&tx, tag)?, &changed, Origin::Hand)?;
+            }
+            BulkAction::RemoveTag { tag } => {
+                tags::remove(&tx, &tags::load(&tx, tag)?, &changed, Origin::Hand)?;
             }
         }
-        // Record with the category's id, so undo works after a rename.
-        let recorded = match &req.action {
-            BulkAction::AssignCategory { .. } => BulkAction::AssignCategory {
-                category: cat.clone().expect("resolved"),
-            },
-            BulkAction::UnassignCategory { .. } => BulkAction::UnassignCategory {
-                category: cat.clone().expect("resolved"),
-            },
-            a => a.clone(),
-        };
-        let id = record(&tx, &recorded, &req.query, &changed, size, now)?;
+        let id = record(&tx, &action, &req.query, &changed, size, now)?;
+        for (message, text) in before {
+            tx.prepare_cached(
+                "UPDATE bulk_action_messages SET before = ?3 WHERE action_id = ?1 AND message_id = ?2",
+            )?
+            .execute(params![id, message, text])?;
+        }
         tx.commit()?;
         result.action_id = Some(id);
         Ok(result)
@@ -288,28 +338,50 @@ impl Core {
                 queue_flags(&tx, &c.0, &["\\Flagged"], &[])?;
                 c
             }
-            BulkAction::AssignCategory { category } => {
-                let c = filter_ids(&tx, &all, "1")?;
-                tx.execute(
-                    "DELETE FROM message_categories WHERE category_id = ?1 AND message_id IN (SELECT value FROM json_each(?2))",
-                    params![category, ids_json(&c.0)],
-                )?;
-                c
-            }
-            BulkAction::UnassignCategory { category } => {
-                let c = filter_ids(&tx, &all, "1")?;
-                // Gone means the category was deleted; then there is
-                // nothing to put back.
-                let exists: bool = tx.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM categories WHERE id = ?1)",
-                    [category],
-                    |r| r.get(0),
-                )?;
-                if exists {
-                    crate::categories::assign(&tx, category, &c.0)?;
+            BulkAction::MoveToBox { .. } | BulkAction::ToInbox => {
+                // Those that are still where the action put them.
+                let c = match &rec.action {
+                    BulkAction::MoveToBox { target } => filter_ids_with(
+                        &tx,
+                        &all,
+                        "EXISTS (SELECT 1 FROM box_messages x WHERE x.message_id = m.id AND x.box_id = ?2)",
+                        Some(target),
+                    )?,
+                    _ => filter_ids(
+                        &tx,
+                        &all,
+                        "NOT EXISTS (SELECT 1 FROM box_messages x WHERE x.message_id = m.id)",
+                    )?,
+                };
+                for (id, text) in before_of(&tx, action_id)? {
+                    if let Ok(b) = serde_json::from_str(&text)
+                        && c.0.binary_search(&id).is_ok()
+                    {
+                        crate::boxes::put_back(&tx, id, &b)?;
+                    }
                 }
                 c
             }
+            BulkAction::AddTag { tag } => match tags::load_key(&tx, tag)? {
+                Some(key) => {
+                    let gone = tags::remove(&tx, &key, &all, Origin::Undo)?;
+                    let removed: Vec<i64> = before_of(&tx, action_id)?
+                        .into_iter()
+                        .map(|b| b.0)
+                        .collect();
+                    tags::mark_removed(&tx, tag, &removed)?;
+                    filter_ids(&tx, &gone, "1")?
+                }
+                // The tag was deleted, and went from the mail with that.
+                None => (Vec::new(), 0),
+            },
+            BulkAction::RemoveTag { tag } => match tags::load_key(&tx, tag)? {
+                Some(key) => {
+                    let back = tags::add(&tx, &key, &all, Origin::Undo)?;
+                    filter_ids(&tx, &back, "1")?
+                }
+                None => (Vec::new(), 0),
+            },
         };
         tx.execute(
             "UPDATE bulk_actions SET undone_at = ?2 WHERE id = ?1",
@@ -398,6 +470,24 @@ impl Core {
     }
 }
 
+/// What was recorded about the messages of an action, for undo.
+fn before_of(conn: &Connection, action: i64) -> Result<Vec<(i64, String)>> {
+    let mut st = conn.prepare(
+        "SELECT message_id, before FROM bulk_action_messages WHERE action_id = ?1 AND before IS NOT NULL",
+    )?;
+    let rows = st.query_map([action], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
+/// The query as it is kept in the list of past actions. The ids of selected
+/// messages can be very many; undo does not need them.
+fn shortened(query: &str) -> String {
+    match query.char_indices().nth(500) {
+        Some((at, _)) => format!("{}…", &query[..at]),
+        None => query.to_owned(),
+    }
+}
+
 fn record(
     conn: &Connection,
     action: &BulkAction,
@@ -410,7 +500,7 @@ fn record(
         "INSERT INTO bulk_actions (action, query, message_count, total_size, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
             serde_json::to_string(action).expect("action encodes"),
-            query,
+            shortened(query),
             ids.len() as i64,
             size as i64,
             now

@@ -24,11 +24,17 @@ pub enum Field {
     List,
     Subject,
     Body,
-    Category,
+    /// The box a message is in, by name or id; `none` for mail in no box.
+    Box,
     Has,
     Is,
     In,
+    /// A Lalia tag, by name or id; `none` for mail without tags.
     Tag,
+    /// An IMAP keyword, whether it stands for a tag or not.
+    Keyword,
+    /// What the folder the mail is in (or was imported from) is for.
+    Role,
     Larger,
     Smaller,
     Before,
@@ -68,11 +74,13 @@ impl Field {
         Field::List,
         Field::Subject,
         Field::Body,
-        Field::Category,
+        Field::Box,
         Field::Has,
         Field::Is,
         Field::In,
         Field::Tag,
+        Field::Keyword,
+        Field::Role,
         Field::Larger,
         Field::Smaller,
         Field::Before,
@@ -110,11 +118,13 @@ impl Field {
             Field::List => "list",
             Field::Subject => "subject",
             Field::Body => "body",
-            Field::Category => "category",
+            Field::Box => "box",
             Field::Has => "has",
             Field::Is => "is",
             Field::In => "in",
             Field::Tag => "tag",
+            Field::Keyword => "keyword",
+            Field::Role => "role",
             Field::Larger => "larger",
             Field::Smaller => "smaller",
             Field::Before => "before",
@@ -142,7 +152,6 @@ impl Field {
     pub fn from_name(name: &str) -> Option<Field> {
         let n = name.to_ascii_lowercase();
         let n = match n.as_str() {
-            "keyword" => "tag",
             "msgid" => "message-id",
             "size-larger" => "larger",
             other => other,

@@ -85,6 +85,9 @@ pub struct Account {
     pub notify_new_mail: bool,
     /// When the account was last checked, by hand or automatically.
     pub last_check: Option<i64>,
+    /// Folders whose server does not let tags be written: the tags of the
+    /// mail there stay on this device.
+    pub folders_without_tags: Vec<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -298,6 +301,7 @@ fn row_to_account(r: &rusqlite::Row) -> rusqlite::Result<Account> {
         check_interval_minutes: r.get::<_, i64>(15)?.clamp(1, i64::from(MAX_CHECK_INTERVAL)) as u32,
         notify_new_mail: r.get(16)?,
         last_check: r.get(17)?,
+        folders_without_tags: serde_json::from_str(&r.get::<_, String>(18)?).unwrap_or_default(),
         created_at: r.get(12)?,
         updated_at: r.get(13)?,
     })
@@ -306,7 +310,9 @@ fn row_to_account(r: &rusqlite::Row) -> rusqlite::Result<Account> {
 const ACCOUNT_COLS: &str =
     "id, name, email, imap_host, imap_port, imap_security, smtp_host, smtp_port,
      smtp_security, username, auth_method, tls_pin, created_at, updated_at,
-     check_automatically, check_interval_minutes, notify_new_mail, last_check";
+     check_automatically, check_interval_minutes, notify_new_mail, last_check,
+     (SELECT json_group_array(path) FROM (SELECT path FROM folders
+        WHERE account_id = accounts.id AND takes_keywords = 0 ORDER BY path))";
 
 pub(crate) fn load_account(conn: &Connection, id: &str) -> Result<Account> {
     conn.query_row(

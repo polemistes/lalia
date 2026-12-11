@@ -20,8 +20,13 @@
 //! ([`NewMail`]): mail not known before, unread, not sent by the user, in
 //! a folder that has been synced before (the first sync of an account is
 //! quiet) and that is not for sent mail, drafts, trash or junk, and not
-//! matched by a rule with the announcement turned off. An account can turn
-//! the announcement off altogether.
+//! in the Junk box or a box with the announcement turned off. An account
+//! can turn the announcement off altogether.
+//!
+//! Keywords that stand for tags go both ways (see [`crate::tags`]). What
+//! another program added to or removed from a server copy since it was last
+//! seen changes the tags here, unless a change of the same tag on the same
+//! message is still queued: then the local change wins.
 //!
 //! Syncs of one data directory take turns ([`Core::sync_account`],
 //! [`Core::sync_due`]), so that an automatic check and one asked for by
@@ -41,9 +46,12 @@ use serde::{Deserialize, Serialize};
 use crate::accounts::{Account, load_account};
 use crate::imap::{self, Session, cmd, uid_set};
 use crate::mail::mutf7;
+use crate::mail::roles::role_by_name;
 use crate::mail::{Added, Flags, NewMessage, add_message, canonicalize};
-use crate::query::{self, Query};
+use crate::query;
+use crate::scope::Scope;
 use crate::store::hash_bytes;
+use crate::tags::{self, KeywordChanges};
 use crate::{Core, Error, ErrorKind, Result};
 
 /// Download batches: at most this many messages or bytes per FETCH.
@@ -74,6 +82,9 @@ pub struct Folder {
     /// Known messages in the folder.
     pub messages: u64,
     pub last_sync: Option<i64>,
+    /// The server lets programs add keywords here. Where it does not, the
+    /// tags of the mail in the folder stay on this device.
+    pub takes_keywords: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,33 +143,25 @@ struct Arrived {
     any: bool,
     /// The messages in folders where new mail is worth announcing.
     announce: Vec<i64>,
+    /// Known messages that came to or left a folder.
+    moved: Vec<i64>,
 }
 
 /// Folders whose new mail is never announced: sent mail, drafts, trash and
 /// junk, by role or, on servers that do not say what a folder is for, by
 /// the usual names.
 fn quiet_folder(role: Option<&str>, path: &str, delimiter: Option<&str>) -> bool {
-    if matches!(role, Some("sent" | "drafts" | "trash" | "junk")) {
-        return true;
-    }
-    let name = match delimiter.filter(|d| !d.is_empty()) {
+    const QUIET: [&str; 4] = ["sent", "drafts", "trash", "junk"];
+    role.is_some_and(|r| QUIET.contains(&r))
+        || role_by_name(last_part(path, delimiter)).is_some_and(|r| QUIET.contains(&r))
+}
+
+/// The folder's own name, without the folders it is in.
+fn last_part<'a>(path: &'a str, delimiter: Option<&str>) -> &'a str {
+    match delimiter.filter(|d| !d.is_empty()) {
         Some(d) => path.rsplit(d).next().unwrap_or(path),
         None => path,
-    };
-    matches!(
-        name.to_lowercase().as_str(),
-        "sent"
-            | "sent items"
-            | "sent messages"
-            | "sent mail"
-            | "drafts"
-            | "trash"
-            | "deleted items"
-            | "deleted messages"
-            | "junk"
-            | "junk e-mail"
-            | "spam"
-    )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -338,6 +341,7 @@ fn role_of(path: &str, attrs: &[NameAttribute<'_>]) -> Option<&'static str> {
     })
 }
 
+/// Read, flagged, answered and draft, as on a server copy.
 fn apply_server_flags(conn: &Connection, message: i64, sf: &ServerFlags) -> Result<()> {
     conn.prepare_cached(
         "UPDATE messages SET is_read = ?2, is_flagged = ?3, is_answered = ?4, is_draft = ?5 WHERE id = ?1",
@@ -349,19 +353,69 @@ fn apply_server_flags(conn: &Connection, message: i64, sf: &ServerFlags) -> Resu
         sf.flags.answered,
         sf.flags.draft
     ])?;
-    conn.prepare_cached("DELETE FROM message_keywords WHERE message_id = ?1")?
-        .execute([message])?;
-    for k in &sf.keywords {
-        conn.prepare_cached(
-            "INSERT OR IGNORE INTO message_keywords (message_id, keyword) VALUES (?1, ?2)",
-        )?
-        .execute(params![message, k])?;
-    }
     Ok(())
 }
 
+/// Whether a flag is a keyword rather than one of IMAP's own flags.
+fn is_keyword(flag: &str) -> bool {
+    !flag.starts_with('\\')
+}
+
+/// The keyword changes still waiting to be written to a server, as message
+/// and keyword (lower case).
+fn queued_keywords(conn: &Connection) -> Result<HashSet<(i64, String)>> {
+    let mut out = HashSet::new();
+    let mut st = conn.prepare_cached(
+        "SELECT payload FROM pending_ops WHERE kind = 'flag' AND state != 'done'",
+    )?;
+    for payload in st.query_map([], |r| r.get::<_, String>(0))? {
+        let Ok(OpPayload::Flags {
+            messages,
+            add,
+            remove,
+        }) = serde_json::from_str(&payload?)
+        else {
+            continue;
+        };
+        for k in add.iter().chain(&remove).filter(|k| is_keyword(k)) {
+            let k = k.to_ascii_lowercase();
+            out.extend(messages.iter().map(|m| (*m, k.clone())));
+        }
+    }
+    Ok(out)
+}
+
+/// Note the difference between the keywords a server copy had when last
+/// seen and those it has now.
+fn note_keywords(
+    message: i64,
+    before: &str,
+    now: &ServerFlags,
+    queued: &HashSet<(i64, String)>,
+    added: &mut KeywordChanges,
+    removed: &mut KeywordChanges,
+) {
+    let had: Vec<&str> = before
+        .split(' ')
+        .filter(|k| !k.is_empty() && is_keyword(k))
+        .collect();
+    let waiting = |k: &str| queued.contains(&(message, k.to_ascii_lowercase()));
+    for k in &now.keywords {
+        if !had.iter().any(|h| h.eq_ignore_ascii_case(k)) && !waiting(k) {
+            added.entry(k.clone()).or_default().push(message);
+        }
+    }
+    for k in had {
+        if !now.keywords.iter().any(|n| n.eq_ignore_ascii_case(k)) && !waiting(k) {
+            removed.entry(k.to_string()).or_default().push(message);
+        }
+    }
+}
+
 /// Queue flag changes for messages that have server copies. Called by
-/// bulk actions inside their transaction.
+/// bulk actions and tag changes inside their transaction. `add` and
+/// `remove` are IMAP flags or keywords, not both at once; keywords are only
+/// queued for copies in folders that take them.
 pub(crate) fn queue_flags(
     conn: &Connection,
     ids: &[i64],
@@ -371,12 +425,16 @@ pub(crate) fn queue_flags(
     if ids.is_empty() {
         return Ok(());
     }
+    let keywords = add.iter().chain(remove).any(|f| is_keyword(f));
     let rows: Vec<(String, i64)> = conn
         .prepare(
             "SELECT DISTINCT f.account_id, l.message_id FROM locations l JOIN folders f ON f.id = l.folder_id
-             WHERE l.message_id IN (SELECT value FROM json_each(?1)) ORDER BY 1, 2",
+             WHERE l.message_id IN (SELECT value FROM json_each(?1)) AND (f.takes_keywords = 1 OR NOT ?2)
+             ORDER BY 1, 2",
         )?
-        .query_map([ids_json(ids)], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map(params![ids_json(ids), keywords], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
         .collect::<std::result::Result<_, _>>()?;
     let mut by_account: BTreeMap<String, Vec<i64>> = BTreeMap::new();
     for (a, m) in rows {
@@ -510,7 +568,7 @@ impl Core {
         load_account(&conn, account)?;
         let v = conn
             .prepare(
-                "SELECT f.id, f.account_id, f.path, f.delimiter, f.role, f.selectable, f.last_sync,
+                "SELECT f.id, f.account_id, f.path, f.delimiter, f.role, f.selectable, f.last_sync, f.takes_keywords,
                         (SELECT count(*) FROM locations l WHERE l.folder_id = f.id)
                  FROM folders f WHERE f.account_id = ?1 AND f.role IS NOT 'lalia-settings'
                  ORDER BY f.path != 'INBOX', f.path",
@@ -524,7 +582,8 @@ impl Core {
                     role: r.get(4)?,
                     selectable: r.get(5)?,
                     last_sync: r.get(6)?,
-                    messages: r.get::<_, i64>(7)? as u64,
+                    takes_keywords: r.get(7)?,
+                    messages: r.get::<_, i64>(8)? as u64,
                 })
             })?
             .collect::<std::result::Result<_, _>>()?;
@@ -665,7 +724,7 @@ impl Core {
             account_id: account.id.clone(),
             ..Default::default()
         };
-        self.replay(&mut session, &account, caps, &mut report)
+        self.replay(&mut session, &account, caps, false, &mut report)
             .await?;
         let folders = self
             .refresh_folders(&mut session, &account, &mut report)
@@ -685,6 +744,17 @@ impl Core {
                 }),
             }
         }
+        {
+            let mut conn = self.db().conn();
+            let tx = conn.transaction()?;
+            crate::rules::follow_junk_folders(&tx, &arrived.moved)?;
+            tx.commit()?;
+        }
+        // What filters did to the new mail (its tags) goes to the server
+        // now rather than at the next sync. Only flag changes: moves need a
+        // folder sync after them.
+        self.replay(&mut session, &account, caps, true, &mut report)
+            .await?;
         if self.device_sync_status()?.account.as_deref() == Some(account.id.as_str()) {
             match self.device_sync_on(&mut session).await {
                 Ok(r) => report.device_sync = Some(r),
@@ -710,15 +780,15 @@ impl Core {
     }
 
     /// Which of the messages a sync brought in are worth announcing: the
-    /// unread ones that the user did not send and that no rule with the
-    /// announcement turned off matches.
+    /// unread ones that the user did not send and that did not go into the
+    /// Junk box or a box with the announcement turned off.
     fn new_mail(&self, ids: &[i64]) -> Result<NewMail> {
         if ids.is_empty() {
             return Ok(NewMail::default());
         }
         let own = self.own_addresses()?;
         let conn = self.db().conn();
-        let silenced = crate::categories::silenced(&conn, ids)?;
+        let silenced = crate::boxes::silenced(&conn, ids)?;
         let mut st = conn.prepare(
             "SELECT id, from_name, from_addr, subject FROM messages
              WHERE id IN (SELECT value FROM json_each(?1))
@@ -765,6 +835,13 @@ impl Core {
         let mut conn = self.db().conn();
         let tx = conn.transaction()?;
         let mut seen = HashSet::new();
+        // Without the folder names a server may leave unsaid what its
+        // folders are for; then the usual names say it, for the roles the
+        // server gave to no folder.
+        let said: HashSet<&'static str> = names
+            .iter()
+            .filter_map(|n| role_of(n.name(), n.attributes()))
+            .collect();
         for n in &names {
             let path = mutf7::decode(n.name()).unwrap_or_else(|| n.name().to_string());
             // The folder that carries settings between devices is not mail:
@@ -774,7 +851,10 @@ impl Core {
             let role = if settings {
                 Some(crate::device_sync::FOLDER_ROLE)
             } else {
-                role_of(&path, n.attributes())
+                role_of(&path, n.attributes()).or_else(|| {
+                    role_by_name(last_part(&path, n.delimiter()))
+                        .filter(|r| *r != "inbox" && !said.contains(r))
+                })
             };
             let selectable = !settings
                 && !n.attributes().iter().any(|a| {
@@ -826,6 +906,9 @@ impl Core {
     ) -> Result<()> {
         let mb = select(session, path).await?;
         let uidvalidity = mb.uid_validity.map(i64::from);
+        // A server that does not say which flags can be kept keeps them all.
+        let takes_keywords =
+            mb.permanent_flags.is_empty() || mb.permanent_flags.contains(&Flag::MayCreate);
         let announce;
         // A new UIDVALIDITY means the old UIDs mean nothing.
         {
@@ -847,8 +930,8 @@ impl Core {
                     conn.execute("DELETE FROM locations WHERE folder_id = ?1", [folder_id])? as u64;
             }
             conn.execute(
-                "UPDATE folders SET uidvalidity = ?2 WHERE id = ?1",
-                params![folder_id, uidvalidity],
+                "UPDATE folders SET uidvalidity = ?2, takes_keywords = ?3 WHERE id = ?1",
+                params![folder_id, uidvalidity, takes_keywords],
             )?;
         }
         let server: Vec<Fetch> = if mb.exists == 0 {
@@ -875,6 +958,8 @@ impl Core {
                 })?
                 .collect::<std::result::Result<_, _>>()?;
             let tx = conn.transaction()?;
+            let queued = queued_keywords(&tx)?;
+            let (mut added, mut removed) = (KeywordChanges::new(), KeywordChanges::new());
             for (uid, (message, flags)) in &local {
                 match on_server.get(uid) {
                     None => {
@@ -883,11 +968,14 @@ impl Core {
                         )?
                         .execute(params![folder_id, uid])?;
                         report.removed_locations += 1;
+                        arrived.moved.push(*message);
                     }
                     Some((sf, _)) => {
                         let text = sf.text();
                         if flags.as_deref() != Some(text.as_str()) {
                             apply_server_flags(&tx, *message, sf)?;
+                            let before = flags.as_deref().unwrap_or_default();
+                            note_keywords(*message, before, sf, &queued, &mut added, &mut removed);
                             tx.prepare_cached(
                                 "UPDATE locations SET flags = ?3 WHERE folder_id = ?1 AND uid = ?2",
                             )?
@@ -897,6 +985,7 @@ impl Core {
                     }
                 }
             }
+            tags::changed_on_server(&tx, &added, &removed)?;
             tx.commit()?;
             let mut v: Vec<(u32, u64)> = on_server
                 .iter()
@@ -914,9 +1003,10 @@ impl Core {
             batch_bytes += size;
             let last = i + 1 == new_uids.len();
             if batch.len() >= BATCH_MESSAGES || batch_bytes >= BATCH_BYTES || last {
-                let new = self
+                let (new, linked) = self
                     .download_batch(session, folder_id, &batch, report)
                     .await?;
+                arrived.moved.extend(linked);
                 arrived.any |= !new.is_empty();
                 if announce {
                     arrived.announce.extend(new);
@@ -932,14 +1022,15 @@ impl Core {
         Ok(())
     }
 
-    /// Download messages and add them. Returns those not known before.
+    /// Download messages and add them. Returns those not known before, and
+    /// those that were.
     async fn download_batch(
         &self,
         session: &mut Session,
         folder_id: i64,
         uids: &[u32],
         report: &mut SyncReport,
-    ) -> Result<Vec<i64>> {
+    ) -> Result<(Vec<i64>, Vec<i64>)> {
         let fetched = uid_fetch(
             session,
             &uid_set(uids),
@@ -950,6 +1041,9 @@ impl Core {
         let mut conn = self.db().conn();
         let tx = conn.transaction()?;
         let mut batch_new = Vec::new();
+        let mut linked = Vec::new();
+        let queued = queued_keywords(&tx)?;
+        let (mut keywords, mut none) = (KeywordChanges::new(), KeywordChanges::new());
         let mut pending = crate::store::PendingSync::default();
         for f in &fetched {
             let (Some(uid), Some(body)) = (f.uid, f.body()) else {
@@ -977,7 +1071,11 @@ impl Core {
                 }
                 Added::Existing(_) => {
                     report.linked += 1;
+                    linked.push(id);
                     apply_server_flags(&tx, id, &sf)?;
+                    // A copy not seen before: its keywords are added, and
+                    // what it lacks says nothing.
+                    note_keywords(id, "", &sf, &queued, &mut keywords, &mut none);
                     report.restored += tx.execute(
                         "UPDATE messages SET trashed_at = NULL, trashed_reason = NULL
                          WHERE id = ?1 AND trashed_reason = 'server'",
@@ -990,15 +1088,15 @@ impl Core {
             )?
             .execute(params![id, folder_id, uid, sf.text()])?;
         }
-        if !batch_new.is_empty() {
-            crate::categories::apply_rules(&tx, None, Some(&batch_new))?;
-        }
+        tags::changed_on_server(&tx, &keywords, &none)?;
+        tags::from_keywords(&tx, &batch_new)?;
+        crate::rules::apply(&tx, Some(&batch_new), None)?;
         pending.sync()?;
         tx.commit()?;
         drop(conn);
         // See Db::optimize: a first sync can bring in a lot of mail.
         self.db().optimize()?;
-        Ok(batch_new)
+        Ok((batch_new, linked))
     }
 
     // ----- Replaying queued changes -----
@@ -1008,14 +1106,16 @@ impl Core {
         session: &mut Session,
         account: &Account,
         caps: Caps,
+        flags_only: bool,
         report: &mut SyncReport,
     ) -> Result<()> {
         let ops: Vec<PendingOp> = {
             let conn = self.db().conn();
             conn.prepare(&format!(
-                "SELECT {OP_COLS} FROM pending_ops WHERE account_id = ?1 AND state IN ('queued', 'running') ORDER BY id"
+                "SELECT {OP_COLS} FROM pending_ops WHERE account_id = ?1 AND state IN ('queued', 'running')
+                   AND (kind = 'flag' OR NOT ?2) ORDER BY id"
             ))?
-            .query_map([&account.id], row_to_op)?
+            .query_map(params![account.id, flags_only], row_to_op)?
             .collect::<std::result::Result<_, _>>()?
         };
         for op in ops {
@@ -1096,14 +1196,16 @@ impl Core {
         add: &[String],
         remove: &[String],
     ) -> Result<()> {
+        let keywords = add.iter().chain(remove).any(|f| is_keyword(f));
         let by_folder: BTreeMap<String, Vec<u32>> = {
             let conn = self.db().conn();
             let rows: Vec<(String, u32)> = conn
                 .prepare(
                     "SELECT f.path, l.uid FROM locations l JOIN folders f ON f.id = l.folder_id
-                     WHERE f.account_id = ?1 AND l.message_id IN (SELECT value FROM json_each(?2))",
+                     WHERE f.account_id = ?1 AND l.message_id IN (SELECT value FROM json_each(?2))
+                       AND (f.takes_keywords = 1 OR NOT ?3) ORDER BY l.uid",
                 )?
-                .query_map(params![account.id, ids_json(messages)], |r| {
+                .query_map(params![account.id, ids_json(messages), keywords], |r| {
                     Ok((r.get(0)?, r.get::<_, i64>(1)? as u32))
                 })?
                 .collect::<std::result::Result<_, _>>()?;
@@ -1312,6 +1414,8 @@ impl Core {
         }
         let size = raw.len() as u64;
         let mb = select(session, &folder).await?;
+        let takes_keywords =
+            mb.permanent_flags.is_empty() || mb.permanent_flags.contains(&Flag::MayCreate);
         // An earlier attempt may have reached the server before the
         // connection broke.
         let mut found = match uid_next {
@@ -1344,7 +1448,16 @@ impl Core {
                         answered,
                         draft,
                     },
-                    keywords: Vec::new(),
+                    keywords: if takes_keywords {
+                        conn.prepare(
+                            "SELECT t.keyword FROM message_tags mt JOIN tags t ON t.id = mt.tag_id
+                             WHERE mt.message_id = ?1 ORDER BY t.keyword",
+                        )?
+                        .query_map([message], |r| r.get(0))?
+                        .collect::<std::result::Result<_, _>>()?
+                    } else {
+                        Vec::new()
+                    },
                 }
                 .text()
             };
@@ -1382,16 +1495,12 @@ impl Core {
 
     // ----- Queueing moves -----
 
-    fn query_ids(&self, query_text: &str) -> Result<Vec<i64>> {
+    fn query_ids(&self, query_text: &str, scope: &Scope) -> Result<Vec<i64>> {
         let q = query::parse(query_text)?;
         if q.group.is_some() || q.sort.is_some() {
             return Err(Error::invalid("group: and sort: do not apply here"));
         }
-        self.matching_ids(&Query {
-            filter: q.filter,
-            group: None,
-            sort: None,
-        })
+        self.matching_ids_in(&q, scope)
     }
 
     /// Server copies of the given messages, all accounts.
@@ -1431,8 +1540,13 @@ impl Core {
     /// server. Each message's stored copy is verified and marked kept now;
     /// the server copies are deleted at the next sync, after verifying
     /// again.
-    pub fn move_to_device(&self, query_text: &str, dry_run: bool) -> Result<MoveReport> {
-        let ids = self.query_ids(query_text)?;
+    pub fn move_to_device(
+        &self,
+        query_text: &str,
+        scope: &Scope,
+        dry_run: bool,
+    ) -> Result<MoveReport> {
+        let ids = self.query_ids(query_text, scope)?;
         let mut report = MoveReport {
             dry_run,
             matched: ids.len() as u64,
@@ -1484,8 +1598,13 @@ impl Core {
     /// Delete the matching messages from the server. Their local copies
     /// are kept and go to the trash, so they can be restored until the
     /// trash is emptied.
-    pub fn delete_from_server(&self, query_text: &str, dry_run: bool) -> Result<MoveReport> {
-        let ids = self.query_ids(query_text)?;
+    pub fn delete_from_server(
+        &self,
+        query_text: &str,
+        scope: &Scope,
+        dry_run: bool,
+    ) -> Result<MoveReport> {
+        let ids = self.query_ids(query_text, scope)?;
         let mut report = MoveReport {
             dry_run,
             matched: ids.len() as u64,
@@ -1550,11 +1669,12 @@ impl Core {
     pub fn move_to_server(
         &self,
         query_text: &str,
+        scope: &Scope,
         account: &str,
         folder: &str,
         dry_run: bool,
     ) -> Result<MoveReport> {
-        let ids = self.query_ids(query_text)?;
+        let ids = self.query_ids(query_text, scope)?;
         let mut conn = self.db().conn();
         load_account(&conn, account)?;
         let selectable: Option<bool> = conn
@@ -1633,11 +1753,12 @@ impl Core {
     pub fn move_on_server(
         &self,
         query_text: &str,
+        scope: &Scope,
         account: &str,
         folder: &str,
         dry_run: bool,
     ) -> Result<MoveReport> {
-        let ids = self.query_ids(query_text)?;
+        let ids = self.query_ids(query_text, scope)?;
         let conn = self.db().conn();
         load_account(&conn, account)?;
         let exists: bool = conn.query_row(

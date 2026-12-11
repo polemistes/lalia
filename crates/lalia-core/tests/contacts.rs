@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use lalia_core::Core;
+use lalia_core::addresses::{AddressFilter, PeopleSort};
 use lalia_core::contacts::{ContactAddress, ContactInput};
 use lalia_core::import::ImportOptions;
 use lalia_core::query::parse;
@@ -139,7 +140,7 @@ fn harvesting_counts_senders_and_people_written_to() {
     let c = core.accept_suggestion(&top.address).unwrap();
     assert_eq!(c.display_name, top.name);
     let second = s[1].address.clone();
-    core.dismiss_suggestion(&second).unwrap();
+    core.hide_address(&second).unwrap();
     let s2 = core.contact_suggestions(u64::MAX).unwrap();
     assert!(
         s2.iter()
@@ -187,6 +188,281 @@ fn automatic_senders_are_not_suggested() {
         .map(|s| s.address)
         .collect();
     assert_eq!(s, vec!["kari@example.net"]);
+}
+
+/// The collected address book: names, dates and counts from the mail, in
+/// both orders, page by page, and hiding by every criterion.
+#[test]
+fn the_collected_address_book() {
+    let (dir, core) = setup(1500);
+    // The fixture has no automatic senders.
+    let mbox = dir.path().join("auto.mbox");
+    let mails: String = ["Shop <noreply@shop.example.com>", "bounces+77@lists.example.com"]
+        .iter()
+        .map(|from| {
+            format!("From - Sat Dec  5 10:40:38 2020\nFrom: {from}\nTo: {ME}\nDate: Sat, 05 Dec 2020 10:40:38 +0000\nSubject: auto\n\nbody of {from}\n\n")
+        })
+        .collect();
+    std::fs::write(&mbox, mails).unwrap();
+    core.import(&mbox, &ImportOptions::default()).unwrap();
+    struct Seen {
+        name: (i64, String),
+        mails: BTreeSet<i64>,
+        to: BTreeSet<i64>,
+        last: i64,
+    }
+    let mut want: BTreeMap<String, Seen> = BTreeMap::new();
+    {
+        let conn = core.db().conn();
+        let mut st = conn
+            .prepare(
+                "SELECT a.address, a.name, a.kind, m.id, m.from_addr, coalesce(m.date, 0) FROM message_addresses a
+                 JOIN messages m ON m.id = a.message_id WHERE a.kind IN ('from', 'to', 'cc', 'bcc')",
+            )
+            .unwrap();
+        let mut rows = st.query([]).unwrap();
+        while let Some(r) = rows.next().unwrap() {
+            let address: String = r.get(0).unwrap();
+            if address == ME {
+                continue;
+            }
+            let (name, kind): (String, String) = (r.get(1).unwrap(), r.get(2).unwrap());
+            let (id, from): (i64, String) = (r.get(3).unwrap(), r.get(4).unwrap());
+            let date: i64 = r.get(5).unwrap();
+            let e = want.entry(address).or_insert(Seen {
+                name: (i64::MIN, String::new()),
+                mails: BTreeSet::new(),
+                to: BTreeSet::new(),
+                last: i64::MIN,
+            });
+            if !name.is_empty() && date > e.name.0 {
+                e.name = (date, name);
+            }
+            if kind != "from" && from == ME {
+                e.to.insert(id);
+            }
+            e.mails.insert(id);
+            e.last = e.last.max(date);
+        }
+    }
+    let everything = AddressFilter::default();
+    let all = core
+        .list_addresses(&everything, PeopleSort::Name, 0, u64::MAX)
+        .unwrap();
+    assert_eq!(all.total as usize, want.len());
+    assert_eq!(all.addresses.len(), want.len());
+    for a in &all.addresses {
+        let w = &want[&a.address];
+        assert_eq!(a.seen, w.mails.len() as u64, "{}", a.address);
+        assert_eq!(a.seen_to, w.to.len() as u64);
+        assert_eq!(a.last_seen, Some(w.last), "the newest mail with it");
+        assert_eq!(a.name, w.name.1);
+        assert!(!a.hidden && a.contact_id.is_none());
+    }
+    let key = |a: &lalia_core::addresses::CollectedAddress| {
+        if a.name.is_empty() {
+            &a.address
+        } else {
+            &a.name
+        }
+        .to_lowercase()
+    };
+    assert!(all.addresses.windows(2).all(|p| key(&p[0]) <= key(&p[1])));
+    // The other order, in pages.
+    let mut recent = Vec::new();
+    loop {
+        let page = core
+            .list_addresses(&everything, PeopleSort::Recent, recent.len() as u64, 7)
+            .unwrap();
+        assert_eq!(page.total, all.total);
+        if page.addresses.is_empty() {
+            break;
+        }
+        recent.extend(page.addresses);
+    }
+    assert_eq!(recent.len(), want.len());
+    assert!(recent.windows(2).all(|p| p[0].last_seen >= p[1].last_seen));
+
+    // One that is in the personal book is marked.
+    let top = recent[0].clone();
+    let contact = core.accept_suggestion(&top.address).unwrap();
+    let found = |f: &AddressFilter| -> BTreeSet<String> {
+        core.list_addresses(f, PeopleSort::Name, 0, u64::MAX)
+            .unwrap()
+            .addresses
+            .into_iter()
+            .map(|a| a.address)
+            .collect()
+    };
+    let one = AddressFilter {
+        text: top.address.to_uppercase(),
+        ..AddressFilter::default()
+    };
+    let marked = core.list_addresses(&one, PeopleSort::Name, 0, 10).unwrap();
+    assert_eq!(marked.addresses[0].contact_id.as_ref(), Some(&contact.id));
+
+    // Each criterion, and some together: what the list shows is what is
+    // counted, what is hidden, and what comes back.
+    let domain = top.address.split_once('@').unwrap().1.to_string();
+    let parent = domain.split_once('.').unwrap().1.to_string();
+    let middle = recent[recent.len() / 2].last_seen.unwrap();
+    type Check = Box<dyn Fn(&str, &Seen) -> bool>;
+    let automatic = |a: &str| {
+        ["noreply", "no-reply", "bounce", "newsletter", "notif"]
+            .iter()
+            .any(|p| a.starts_with(p))
+    };
+    let d = AddressFilter::default;
+    let cases: Vec<(AddressFilter, Check)> = vec![
+        (
+            AddressFilter {
+                domain: Some(format!("@{}", domain.to_uppercase())),
+                ..d()
+            },
+            Box::new({
+                let at = format!("@{domain}");
+                move |a, _| a.ends_with(&at)
+            }),
+        ),
+        (
+            AddressFilter {
+                domain: Some(parent.clone()),
+                ..d()
+            },
+            Box::new(move |a, _| {
+                a.ends_with(&format!("@{parent}")) || a.ends_with(&format!(".{parent}"))
+            }),
+        ),
+        (
+            AddressFilter {
+                automatic: true,
+                ..d()
+            },
+            Box::new(move |a, _| automatic(a)),
+        ),
+        (
+            AddressFilter {
+                never_written: true,
+                ..d()
+            },
+            Box::new(|_, s| s.to.is_empty()),
+        ),
+        (
+            AddressFilter {
+                seen_fewer: Some(5),
+                ..d()
+            },
+            Box::new(|_, s| s.mails.len() < 5),
+        ),
+        (
+            AddressFilter {
+                not_seen_since: Some(middle),
+                ..d()
+            },
+            Box::new(move |_, s| s.last < middle),
+        ),
+        (
+            AddressFilter {
+                text: "AN".into(),
+                never_written: true,
+                seen_fewer: Some(20),
+                ..d()
+            },
+            Box::new(|a, s| {
+                (a.contains("an") || s.name.1.to_lowercase().contains("an"))
+                    && s.to.is_empty()
+                    && s.mails.len() < 20
+            }),
+        ),
+    ];
+    for (filter, check) in cases {
+        let expected: BTreeSet<String> = want
+            .iter()
+            .filter(|(a, s)| check(a, s))
+            .map(|(a, _)| a.clone())
+            .collect();
+        assert!(
+            !expected.is_empty() && expected.len() < want.len(),
+            "{filter:?} finds {} of {}",
+            expected.len(),
+            want.len()
+        );
+        assert_eq!(found(&filter), expected, "{filter:?}");
+        let n = expected.len() as u64;
+        assert_eq!(core.hide_addresses(&filter, true).unwrap(), n);
+        assert_eq!(
+            found(&everything).len(),
+            want.len(),
+            "a dry run hides nothing"
+        );
+        assert_eq!(core.hide_addresses(&filter, false).unwrap(), n);
+        assert_eq!(core.hide_addresses(&filter, true).unwrap(), 0);
+        let hidden = AddressFilter {
+            hidden: true,
+            ..filter.clone()
+        };
+        assert_eq!(found(&hidden), expected);
+        assert_eq!(
+            found(&AddressFilter {
+                hidden: true,
+                ..d()
+            }),
+            expected
+        );
+        assert!(found(&everything).is_disjoint(&expected));
+        // Counting again after new mail keeps them hidden.
+        core.harvest_addresses().unwrap();
+        assert_eq!(found(&hidden), expected);
+        assert_eq!(core.unhide_addresses(&filter, true).unwrap(), n);
+        assert_eq!(found(&hidden), expected);
+        assert_eq!(core.unhide_addresses(&filter, false).unwrap(), n);
+        assert_eq!(found(&everything).len(), want.len());
+    }
+
+    // One at a time.
+    core.hide_address(&top.address).unwrap();
+    assert!(!found(&everything).contains(&top.address));
+    core.unhide_address(&top.address).unwrap();
+    assert!(found(&everything).contains(&top.address));
+    assert!(core.hide_address("not an address").is_err());
+}
+
+/// The personal book with the newest mail first.
+#[test]
+fn contacts_by_newest_mail() {
+    let (_d, core) = setup(600);
+    let seen = core
+        .list_addresses(&AddressFilter::default(), PeopleSort::Recent, 0, 10)
+        .unwrap()
+        .addresses;
+    core.save_contact(&input("Aa never", &["never@example.net"]))
+        .unwrap();
+    core.save_contact(&input("Bb old", &[&seen[8].address]))
+        .unwrap();
+    // The newest of a contact's addresses counts.
+    core.save_contact(&input(
+        "Cc new",
+        &[&seen[9].address, "unused@example.net", &seen[0].address],
+    ))
+    .unwrap();
+    core.save_contact(&input("Dd middle", &[&seen[4].address]))
+        .unwrap();
+    let names = |sort| -> Vec<String> {
+        core.list_contacts("", None, sort, 0, 10)
+            .unwrap()
+            .contacts
+            .into_iter()
+            .map(|c| c.display_name)
+            .collect()
+    };
+    assert_eq!(
+        names(PeopleSort::Name),
+        ["Aa never", "Bb old", "Cc new", "Dd middle"]
+    );
+    assert_eq!(
+        names(PeopleSort::Recent),
+        ["Cc new", "Dd middle", "Bb old", "Aa never"]
+    );
 }
 
 #[test]
@@ -252,21 +528,28 @@ fn contacts_groups_and_queries() {
     assert!(ids("contact-group:familie").is_subset(&by_contact));
 
     // Listing and finding.
-    let l = core.list_contacts("", None, 0, 10).unwrap();
+    let l = core
+        .list_contacts("", None, PeopleSort::Name, 0, 10)
+        .unwrap();
     assert_eq!(l.total, 2);
     // By lower-cased name in code point order; the UI sorts for display
     // with the user's locale.
     assert_eq!(l.contacts[0].display_name, "Bjørn");
-    assert_eq!(core.list_contacts("BLÅBÆR", None, 0, 10).unwrap().total, 1);
     assert_eq!(
-        core.list_contacts(&senders[2][..4], None, 0, 10)
+        core.list_contacts("BLÅBÆR", None, PeopleSort::Name, 0, 10)
+            .unwrap()
+            .total,
+        1
+    );
+    assert_eq!(
+        core.list_contacts(&senders[2][..4], None, PeopleSort::Name, 0, 10)
             .unwrap()
             .contacts[0]
             .id,
         b.id
     );
     assert_eq!(
-        core.list_contacts("", Some("familie"), 0, 10)
+        core.list_contacts("", Some("familie"), PeopleSort::Name, 0, 10)
             .unwrap()
             .total,
         1
@@ -458,7 +741,9 @@ fn vcard_round_trip() {
     let dry = b.import_vcards(&text, true).unwrap();
     assert_eq!((dry.cards, dry.created), (120, 120));
     assert_eq!(
-        b.list_contacts("", None, 0, 1).unwrap().total,
+        b.list_contacts("", None, PeopleSort::Name, 0, 1)
+            .unwrap()
+            .total,
         0,
         "a dry run writes nothing"
     );
@@ -468,8 +753,14 @@ fn vcard_round_trip() {
     // Export from the second address book gives the same text.
     assert_eq!(b.export_vcards(None).unwrap(), text);
     // And the same contacts, with the same ids.
-    let la = a.list_contacts("", None, 0, 1000).unwrap().contacts;
-    let lb = b.list_contacts("", None, 0, 1000).unwrap().contacts;
+    let la = a
+        .list_contacts("", None, PeopleSort::Name, 0, 1000)
+        .unwrap()
+        .contacts;
+    let lb = b
+        .list_contacts("", None, PeopleSort::Name, 0, 1000)
+        .unwrap()
+        .contacts;
     let strip = |c: &lalia_core::contacts::Contact| {
         (
             c.id.clone(),
@@ -499,7 +790,12 @@ fn vcard_round_trip() {
         (again.created, again.updated, again.groups_created),
         (0, 120, 0)
     );
-    assert_eq!(b.list_contacts("", None, 0, 1).unwrap().total, 120);
+    assert_eq!(
+        b.list_contacts("", None, PeopleSort::Name, 0, 1)
+            .unwrap()
+            .total,
+        120
+    );
     // Exporting a selection.
     let one = b.export_vcards(Some(&[lb[0].id.clone()])).unwrap();
     assert_eq!(one.matches("BEGIN:VCARD").count(), 1);
@@ -520,7 +816,10 @@ not a card\r\n";
         (r.cards, r.created, r.skipped, r.groups_created),
         (4, 3, 1, 2)
     );
-    let all = core.list_contacts("", None, 0, 10).unwrap().contacts;
+    let all = core
+        .list_contacts("", None, PeopleSort::Name, 0, 10)
+        .unwrap()
+        .contacts;
     let by: BTreeMap<&str, &lalia_core::contacts::Contact> =
         all.iter().map(|c| (c.display_name.as_str(), c)).collect();
     let pal = by["Pål Berø"];

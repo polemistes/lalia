@@ -96,6 +96,8 @@ pub struct MessageRow {
     pub has_attachments: bool,
     pub list_id: Option<String>,
     pub location: LocationState,
+    /// Ids of the message's tags, in the order of the tags.
+    pub tags: Vec<String>,
     /// Key of the group the row belongs to, when grouped.
     pub group: Option<String>,
 }
@@ -117,6 +119,7 @@ impl From<q::MessageRow> for MessageRow {
             has_attachments: m.has_attachments,
             list_id: m.list_id,
             location: m.location.into(),
+            tags: m.tags,
             group: m.group,
         }
     }
@@ -228,7 +231,8 @@ pub struct View {
     /// Layout settings owned by the UI.
     #[ts(type = "Record<string, unknown>")]
     pub layout: serde_json::Value,
-    /// `inbox`, `all`, `attachments` or `trash` for the built-in views.
+    /// `inbox`, `unread`, `sent`, `drafts`, `all`, `attachments` or `trash`
+    /// for the built-in views.
     pub builtin: Option<String>,
     #[ts(type = "number")]
     pub position: i64,

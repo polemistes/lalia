@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Emil Berge
 
-//! M6 sync between devices: two Lalia instances share categories, rules,
+//! M6 sync between devices: two Lalia instances share boxes, filters, tags,
 //! views and contacts through the settings folder on the test Dovecot.
 
 use std::sync::Arc;
@@ -10,10 +10,14 @@ use std::time::Duration;
 use futures_util::TryStreamExt;
 use lalia_core::Core;
 use lalia_core::accounts::{AccountInput, Security, ServerSettings};
-use lalia_core::categories::{CategoryInput, InboxPolicy, RuleInput};
+use lalia_core::addresses::PeopleSort;
+use lalia_core::boxes::{MailBox, MailBoxInput};
 use lalia_core::contacts::{ContactAddress, ContactInput};
+use lalia_core::query::parse;
+use lalia_core::rules::{JUNK_RULE_ID, RuleInput};
 use lalia_core::secrets::MemorySecrets;
 use lalia_core::sync::SyncReport;
+use lalia_core::tags::TagInput;
 use lalia_core::views::{ViewInput, ViewTarget};
 use lalia_testkit::dovecot::{Dovecot, User};
 use lalia_testkit::fixtures::{Config, generate};
@@ -71,28 +75,64 @@ impl Device {
             .unwrap()
     }
 
-    fn category(&self, name: &str) -> Option<lalia_core::categories::Category> {
+    fn mail_box(&self, name: &str) -> Option<MailBox> {
         self.core
-            .list_categories()
+            .list_boxes()
             .unwrap()
             .into_iter()
-            .find(|c| c.name == name)
+            .find(|b| b.name == name)
+    }
+
+    fn rule(&self, query: &str, target: Option<&str>, tags: &[&str]) -> String {
+        self.core
+            .save_rule(&RuleInput {
+                id: None,
+                query: query.into(),
+                box_id: target.map(Into::into),
+                tags: tags.iter().map(|t| t.to_string()).collect(),
+                enabled: true,
+            })
+            .unwrap()
+            .id
+    }
+
+    fn tag(&self, name: &str) -> String {
+        self.core
+            .save_tag(&TagInput {
+                id: None,
+                name: name.into(),
+                color: Some("#aa3300".into()),
+            })
+            .unwrap()
+            .id
+    }
+
+    fn found(&self, q: &str) -> usize {
+        self.core.matching_ids(&parse(q).unwrap()).unwrap().len()
     }
 
     /// Everything that is synced, in a form two devices can compare.
     fn state(&self) -> String {
         let mut out = Vec::new();
-        for c in self.core.list_categories().unwrap() {
+        for b in self.core.list_boxes().unwrap() {
             out.push(format!(
-                "category {} {} {:?} {:?}",
-                c.id, c.name, c.color, c.inbox_policy
+                "box {} {} {:?} {} {} {}",
+                b.id, b.name, b.color, b.position, b.stay_until_read, b.notify
             ));
-            for r in c.rules {
-                out.push(format!(
-                    "rule {} {} {} {} {}",
-                    r.id, c.id, r.query, r.enabled, r.notify
-                ));
-            }
+        }
+        for t in self.core.list_tags().unwrap() {
+            out.push(format!(
+                "tag {} {} {:?} {} {}",
+                t.id, t.name, t.color, t.position, t.keyword
+            ));
+        }
+        for (i, r) in self.core.list_rules().unwrap().iter().enumerate() {
+            let mut tags = r.tags.clone();
+            tags.sort();
+            out.push(format!(
+                "rule {i} {} {} {:?} {tags:?} {}",
+                r.id, r.query, r.box_id, r.enabled
+            ));
         }
         for v in self.core.list_views().unwrap() {
             let id = v.builtin.clone().unwrap_or(v.id.clone());
@@ -106,7 +146,7 @@ impl Device {
         }
         for c in self
             .core
-            .list_contacts("", None, 0, 10_000)
+            .list_contacts("", None, PeopleSort::Name, 0, 10_000)
             .unwrap()
             .contacts
         {
@@ -162,6 +202,21 @@ fn format_of(messages: &[(u32, Vec<u8>)], part: &str) -> Option<String> {
     })
 }
 
+/// The organizing part as another version of the program might write it,
+/// with nothing in it.
+fn message_in_format(format: u32) -> String {
+    format!(
+        "From: Lalia <lalia@lalia.invalid>\r\nSubject: Lalia settings: organizing\r\n\
+         Message-ID: <format{format}@lalia.invalid>\r\nX-Lalia-Settings: {format}; part=organizing\r\n\
+         MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+         --b\r\nContent-Type: text/plain\r\n\r\nsettings\r\n\
+         --b\r\nContent-Type: application/json\r\n\
+         Content-Disposition: attachment; filename=\"lalia-settings.json\"\r\n\r\n\
+         {{\"format\":{format},\"part\":\"organizing\",\"device\":\"x\",\"written\":0,\"items\":{{}}}}\r\n\
+         --b--\r\n"
+    )
+}
+
 /// More than a second, so that change times (whole seconds) differ.
 async fn tick() {
     tokio::time::sleep(Duration::from_millis(1100)).await;
@@ -189,22 +244,16 @@ async fn two_devices_share_organizing_and_contacts() {
     // A sets things up, before sync between devices is on.
     let work = a
         .core
-        .save_category(&CategoryInput {
+        .save_box(&MailBoxInput {
             id: None,
             name: "Work".into(),
             color: Some("#336699".into()),
-            inbox_policy: InboxPolicy::Never,
+            stay_until_read: true,
+            notify: false,
         })
         .unwrap();
-    a.core
-        .save_rule(&RuleInput {
-            id: None,
-            category_id: work.id.clone(),
-            query: "is:read OR is:unread".into(),
-            enabled: true,
-            notify: true,
-        })
-        .unwrap();
+    a.tag("Viktig");
+    let everything = a.rule("is:read OR is:unread", Some("work"), &["viktig"]);
     a.core
         .save_view(&ViewInput {
             id: None,
@@ -235,7 +284,13 @@ async fn two_devices_share_organizing_and_contacts() {
     let r = a.sync().await;
     assert_eq!(r.device_sync, None);
     assert_eq!(a.count("SELECT count(*) FROM messages"), MAIL as i64);
-    assert_eq!(a.category("Work").unwrap().total, MAIL as u64);
+    let in_work = a.mail_box("Work").unwrap().total;
+    let in_junk = a.mail_box("Junk").unwrap().total;
+    assert_eq!(in_work + in_junk, MAIL as u64);
+    assert!(in_work > 0);
+    assert_eq!(a.found("tag:viktig"), MAIL);
+    // The next sync sends the tag to the server as a keyword.
+    a.sync().await;
 
     // A turns it on: the folder is made and gets one message per part.
     let st = a.core.set_device_sync_account(Some(&a.account)).unwrap();
@@ -263,77 +318,106 @@ async fn two_devices_share_organizing_and_contacts() {
     );
     assert_eq!(a.count("SELECT count(*) FROM messages"), MAIL as i64);
 
-    // B turns it on and gets everything; the rule runs on B's mail.
+    // B turns it on and gets everything; the rule runs on B's mail. The
+    // tags come with the mail, as keywords.
     b.core.set_device_sync_account(Some(&b.account)).unwrap();
     let r = b.sync().await;
     let ds = r.device_sync.unwrap();
     assert!(ds.received > 0);
     assert!(!ds.uploaded, "B had nothing A did not have");
-    assert_eq!(ds.rule_additions, MAIL as u64);
+    assert_eq!(ds.rule_additions, in_work);
     assert_eq!(b.count("SELECT count(*) FROM messages"), MAIL as i64);
     assert_eq!(
         b.count("SELECT count(*) FROM locations l JOIN folders f ON f.id = l.folder_id WHERE f.path = 'Lalia-Settings'"),
         0
     );
-    let bw = b.category("Work").unwrap();
+    assert_eq!(b.found("tag:viktig"), MAIL);
+    let bw = b.mail_box("Work").unwrap();
     assert_eq!(bw.id, work.id);
-    assert_eq!(bw.total, MAIL as u64);
-    assert_eq!(bw.inbox_policy, InboxPolicy::Never);
+    assert_eq!(bw.total, in_work);
+    assert!(bw.stay_until_read && !bw.notify);
     let bada = b.core.get_contact(&ada.id).unwrap();
     assert_eq!(bada.notes, "met at the conference");
     assert_eq!(b.state(), a.state());
 
-    // Both change the same category; the later change wins everywhere,
+    // Both change the same box; the later change wins everywhere,
     // whichever device syncs first.
     tick().await;
-    let mut input = CategoryInput {
+    let mut input = MailBoxInput {
         id: Some(work.id.clone()),
         name: "Job".into(),
         color: None,
-        inbox_policy: InboxPolicy::Never,
+        stay_until_read: false,
+        notify: true,
     };
-    a.core.save_category(&input).unwrap();
+    a.core.save_box(&input).unwrap();
     tick().await;
     input.name = "Office".into();
-    b.core.save_category(&input).unwrap();
+    b.core.save_box(&input).unwrap();
     a.sync().await;
     b.sync().await;
     a.sync().await;
-    assert!(a.category("Office").is_some());
-    assert!(a.category("Job").is_none());
+    assert!(a.mail_box("Office").is_some());
+    assert!(a.mail_box("Job").is_none());
     assert_eq!(b.state(), a.state());
 
-    // A rule that keeps quiet about its mail goes to the other device
-    // too. Until there is one, the folder is written in the first format,
-    // which an older program reads; after that in the second.
-    assert_eq!(
-        format_of(&folder(&mut s).await, "organizing").as_deref(),
-        Some("1")
-    );
+    // Each part says the format it is written in.
+    let now = folder(&mut s).await;
+    assert_eq!(format_of(&now, "organizing").as_deref(), Some("3"));
+    assert_eq!(format_of(&now, "contacts").as_deref(), Some("1"));
+
+    // The order of filters, boxes and tags, a filter turned off (the Junk
+    // one too), and a tag renamed, which keeps its keyword.
     tick().await;
-    let rule = a.category("Office").unwrap().rules[0].clone();
-    assert!(rule.notify);
+    let later = a.tag("Later on");
+    let second = a.rule("larger:2K", None, &["later on"]);
     a.core
-        .save_rule(&RuleInput {
-            id: Some(rule.id.clone()),
-            category_id: rule.category_id.clone(),
-            query: rule.query.clone(),
-            enabled: true,
-            notify: false,
+        .order_rules(&[second.clone(), everything.clone()])
+        .unwrap();
+    a.core.order_tags(std::slice::from_ref(&later)).unwrap();
+    a.core
+        .save_tag(&TagInput {
+            id: Some(later.clone()),
+            name: "Some day".into(),
+            color: None,
         })
         .unwrap();
+    for id in [JUNK_RULE_ID, &everything] {
+        let r = a.core.get_rule(id).unwrap();
+        a.core
+            .save_rule(&RuleInput {
+                id: Some(r.id),
+                query: r.query,
+                box_id: r.box_id,
+                tags: r.tags,
+                enabled: false,
+            })
+            .unwrap();
+    }
     a.sync().await;
     b.sync().await;
-    assert!(!b.category("Office").unwrap().rules[0].notify);
+    let ids: Vec<String> = b
+        .core
+        .list_rules()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(ids, [JUNK_RULE_ID, &second, &everything]);
+    assert!(!b.core.get_rule(JUNK_RULE_ID).unwrap().enabled);
+    let t = b.core.get_tag("some day").unwrap();
+    assert_eq!((&t.id, &t.keyword[..]), (&later, "later_on"));
     assert_eq!(b.state(), a.state());
-    assert_eq!(
-        format_of(&folder(&mut s).await, "organizing").as_deref(),
-        Some("2")
-    );
-    assert_eq!(
-        format_of(&folder(&mut s).await, "contacts").as_deref(),
-        Some("1")
-    );
+
+    // A deleted tag goes from the other device, with the filter that had
+    // nothing else to do.
+    tick().await;
+    b.core.delete_tag("some day", false).unwrap();
+    b.sync().await;
+    a.sync().await;
+    assert!(a.core.get_tag(&later).is_err());
+    assert!(a.core.get_rule(&second).is_err());
+    assert_eq!(b.state(), a.state());
 
     // A deletion on one device and a change on the other, to other items.
     let big = b
@@ -395,28 +479,25 @@ async fn two_devices_share_organizing_and_contacts() {
     assert_eq!(binbox.grouping.as_deref(), Some("year"));
     assert_eq!(b.state(), a.state());
 
-    // The same new category and group made on both before they sync: one
-    // of each is left, the same on both, with the rules and members of
-    // both.
+    // The same new box, tag and group made on both before they sync: one
+    // of each is left, the same on both, with the filters, mail and members
+    // of both.
     for (d, query) in [(&a, "from:a"), (&b, "from:b")] {
-        let c = d
-            .core
-            .save_category(&CategoryInput {
+        d.core
+            .save_box(&MailBoxInput {
                 id: None,
                 name: "Receipts".into(),
                 color: None,
-                inbox_policy: InboxPolicy::UntilRead,
-            })
-            .unwrap();
-        d.core
-            .save_rule(&RuleInput {
-                id: None,
-                category_id: c.id,
-                query: query.into(),
-                enabled: true,
+                stay_until_read: false,
                 notify: true,
             })
             .unwrap();
+        d.tag("Taxes");
+        d.rule(query, Some("receipts"), &["taxes"]);
+        let pick = d.core.matching_ids(&parse("is:read").unwrap()).unwrap();
+        d.core.tag_messages("taxes", &pick[..2]).unwrap();
+        d.core.move_to_box("receipts", &pick[..1]).unwrap();
+        tick().await;
     }
     let bob = b
         .core
@@ -437,11 +518,22 @@ async fn two_devices_share_organizing_and_contacts() {
     a.core.save_contact(&ci).unwrap();
     a.sync().await;
     let r = b.sync().await;
-    assert_eq!(r.device_sync.unwrap().merged, 2);
+    assert_eq!(r.device_sync.unwrap().merged, 3);
     a.sync().await;
     assert_eq!(b.state(), a.state());
-    let receipts = a.category("Receipts").unwrap();
-    let mut queries: Vec<String> = receipts.rules.iter().map(|r| r.query.clone()).collect();
+    let receipts = a.mail_box("Receipts").unwrap();
+    let mut queries = Vec::new();
+    for d in [&a, &b] {
+        assert_eq!(d.mail_box("Receipts").unwrap().total, 1);
+        assert!(d.found("tag:taxes") >= 2);
+    }
+    let taxes = a.core.get_tag("taxes").unwrap().id;
+    for r in a.core.list_rules().unwrap() {
+        if r.box_id.as_ref() == Some(&receipts.id) {
+            assert_eq!(r.tags, [taxes.as_str()]);
+            queries.push(r.query);
+        }
+    }
     queries.sort();
     assert_eq!(queries, ["from:a", "from:b"]);
     let family: Vec<_> = a
@@ -483,16 +575,27 @@ async fn two_devices_share_organizing_and_contacts() {
     assert_eq!(parts(&now), ["contacts", "organizing"]);
     assert_eq!(b.state(), a.state());
 
+    // What an older program left is ignored, and replaced at the next
+    // write.
+    let older = message_in_format(2);
+    s.append("Lalia-Settings", None, None, older.as_bytes())
+        .await
+        .unwrap();
+    let r = a.sync().await;
+    assert_eq!(r.device_sync_error, None);
+    assert_eq!(b.state(), a.state());
+    tick().await;
+    a.tag("One more");
+    a.sync().await;
+    b.sync().await;
+    assert_eq!(b.state(), a.state());
+    let now = folder(&mut s).await;
+    assert_eq!(now.len(), 3);
+    assert_eq!(format_of(&now, "organizing").as_deref(), Some("3"));
+
     // A newer program's message: sync between devices stops with an error
     // and leaves it alone; mail sync goes on.
-    let newer = "From: Lalia <lalia@lalia.invalid>\r\nSubject: Lalia settings: organizing\r\n\
-         Message-ID: <newer@lalia.invalid>\r\nX-Lalia-Settings: 3; part=organizing\r\n\
-         MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
-         --b\r\nContent-Type: text/plain\r\n\r\nnewer\r\n\
-         --b\r\nContent-Type: application/json\r\n\
-         Content-Disposition: attachment; filename=\"lalia-settings.json\"\r\n\r\n\
-         {\"format\":3,\"part\":\"organizing\",\"device\":\"x\",\"written\":0,\"items\":{}}\r\n\
-         --b--\r\n";
+    let newer = message_in_format(4);
     s.append("Lalia-Settings", None, None, newer.as_bytes())
         .await
         .unwrap();

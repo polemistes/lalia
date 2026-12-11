@@ -7,6 +7,7 @@ pub mod canonical;
 pub mod index;
 pub mod mutf7;
 pub mod parse;
+pub mod roles;
 
 pub use canonical::canonicalize;
 pub use index::{Added, Flags, NewMessage, add_message, find_by_hash};

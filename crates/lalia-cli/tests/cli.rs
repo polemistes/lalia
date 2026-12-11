@@ -245,7 +245,7 @@ fn search_views_and_query_from_cli() {
 }
 
 #[test]
-fn categories_from_cli() {
+fn boxes_filters_and_tags_from_cli() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path().join("data");
     let mbox = dir.path().join("f.mbox");
@@ -255,94 +255,290 @@ fn categories_from_cli() {
             .arg(&mbox),
     );
     run_ok(lalia().arg("--data-dir").arg(&d).arg("import").arg(&mbox));
-    let base = || {
-        let mut c = lalia();
-        c.arg("--data-dir").arg(&d);
-        c
+    let run = |args: &[&str]| run_ok(lalia().arg("--data-dir").arg(&d).args(args));
+    let json = |args: &[&str]| serde_json::from_str::<serde_json::Value>(&run(args)).unwrap();
+    let fails = |args: &[&str]| -> String {
+        let out = lalia()
+            .arg("--data-dir")
+            .arg(&d)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{args:?} went through");
+        String::from_utf8_lossy(&out.stderr).into_owned()
     };
-    let json = |out: String| serde_json::from_str::<serde_json::Value>(&out).unwrap();
+    let count = |args: &[&str]| {
+        let mut all = args.to_vec();
+        all.extend(["--limit", "0", "--json"]);
+        json(&all)["total"].as_u64().unwrap()
+    };
 
-    let v = json(run_ok(base().args([
-        "categories",
+    let v = json(&["box", "save", "--name", "Files", "--color", "#336699"]);
+    assert_eq!(v["notify"], true);
+    let v = json(&[
+        "box",
         "save",
         "--name",
-        "Files",
-        "--inbox",
-        "never",
-    ])));
-    assert_eq!(v["inbox_policy"], "never");
-    let v = json(run_ok(base().args([
-        "categories",
-        "preview",
-        "files",
-        "has:attachment",
-    ])));
-    let n = v["would_add"].as_u64().unwrap();
-    assert!(n > 0);
-    let v = json(run_ok(base().args([
-        "categories",
-        "add-rule",
-        "files",
-        "has:attachment",
-    ])));
-    let rule = v["id"].as_str().unwrap().to_owned();
-    assert_eq!(v["notify"], true);
-    // A rule can keep quiet about the mail it matches.
-    let v = json(run_ok(base().args([
-        "categories",
-        "add-rule",
-        "files",
-        "larger:100M",
+        "Quiet",
         "--no-notify",
-    ])));
-    assert_eq!(v["notify"], false);
-    let v = json(run_ok(base().args(["categories", "run", "--dry-run"])));
-    assert_eq!(v["categories"][0]["added"].as_u64(), Some(n));
-    let v = json(run_ok(base().args(["categories", "run", "files"])));
-    assert_eq!(v["categories"][0]["added"].as_u64(), Some(n));
-    let out = run_ok(base().args(["categories", "list"]));
-    assert!(
-        out.contains("Files") && out.contains("has:attachment"),
-        "{out}"
+        "--stay-until-read",
+    ]);
+    assert_eq!(
+        (&v["notify"], &v["stay_until_read"]),
+        (&false.into(), &true.into())
     );
+    let v = json(&["tag", "save", "--name", "Read later"]);
+    assert_eq!(v["keyword"], "read_later");
+    run(&["box", "order", "quiet", "files"]);
+    let names: Vec<String> = run(&["box", "list"])
+        .lines()
+        .map(|l| l[38..].split("  ").next().unwrap().trim().to_owned())
+        .collect();
+    assert_eq!(names, ["Junk", "Quiet", "Files"]);
 
-    let v = json(run_ok(base().args([
-        "search",
-        "category:files",
-        "--limit",
-        "1",
-        "--json",
-    ])));
+    // A filter that does both, and one that only adds a tag.
+    let filter = ["has:attachment", "--box", "files", "--tag", "read later"];
+    let mut args = vec!["rule", "preview"];
+    args.extend(filter);
+    let v = json(&args);
+    let n = v["matches"].as_u64().unwrap();
+    let placed = v["run"]["boxes"][0]["added"].as_u64().unwrap();
+    assert!(n > 0 && placed >= n);
+    args[1] = "add";
+    let rule = json(&args)["id"].as_str().unwrap().to_owned();
+    let v = json(&["rule", "add", "larger:1K", "--tag", "read later", "--off"]);
+    let second = v["id"].as_str().unwrap().to_owned();
+    assert_eq!(v["enabled"], false);
+    let v = json(&["rule", "run", "--dry-run"]);
+    assert_eq!(v["tags"][0]["added"].as_u64(), Some(n));
+    assert_eq!(count(&["search", "box:files"]), 0);
+    let v = json(&["rule", "run", &rule]);
+    assert_eq!(v["boxes"][0]["added"].as_u64(), Some(placed));
+    assert_eq!(count(&["search", "box:files"]), placed);
+    let v = json(&["rule", "set", &second, "--on", "--query", "larger:2K"]);
+    assert_eq!(
+        (&v["query"], &v["enabled"]),
+        (&"larger:2K".into(), &true.into())
+    );
+    run(&["rule", "order", &second]);
+    let list = run(&["rule", "list"]);
+    let lines: Vec<&str> = list.lines().collect();
+    assert_eq!(lines.len(), 3);
+    assert!(lines[0].contains("role:junk") && lines[0].contains("to Junk"));
+    assert!(lines[1].contains("larger:2K") && lines[1].contains("+Read later"));
+    assert!(lines[2].contains("has:attachment") && lines[2].contains("to Files +Read later"));
+    assert!(fails(&["rule", "add", "box:x", "--box", "files"]).contains("box"));
+    fails(&["rule", "add", "from:x"]);
+    fails(&["rule", "order", "nope"]);
+
+    // By hand.
+    let v = json(&["search", "box:files is:read", "--limit", "1", "--json"]);
     let first = v["messages"][0]["id"].as_i64().unwrap().to_string();
-    assert_eq!(
-        run_ok(base().args(["categories", "unassign", "files", &first])).trim(),
-        "1"
-    );
-    let v = json(run_ok(base().args(["categories", "of", &first])));
-    assert_eq!(v.as_array().unwrap().len(), 0);
-    assert_eq!(
-        run_ok(base().args(["categories", "assign", "files", &first])).trim(),
-        "1"
-    );
-    let v = json(run_ok(base().args(["categories", "of", &first])));
-    assert_eq!(v[0]["source"], "manual");
-
-    let v = json(run_ok(base().args(["categories", "suggest", &first])));
+    assert_eq!(run(&["box", "to-inbox", &first]).trim(), "1");
+    assert_eq!(run(&["box", "move", "quiet", &first]).trim(), "1");
+    assert!(run(&["show", &first]).contains("Box: Quiet"));
+    assert_eq!(run(&["tag", "add", "read later", &first]).trim(), "0");
+    assert_eq!(run(&["tag", "remove", "read later", &first]).trim(), "1");
+    let v = json(&["rule", "suggest", &first]);
     assert!(v.as_array().unwrap().iter().any(|s| s["kind"] == "sender"));
-    let v = json(run_ok(base().args([
-        "categories",
-        "delete-rule",
-        &rule,
-        "--remove-members",
-    ])));
-    assert_eq!(v["removed"].as_u64(), Some(n - 1));
-    let out = base()
-        .args(["categories", "add-rule", "files", "category:x"])
+    assert_eq!(
+        run(&["rule", "delete", &rule, "--remove-members"]).trim(),
+        (placed - 1).to_string()
+    );
+    run(&["box", "delete", "files"]);
+    fails(&["box", "delete", "junk"]);
+    fails(&["box", "move", "files", &first]);
+
+    // Tags: the fixture has Thunderbird's labels and other keywords.
+    let list = run(&["tag", "list"]);
+    assert!(
+        list.contains("Important") && list.contains("$label1"),
+        "{list}"
+    );
+    run(&["tag", "order", "read later"]);
+    assert!(
+        run(&["tag", "list"])
+            .lines()
+            .next()
+            .unwrap()
+            .contains("Read later")
+    );
+    let keywords = run(&["tag", "keywords"]);
+    if let Some(k) = keywords.lines().next().map(|l| l[9..].to_owned()) {
+        let v = json(&["tag", "adopt", &k, "--name", "Adopted"]);
+        assert!(v["total"].as_u64().unwrap() > 0);
+        assert!(!run(&["tag", "keywords"]).lines().any(|l| l[9..] == k));
+    }
+    let v = json(&["tag", "delete", "important", "--dry-run"]);
+    let tagged = v["messages"].as_u64().unwrap();
+    assert!(tagged > 0);
+
+    // Show only.
+    let all = count(&["search", ""]);
+    assert_eq!(count(&["search", "", "--tag", "important"]), tagged);
+    assert_eq!(
+        count(&["views", "run", "all", "--tag", "important"]),
+        tagged
+    );
+    assert_eq!(
+        count(&[
+            "views",
+            "run",
+            "all",
+            "--account",
+            "none",
+            "--location",
+            "device"
+        ]),
+        all
+    );
+    assert_eq!(count(&["search", "", "--location", "both"]), 0);
+    let person =
+        json(&["search", "in:inbox", "--limit", "1", "--json"])["messages"][0]["from_addr"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    let by_one = count(&["views", "run", "inbox", "--person", &person]);
+    assert!(by_one > 0 && by_one < all);
+    let c = json(&["people", "add", &person]);
+    let id = c["id"].as_str().unwrap();
+    assert_eq!(count(&["views", "run", "inbox", "--contact", id]), by_one);
+    fails(&["search", "", "--tag", "nope"]);
+    fails(&["search", "", "--account", "nope"]);
+    run(&["tag", "delete", "important"]);
+    fails(&["search", "", "--tag", "important"]);
+}
+
+/// The command that makes generated mail look like mail in use, and the
+/// timing cases on it.
+#[test]
+fn organized_fixture_and_bench() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("data");
+    let mbox = dir.path().join("f.mbox");
+    run_ok(
+        lalia()
+            .args(["dev", "gen-mbox", "--count", "400", "--out"])
+            .arg(&mbox),
+    );
+    run_ok(lalia().arg("--data-dir").arg(&d).arg("import").arg(&mbox));
+    let run = |args: &[&str]| run_ok(lalia().arg("--data-dir").arg(&d).args(args));
+    run(&["dev", "organize"]);
+    let total = |args: &[&str]| -> u64 {
+        let out = run(&[args, &["--limit", "0", "--json"]].concat());
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["total"]
+            .as_u64()
+            .unwrap()
+    };
+    let all = total(&["search", ""]);
+    let by_account: u64 = ["home", "work", "old", "none"]
+        .iter()
+        .map(|a| total(&["search", "", "--account", a]))
+        .sum();
+    assert_eq!(by_account, all);
+    let by_place: u64 = ["server", "device", "both"]
+        .iter()
+        .map(|l| {
+            let n = total(&["search", "", "--location", l]);
+            assert!(n > 0, "{l}");
+            n
+        })
+        .sum();
+    assert_eq!(by_place, all);
+    let again = lalia()
+        .arg("--data-dir")
+        .arg(&d)
+        .args(["dev", "organize"])
         .output()
         .unwrap();
-    assert!(!out.status.success());
-    run_ok(base().args(["categories", "delete", "files"]));
-    assert_eq!(run_ok(base().args(["categories", "list"])).trim(), "");
+    assert!(!again.status.success());
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(&run(&["dev", "bench", "--runs", "1", "--json"])).unwrap();
+    for name in [
+        "sent",
+        "one box",
+        "inbox, one person",
+        "inbox, two accounts",
+    ] {
+        let c = cases.iter().find(|c| c["name"] == name).unwrap();
+        let n = c["total"].as_u64().unwrap();
+        assert!(n > 0 && n < all, "{name}: {n}");
+    }
+}
+
+#[test]
+fn people_from_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("data");
+    let mbox = dir.path().join("f.mbox");
+    run_ok(
+        lalia()
+            .args(["dev", "gen-mbox", "--count", "300", "--out"])
+            .arg(&mbox),
+    );
+    run_ok(lalia().arg("--data-dir").arg(&d).arg("import").arg(&mbox));
+    let run = |args: &[&str]| run_ok(lalia().arg("--data-dir").arg(&d).args(args));
+    let total = |args: &[&str]| -> u64 {
+        let mut all = vec!["people", "list"];
+        all.extend(args);
+        let out = run(&all);
+        out.split_whitespace().next().unwrap().parse().unwrap()
+    };
+    let all = total(&[]);
+    assert!(all > 10);
+    let recent = run(&["people", "list", "--sort", "recent", "--limit", "5"]);
+    let dates: Vec<&str> = recent.lines().skip(1).map(|l| &l[..10]).collect();
+    assert_eq!(dates.len(), 5);
+    assert!(dates.windows(2).all(|p| p[0] >= p[1]));
+    let next = run(&[
+        "people", "list", "--sort", "recent", "--limit", "4", "--offset", "1",
+    ]);
+    assert_eq!(
+        next.lines().skip(1).collect::<Vec<_>>(),
+        recent.lines().skip(2).collect::<Vec<_>>()
+    );
+    let address = recent
+        .lines()
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .find(|w| w.contains('@'))
+        .unwrap()
+        .to_owned();
+    assert_eq!(total(&["--search", &address]), 1);
+    run(&["people", "hide", &address]);
+    assert_eq!((total(&[]), total(&["--hidden"])), (all - 1, 1));
+    run(&["people", "unhide", &address]);
+    assert_eq!((total(&[]), total(&["--hidden"])), (all, 0));
+    // In bulk.
+    let some = total(&["--fewer", "4", "--never-written"]);
+    assert!(some > 0 && some < all);
+    let by = ["--where", "--fewer", "4", "--never-written"];
+    let hide = [&["people", "hide"][..], &by, &["--dry-run"]].concat();
+    assert_eq!(run(&hide).trim(), some.to_string());
+    assert_eq!(total(&[]), all);
+    assert_eq!(run(&hide[..hide.len() - 1]).trim(), some.to_string());
+    assert_eq!((total(&[]), total(&["--hidden"])), (all - some, some));
+    assert_eq!(
+        run(&["people", "unhide", "--where", "--not-seen-since", "2100"]).trim(),
+        some.to_string()
+    );
+    // Into the personal book, where it is marked and can be sorted.
+    run(&["people", "add", &address]);
+    assert!(run(&["people", "list", "--search", &address]).contains("* "));
+    assert!(run(&["contacts", "list", "--sort", "recent"]).contains(&address));
+    for bad in [
+        &["people", "hide"][..],
+        &["people", "hide", "x@y.z", "--where"],
+    ] {
+        let out = lalia()
+            .arg("--data-dir")
+            .arg(&d)
+            .args(bad)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+    }
 }
 
 #[test]
@@ -400,9 +596,11 @@ fn bulk_duplicates_trash_and_settings_from_cli() {
     assert!(v["total"].as_u64().unwrap() >= n);
     let v = json(run_ok(base().args(["bulk", "undo", &id])));
     assert_eq!(v["changed"].as_u64(), Some(n));
-    let out = base().args(["bulk", "run", "assign", ""]).output().unwrap();
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("--category"));
+    for (action, needs) in [("move-to-box", "--box"), ("add-tag", "--tag")] {
+        let out = base().args(["bulk", "run", action, ""]).output().unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(needs));
+    }
     let v = json(run_ok(base().args(["bulk", "log"])));
     assert_eq!(v.as_array().unwrap().len(), 2);
     assert_eq!(v[1]["id"].as_i64(), Some(dup_action));
@@ -702,7 +900,7 @@ fn accounts_sync_and_moves_from_cli() {
             .status
             .success()
     );
-    run_ok(cmd().args(["categories", "save", "--name", "Synced"]));
+    run_ok(cmd().args(["box", "save", "--name", "Synced"]));
     let out = run_ok(cmd().args(["device-sync", "on", &id]));
     assert!(out.contains(&id), "{out}");
     let v: serde_json::Value =

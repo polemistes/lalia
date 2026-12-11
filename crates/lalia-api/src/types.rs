@@ -8,12 +8,10 @@ use ts_rs::TS;
 
 use crate::search::{QueryAst, SearchResult, SearchTarget, View, ViewInput};
 use lalia_core::accounts::{Account, AccountInput, AccountRemoval};
+use lalia_core::addresses::{AddressFilter, AddressList, PeopleSort};
 use lalia_core::attachments::{SavedAttachment, ThumbnailReport};
+use lalia_core::boxes::{MailBox, MailBoxInput};
 use lalia_core::bulk::{BulkRecord, BulkRequest, BulkResult, PurgeReport};
-use lalia_core::categories::{
-    Category, CategoryChange, CategoryInput, Membership, Rule, RuleInput, RulePreview, RuleRun,
-    RuleSuggestion,
-};
 use lalia_core::contacts::{
     Contact, ContactGroup, ContactInput, ContactList, ContactSuggestion, HarvestReport,
     VcardImportReport,
@@ -21,9 +19,12 @@ use lalia_core::contacts::{
 use lalia_core::device_sync::{DeviceSyncReport, DeviceSyncStatus};
 use lalia_core::duplicates::{DuplicateOptions, DuplicateReport};
 use lalia_core::reader::{FlagChange, MessageDetail};
+use lalia_core::rules::{Rule, RuleInput, RulePreview, RuleRun, RuleSuggestion};
+use lalia_core::scope::Scope;
 use lalia_core::send::{Draft, ReplyKind, SendReport};
 use lalia_core::settings::Settings;
 use lalia_core::sync::{Folder, MoveReport, PendingOp, SyncReport};
+use lalia_core::tags::{Tag, TagDeletion, TagInput, UnknownKeyword};
 
 /// A request to the core. Wire format: `{"cmd": "<name>", "args": {...}}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -67,6 +68,10 @@ pub enum Command {
         #[serde(default = "default_true")]
         #[ts(type = "boolean", optional)]
         counts: bool,
+        /// Narrows the result further ("Show only").
+        #[serde(default)]
+        #[ts(as = "Option<Scope>", optional)]
+        scope: Scope,
     },
     /// All views, built-in ones first.
     ListViews,
@@ -92,6 +97,10 @@ pub enum Command {
         #[serde(default = "default_limit")]
         #[ts(type = "number", optional)]
         limit: u64,
+        /// Narrows the result further ("Show only").
+        #[serde(default)]
+        #[ts(as = "Option<Scope>", optional)]
+        scope: Scope,
     },
     /// Parse query text into a syntax tree for the query builder.
     ParseQuery {
@@ -101,53 +110,90 @@ pub enum Command {
     PrintQuery {
         query: QueryAst,
     },
-    /// All categories with their rules and counts.
-    ListCategories,
-    /// Create or change a category.
-    SaveCategory(CategoryInput),
-    /// Delete a category and its rules. The mail stays.
-    DeleteCategory {
+    /// All boxes with their counts, Junk first.
+    ListBoxes,
+    /// Create or change a box.
+    SaveBox(MailBoxInput),
+    /// Delete a box. Its mail is in the Inbox again.
+    DeleteBox {
         id: String,
     },
-    /// Set the order of categories.
-    OrderCategories {
+    /// Set the order of boxes.
+    OrderBoxes {
         ids: Vec<String>,
     },
-    /// Create or change a rule. Does not touch existing mail.
+    /// Move messages into a box by hand; filters leave them there.
+    MoveToBox {
+        /// A box, by id or name.
+        #[serde(rename = "box")]
+        target: String,
+        message_ids: Vec<i64>,
+    },
+    /// Move messages back to the Inbox by hand; filters leave them there.
+    ToInbox {
+        message_ids: Vec<i64>,
+    },
+    /// All filters, in order. (Filters are called rules in the code.)
+    ListRules,
+    /// Create or change a filter. Does not touch existing mail.
     SaveRule(RuleInput),
-    /// Delete a rule; with `remove_members`, the messages only it put in
-    /// the category leave it.
+    /// Delete a filter; with `remove_members`, the mail it put in a box
+    /// leaves the box. Returns how many messages did.
     DeleteRule {
         id: String,
         #[serde(default)]
         remove_members: bool,
     },
-    /// Run rules (of one category, or all) over existing mail. Only adds.
+    /// Set the order of the filters.
+    OrderRules {
+        ids: Vec<String>,
+    },
+    /// Run one filter, or all that are turned on, over existing mail.
     RunRules {
         #[serde(default)]
         #[ts(optional)]
-        category: Option<String>,
+        rule: Option<String>,
         #[serde(default)]
         dry_run: bool,
     },
-    /// What a rule with this query would do in a category.
-    PreviewRule {
-        category: String,
-        query: String,
-    },
-    /// Rules built from one message's features.
+    /// What a filter matches, and what running it would do.
+    PreviewRule(RuleInput),
+    /// Queries for a filter, built from one message's features.
     SuggestRules {
         message_id: i64,
     },
-    /// Put messages in a category by hand.
-    AssignCategory {
-        category: String,
+    /// All tags with their counts.
+    ListTags,
+    /// Create or change a tag.
+    SaveTag(TagInput),
+    /// Delete a tag, also from mail on servers.
+    DeleteTag {
+        id: String,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// Set the order of tags.
+    OrderTags {
+        ids: Vec<String>,
+    },
+    /// Give messages a tag (by id or name).
+    TagMessages {
+        tag: String,
         message_ids: Vec<i64>,
     },
-    /// Take messages out of a category by hand; rules will not put them back.
-    UnassignCategory {
-        category: String,
+    /// Take a tag off messages; filters will not put it back.
+    UntagMessages {
+        tag: String,
         message_ids: Vec<i64>,
+    },
+    /// Keywords found in mail that are not tags.
+    UnknownKeywords,
+    /// Make a tag of such a keyword.
+    AdoptKeyword {
+        keyword: String,
+        #[serde(default)]
+        #[ts(optional)]
+        name: Option<String>,
     },
     /// Everything the reader shows for one message. With `allow_remote`,
     /// remote pictures are kept in the HTML.
@@ -159,10 +205,6 @@ pub enum Command {
     },
     /// Mark messages read or flagged without an undo record (the reader).
     SetFlags(FlagChange),
-    /// The categories one message is in.
-    MessageCategories {
-        message_id: i64,
-    },
     /// Find duplicates at three levels.
     FindDuplicates(DuplicateOptions),
     /// Move separate duplicates to the trash, keeping one of each group.
@@ -213,13 +255,16 @@ pub enum Command {
         id: i64,
     },
     /// Contacts matching a text (name, address, notes), optionally in one
-    /// group, by name.
+    /// group, by name or with the newest mail first.
     ListContacts {
         #[serde(default)]
         text: String,
         #[serde(default)]
         #[ts(optional)]
         group: Option<String>,
+        #[serde(default)]
+        #[ts(as = "Option<PeopleSort>", optional)]
+        sort: PeopleSort,
         #[serde(default)]
         #[ts(type = "number", optional)]
         offset: u64,
@@ -273,8 +318,39 @@ pub enum Command {
     AcceptSuggestion {
         address: String,
     },
-    DismissSuggestion {
+    /// One page of the collected address book: the addresses in mail.
+    ListAddresses {
+        #[serde(default)]
+        #[ts(as = "Option<AddressFilter>", optional)]
+        filter: AddressFilter,
+        #[serde(default)]
+        #[ts(as = "Option<PeopleSort>", optional)]
+        sort: PeopleSort,
+        #[serde(default)]
+        #[ts(type = "number", optional)]
+        offset: u64,
+        #[serde(default = "default_limit")]
+        #[ts(type = "number", optional)]
+        limit: u64,
+    },
+    /// Hide an address in the collected book, and do not suggest it.
+    HideAddress {
         address: String,
+    },
+    UnhideAddress {
+        address: String,
+    },
+    /// Hide every address a filter finds. Returns how many.
+    HideAddresses {
+        filter: AddressFilter,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// Show every hidden address a filter finds again. Returns how many.
+    UnhideAddresses {
+        filter: AddressFilter,
+        #[serde(default)]
+        dry_run: bool,
     },
     /// Count the addresses in mail again.
     HarvestAddresses,
@@ -327,7 +403,7 @@ pub enum Command {
     ListFolders {
         account: String,
     },
-    /// Whether categories, rules, views and contacts are kept in step with
+    /// Whether boxes, filters, tags, views and contacts are kept in step with
     /// other devices, and how the last sync went.
     DeviceSyncStatus,
     /// Keep them in step through this account's server, or stop (no
@@ -358,6 +434,9 @@ pub enum Command {
     MoveToDevice {
         query: String,
         #[serde(default)]
+        #[ts(as = "Option<Scope>", optional)]
+        scope: Scope,
+        #[serde(default)]
         dry_run: bool,
     },
     /// Put matching mail kept on this device on a server folder.
@@ -365,6 +444,9 @@ pub enum Command {
         query: String,
         account: String,
         folder: String,
+        #[serde(default)]
+        #[ts(as = "Option<Scope>", optional)]
+        scope: Scope,
         #[serde(default)]
         dry_run: bool,
     },
@@ -374,12 +456,18 @@ pub enum Command {
         account: String,
         folder: String,
         #[serde(default)]
+        #[ts(as = "Option<Scope>", optional)]
+        scope: Scope,
+        #[serde(default)]
         dry_run: bool,
     },
     /// Delete matching mail from the server; the local copy goes to the
     /// trash.
     DeleteFromServer {
         query: String,
+        #[serde(default)]
+        #[ts(as = "Option<Scope>", optional)]
+        scope: Scope,
         #[serde(default)]
         dry_run: bool,
     },
@@ -435,14 +523,17 @@ pub enum Response {
     QueryText {
         text: String,
     },
-    Categories(Vec<Category>),
-    Category(Category),
+    MailBoxes(Vec<MailBox>),
+    MailBox(MailBox),
+    Rules(Vec<Rule>),
     Rule(Rule),
-    CategoryChange(CategoryChange),
     RuleRun(RuleRun),
     RulePreview(RulePreview),
     RuleSuggestions(Vec<RuleSuggestion>),
-    Memberships(Vec<Membership>),
+    Tags(Vec<Tag>),
+    Tag(Tag),
+    TagDeletion(TagDeletion),
+    UnknownKeywords(Vec<UnknownKeyword>),
     Message(Box<MessageDetail>),
     Duplicates(DuplicateReport),
     Bulk(BulkResult),
@@ -466,6 +557,7 @@ pub enum Response {
     ContactGroups(Vec<ContactGroup>),
     ContactGroup(ContactGroup),
     ContactSuggestions(Vec<ContactSuggestion>),
+    Addresses(AddressList),
     Harvest(HarvestReport),
     VcardImport(VcardImportReport),
     Accounts(Vec<Account>),
@@ -491,6 +583,8 @@ pub enum Response {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
+// One is made per command and turned into JSON at once; its size is no matter.
+#[allow(clippy::large_enum_variant)]
 pub enum Reply {
     Ok(Response),
     Err(ApiError),
@@ -507,7 +601,11 @@ pub struct StatusInfo {
     #[ts(type = "number")]
     pub accounts: u64,
     #[ts(type = "number")]
-    pub categories: u64,
+    pub boxes: u64,
+    #[ts(type = "number")]
+    pub tags: u64,
+    #[ts(type = "number")]
+    pub filters: u64,
 }
 
 impl From<lalia_core::Status> for StatusInfo {
@@ -517,7 +615,9 @@ impl From<lalia_core::Status> for StatusInfo {
             messages: s.messages,
             stored_messages: s.stored_messages,
             accounts: s.accounts,
-            categories: s.categories,
+            boxes: s.boxes,
+            tags: s.tags,
+            filters: s.filters,
         }
     }
 }

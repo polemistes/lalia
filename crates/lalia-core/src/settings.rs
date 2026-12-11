@@ -3,7 +3,7 @@
 
 //! Program settings, stored one JSON value per key.
 
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::{Core, Error, Result};
@@ -61,20 +61,33 @@ fn address_list(list: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// See [`Core::own_addresses`], for code that holds the connection.
+pub(crate) fn own_addresses(conn: &Connection) -> Result<Vec<String>> {
+    let saved: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'own_addresses'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let mut out: Vec<String> = saved
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default();
+    let mut st = conn.prepare_cached("SELECT ulower(email) FROM accounts WHERE email != ''")?;
+    for a in st.query_map([], |r| r.get::<_, String>(0))? {
+        let a = a?;
+        if !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    Ok(out)
+}
+
 impl Core {
     /// The user's own addresses: those of their accounts and those in the
     /// settings, lower-case.
     pub fn own_addresses(&self) -> Result<Vec<String>> {
-        let mut out = self.settings()?.own_addresses;
-        let conn = self.db().conn();
-        let mut st = conn.prepare("SELECT lower(email) FROM accounts WHERE email != ''")?;
-        for a in st.query_map([], |r| r.get::<_, String>(0))? {
-            let a = a?;
-            if !out.contains(&a) {
-                out.push(a);
-            }
-        }
-        Ok(out)
+        own_addresses(&self.db().conn())
     }
 
     pub fn settings(&self) -> Result<Settings> {

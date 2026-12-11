@@ -63,6 +63,8 @@ git diff --exit-code app/src/generated               # generated TypeScript is c
 - Fixtures: `lalia dev gen-mbox --count 10000 --out .devdata/fx.mbox --manifest .devdata/fx.json` (also `gen-maildir`, `gen-thunderbird`). Same seed, same bytes.
 - Test servers by hand: `lalia dev dovecot --fill 1000` and `lalia dev smtp-sink`. Both listen on 127.0.0.1 only. New mail for the test Dovecot: `lalia dev imap-append mail.eml --port P --user U --password PW`.
 - Checking mail: `lalia sync` checks every account, `lalia sync --due` only those whose automatic check is due. The report's `new_mail` is what the app announces.
+- Sorting mail: `lalia box`, `lalia rule` (the filters), `lalia tag` and `lalia people` (the address books); `--help` on each. `lalia search` and `lalia views run` take the "Show only" options `--location`, `--account`, `--person`, `--contact` and `--tag`.
+- `lalia dev organize` gives a data directory of generated mail three accounts without servers, boxes, filters and tags. The bench and the Playwright tests of the left pane start from it.
 - Release tests are much faster than debug ones; use `--release`.
 - Arch package: `(cd packaging/arch && makepkg -f)` builds the commit that is checked out, so commit first. Test it without installing: `packaging/smoke/arch-package.sh packaging/arch/lalia-*.pkg.tar.*`.
 - Smoke test of a built app: `xvfb-run -a node packaging/smoke/webdriver-smoke.mjs target/release/lalia-app target/release/lalia`. It must never open a window on the desktop: the script refuses to run without `DISPLAY` and drops `WAYLAND_DISPLAY`.

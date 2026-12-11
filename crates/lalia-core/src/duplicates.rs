@@ -355,7 +355,7 @@ impl Core {
 
     /// Move the separate duplicates to the trash, keeping one message of
     /// each group. The kept message takes over the others' read, flagged
-    /// and answered state and their categories. Undo with
+    /// and answered state, their box and their tags. Undo with
     /// [`Core::undo_bulk`]; a dry run counts.
     pub fn trash_duplicates(&self, query_text: Option<&str>, dry_run: bool) -> Result<BulkResult> {
         let report = self.find_duplicates(&DuplicateOptions {
@@ -397,12 +397,17 @@ impl Core {
                  WHERE id = ?1",
                 params![keep, other],
             )?;
-            tx.execute(
-                "INSERT OR IGNORE INTO message_categories (message_id, category_id, source, rule_id)
-                 SELECT ?1, category_id, source, rule_id FROM message_categories WHERE message_id = ?2
-                   AND category_id NOT IN (SELECT category_id FROM category_exclusions WHERE message_id = ?1)",
-                params![keep, other],
-            )?;
+            crate::boxes::copy_place(&tx, *other, *keep)?;
+            for mark in crate::tags::marks(&tx, &[*other])?
+                .remove(other)
+                .unwrap_or_default()
+            {
+                // As a filter would: a tag taken off the message that stays
+                // is not put back.
+                if let Some(tag) = crate::tags::load_key(&tx, &mark.id)? {
+                    crate::tags::add(&tx, &tag, &[*keep], crate::tags::Origin::Rule)?;
+                }
+            }
             tx.execute(
                 "UPDATE messages SET trashed_at = ?2 WHERE id = ?1",
                 params![other, now],

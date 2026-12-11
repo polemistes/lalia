@@ -11,6 +11,7 @@ use lalia_core::Core;
 use lalia_core::import::ImportOptions;
 use lalia_core::query::compile::{parse_age, parse_date_range, parse_size};
 use lalia_core::query::{Expr, Field, Query, SearchOptions, Target, parse, print};
+use lalia_core::scope::{Scope, ScopeLocation};
 use lalia_testkit::fixtures::mbox::{MboxOptions, write_mbox};
 use lalia_testkit::fixtures::{Config, Message, generate};
 use lalia_testkit::rng::Rng;
@@ -47,11 +48,14 @@ struct RMsg {
     duplicate: bool,
     addrs: Vec<(String, String, String)>, // kind, name, address
     keywords: Vec<String>,
-    categories: Vec<(String, String, String)>, // id, name, policy
+    mail_box: Option<(String, String, bool)>, // id, name, stays until read
+    tags: Vec<(String, String)>,              // id, name
     atts: Vec<RAtt>,
     server: bool,
     folders: Vec<String>, // server folder paths
     import_folders: Vec<String>,
+    server_roles: Vec<String>,
+    import_roles: Vec<String>,
     accounts: Vec<(String, String, String)>, // id, name, email
     /// FTS columns: subject, addresses, body, attachments, as token lists.
     fts: [Vec<String>; 4],
@@ -62,6 +66,7 @@ struct World {
     /// contact id -> (display name, addresses, group ids)
     contacts: Vec<(String, String, Vec<String>, Vec<String>)>,
     groups: Vec<(String, String)>, // id, name
+    own: Vec<String>,
     now: i64,
 }
 
@@ -100,6 +105,7 @@ fn tokens(s: &str) -> Vec<String> {
 }
 
 fn load_world(core: &Core) -> World {
+    let own = core.own_addresses().unwrap();
     let conn = core.db().conn();
     let mut msgs: Vec<RMsg> = conn
         .prepare(
@@ -155,7 +161,7 @@ fn load_world(core: &Core) -> World {
         msgs[idx[&id]].keywords.push(k);
     }
     let mut st = conn
-        .prepare("SELECT mc.message_id, c.id, c.name, c.inbox_policy FROM message_categories mc JOIN categories c ON c.id = mc.category_id")
+        .prepare("SELECT bm.message_id, b.id, b.name, b.stay_until_read FROM box_messages bm JOIN boxes b ON b.id = bm.box_id")
         .unwrap();
     for r in st
         .query_map([], |r| {
@@ -163,8 +169,30 @@ fn load_world(core: &Core) -> World {
         })
         .unwrap()
     {
-        let (id, cid, n, p) = r.unwrap();
-        msgs[idx[&id]].categories.push((cid, n, p));
+        let (id, bid, n, stay) = r.unwrap();
+        msgs[idx[&id]].mail_box = Some((bid, n, stay));
+    }
+    let mut st = conn
+        .prepare("SELECT mt.message_id, t.id, t.name FROM message_tags mt JOIN tags t ON t.id = mt.tag_id")
+        .unwrap();
+    for r in st
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+    {
+        let (id, t, n) = r.unwrap();
+        msgs[idx[&id]].tags.push((t, n));
+    }
+    let mut st = conn
+        .prepare("SELECT ma.message_id, a.id, a.name, a.email FROM message_accounts ma JOIN accounts a ON a.id = ma.account_id")
+        .unwrap();
+    for r in st
+        .query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .unwrap()
+    {
+        let (id, a, n, e) = r.unwrap();
+        msgs[idx[&id]].accounts.push((a, n, e));
     }
     let mut st = conn
         .prepare("SELECT message_id, filename, mime_type, size, content_hash FROM attachments")
@@ -191,8 +219,7 @@ fn load_world(core: &Core) -> World {
     }
     let mut st = conn
         .prepare(
-            "SELECT l.message_id, f.path, a.id, a.name, a.email FROM locations l
-             JOIN folders f ON f.id = l.folder_id JOIN accounts a ON a.id = f.account_id",
+            "SELECT l.message_id, f.path, f.role FROM locations l JOIN folders f ON f.id = l.folder_id",
         )
         .unwrap();
     for r in st
@@ -200,28 +227,33 @@ fn load_world(core: &Core) -> World {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
+                r.get::<_, Option<String>>(2)?,
             ))
         })
         .unwrap()
     {
-        let (id, path, aid, an, ae) = r.unwrap();
+        let (id, path, role) = r.unwrap();
         let m = &mut msgs[idx[&id]];
         m.server = true;
         m.folders.push(path);
-        m.accounts.push((aid, an, ae));
+        m.server_roles.extend(role);
     }
     let mut st = conn
-        .prepare("SELECT message_id, folder FROM message_imports")
+        .prepare("SELECT message_id, folder, role FROM message_imports")
         .unwrap();
     for r in st
-        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)))
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })
         .unwrap()
     {
-        let (id, f) = r.unwrap();
+        let (id, f, role) = r.unwrap();
         msgs[idx[&id]].import_folders.push(f);
+        msgs[idx[&id]].import_roles.extend(role);
     }
     let mut st = conn
         .prepare("SELECT rowid, subject, addresses, body, attachments FROM messages_fts")
@@ -311,6 +343,7 @@ fn load_world(core: &Core) -> World {
         msgs,
         contacts,
         groups,
+        own,
         now: lalia_core::time::now(),
     }
 }
@@ -389,6 +422,18 @@ fn under(path: &str, v: &str) -> bool {
     p == v || p.starts_with(&format!("{v}/"))
 }
 
+fn mine(w: &World, m: &RMsg) -> bool {
+    w.own.contains(&m.from_addr)
+}
+
+fn is_draft(m: &RMsg) -> bool {
+    m.draft
+        || m.server_roles
+            .iter()
+            .chain(&m.import_roles)
+            .any(|r| r == "drafts")
+}
+
 fn eval(w: &World, m: &RMsg, att: Option<&RAtt>, e: &Expr) -> bool {
     match e {
         Expr::And(v) => v.iter().all(|x| eval(w, m, att, x)),
@@ -422,20 +467,21 @@ fn eval(w: &World, m: &RMsg, att: Option<&RAtt>, e: &Expr) -> bool {
                     .list_id
                     .as_deref()
                     .is_some_and(|l| l == lv || l.starts_with(&format!("{lv}."))),
-                Field::Category => {
-                    if lv == "none" {
-                        m.categories.is_empty()
-                    } else {
-                        m.categories
-                            .iter()
-                            .any(|(id, n, _)| n.to_lowercase() == lv || id == v)
-                    }
-                }
+                Field::Box => match &m.mail_box {
+                    None => lv == "none",
+                    Some((id, n, _)) => n.to_lowercase() == lv || id == v,
+                },
+                Field::Role => m
+                    .server_roles
+                    .iter()
+                    .chain(&m.import_roles)
+                    .any(|r| *r == lv),
                 Field::Has => match lv.as_str() {
                     "attachment" => m.has_att,
-                    "tag" => !m.keywords.is_empty(),
+                    "tag" => !m.tags.is_empty(),
+                    "keyword" => !m.keywords.is_empty(),
                     "list" => m.list_id.is_some(),
-                    "category" => !m.categories.is_empty(),
+                    "box" => m.mail_box.is_some(),
                     _ => unreachable!(),
                 },
                 Field::Is => match lv.as_str() {
@@ -445,19 +491,33 @@ fn eval(w: &World, m: &RMsg, att: Option<&RAtt>, e: &Expr) -> bool {
                     "unflagged" => !m.flagged,
                     "answered" => m.answered,
                     "draft" => m.draft,
+                    "mine" => mine(w, m),
                     _ => unreachable!(),
                 },
                 Field::In => match lv.as_str() {
                     "trash" => m.trashed,
                     "inbox" => {
-                        m.categories.is_empty()
-                            || m.categories
-                                .iter()
-                                .any(|(_, _, p)| p == "always" || (p == "until_read" && !m.read))
+                        let to_me = m.addrs.iter().any(|(k, _, a)| {
+                            ["to", "cc", "bcc"].contains(&k.as_str()) && w.own.contains(a)
+                        });
+                        !is_draft(m)
+                            && (!mine(w, m) || to_me)
+                            && m.mail_box
+                                .as_ref()
+                                .is_none_or(|(_, _, stay)| *stay && !m.read)
                     }
+                    "sent" => {
+                        (mine(w, m) && !is_draft(m)) || m.server_roles.iter().any(|r| r == "sent")
+                    }
+                    "drafts" => is_draft(m),
                     _ => true,
                 },
-                Field::Tag => m.keywords.iter().any(|k| k.to_lowercase() == lv),
+                Field::Tag if lv == "none" => m.tags.is_empty(),
+                Field::Tag => m
+                    .tags
+                    .iter()
+                    .any(|(id, n)| n.to_lowercase() == lv || id == v),
+                Field::Keyword => m.keywords.iter().any(|k| k.to_lowercase() == lv),
                 Field::Larger => m.size > parse_size(v).unwrap(),
                 Field::Smaller => m.size < parse_size(v).unwrap(),
                 Field::Before => m.date < parse_date_range(v).unwrap().0,
@@ -480,6 +540,7 @@ fn eval(w: &World, m: &RMsg, att: Option<&RAtt>, e: &Expr) -> bool {
                     m.folders.iter().any(|f| under(f, &lv))
                         || m.import_folders.iter().any(|f| under(f, &lv))
                 }
+                Field::Account if lv == "none" => m.accounts.is_empty(),
                 Field::Account => m
                     .accounts
                     .iter()
@@ -557,7 +618,7 @@ fn reference_attachment_count(w: &World, q: &Query) -> usize {
 
 // --------------------------------------------------------------- setup ---
 
-/// Import fixture mail and add categories, contacts, groups, accounts,
+/// Import fixture mail and add boxes, tags, contacts, groups, accounts,
 /// server locations and trashed messages so that every field has data.
 fn setup() -> (tempfile::TempDir, Core) {
     let fx = generate(&Config {
@@ -587,27 +648,47 @@ fn setup() -> (tempfile::TempDir, Core) {
             .unwrap()
             .map(Result::unwrap)
             .collect();
-        for (cid, name, policy) in [
-            ("c-fam", "Family", "until_read"),
-            ("c-work", "Work", "always"),
-            ("c-news", "Nyheter", "never"),
-            ("c-rust", "Rust", "until_read"),
+        for (bid, name, stay) in [
+            ("b-fam", "Family", true),
+            ("b-work", "Work", false),
+            ("b-news", "Nyheter", false),
+            ("b-rust", "Rust", true),
         ] {
             conn.execute(
-                "INSERT INTO categories (id, name, inbox_policy, created_at, updated_at) VALUES (?1, ?2, ?3, 0, 0)",
-                params![cid, name, policy],
+                "INSERT INTO boxes (id, name, stay_until_read, created_at, updated_at) VALUES (?1, ?2, ?3, 0, 0)",
+                params![bid, name, stay],
             )
             .unwrap();
         }
+        // A tag on top of those the fixture's keywords make.
+        conn.execute(
+            "INSERT INTO tags (id, name, keyword, created_at, updated_at) VALUES ('t-ost', 'Østers', '&AOY-sters', 0, 0)",
+            [],
+        )
+        .unwrap();
         for &id in &ids {
-            for cid in ["c-fam", "c-work", "c-news", "c-rust"] {
-                if rng.chance(0.12) {
-                    conn.execute(
-                        "INSERT INTO message_categories (message_id, category_id, source) VALUES (?1, ?2, 'manual')",
-                        params![id, cid],
-                    )
-                    .unwrap();
-                }
+            if rng.chance(0.4) {
+                let bid = *rng.pick(&["b-fam", "b-work", "b-news", "b-rust"]);
+                conn.execute(
+                    "INSERT INTO box_messages (message_id, box_id, source) VALUES (?1, ?2, 'hand')",
+                    params![id, bid],
+                )
+                .unwrap();
+            }
+            if rng.chance(0.1) {
+                conn.execute(
+                    "INSERT INTO message_tags (message_id, tag_id) VALUES (?1, 't-ost')",
+                    [id],
+                )
+                .unwrap();
+            }
+            if rng.chance(0.06) {
+                let role = *rng.pick(&["drafts", "junk", "sent", "archive"]);
+                conn.execute(
+                    "UPDATE message_imports SET role = ?2 WHERE message_id = ?1",
+                    params![id, role],
+                )
+                .unwrap();
             }
             if rng.chance(0.03) {
                 conn.execute("UPDATE messages SET trashed_at = 1 WHERE id = ?1", [id])
@@ -619,21 +700,34 @@ fn setup() -> (tempfile::TempDir, Core) {
             }
         }
         conn.execute(
-            "INSERT INTO accounts (id, name, email, created_at, updated_at) VALUES ('acc-1', 'Hjemme', 'tester@example.org', 0, 0)",
+            "INSERT INTO accounts (id, name, email, created_at, updated_at)
+             VALUES ('acc-1', 'Hjemme', 'Tester@example.org', 0, 0), ('acc-2', 'Jobb', 'job@example.org', 0, 0),
+                    ('acc-3', 'Gammel', 'old@example.org', 0, 0)",
             [],
         )
         .unwrap();
-        for (fid, path) in [(1, "INBOX"), (2, "Archive/2019"), (3, "Ærlig talt")] {
+        for (fid, account, path, role) in [
+            (1, "acc-1", "INBOX", Some("inbox")),
+            (2, "acc-1", "Archive/2019", None),
+            (3, "acc-1", "Ærlig talt", None),
+            (4, "acc-2", "Sendt", Some("sent")),
+            (5, "acc-2", "Kladd", Some("drafts")),
+            (6, "acc-2", "Søppel", Some("junk")),
+        ] {
             conn.execute(
-                "INSERT INTO folders (id, account_id, path) VALUES (?1, 'acc-1', ?2)",
-                params![fid, path],
+                "INSERT INTO folders (id, account_id, path, role) VALUES (?1, ?2, ?3, ?4)",
+                params![fid, account, path, role],
             )
             .unwrap();
         }
         let mut uid = 1;
         for &id in &ids {
             if rng.chance(0.5) {
-                let fid = 1 + rng.below(3) as i64;
+                let fid = if rng.chance(0.8) {
+                    1 + rng.below(3) as i64
+                } else {
+                    4 + rng.below(3) as i64
+                };
                 conn.execute(
                     "INSERT INTO locations (message_id, folder_id, uid) VALUES (?1, ?2, ?3)",
                     params![id, fid, uid],
@@ -641,7 +735,24 @@ fn setup() -> (tempfile::TempDir, Core) {
                 .unwrap();
                 uid += 1;
             }
+            // Was on an account once, and is not now.
+            if rng.chance(0.1) {
+                conn.execute(
+                    "INSERT INTO message_accounts (message_id, account_id) VALUES (?1, 'acc-3')",
+                    [id],
+                )
+                .unwrap();
+            }
         }
+        // A second own address: that of a frequent sender.
+        conn.execute(
+            "INSERT INTO settings (key, value)
+             SELECT 'own_addresses', json_array(from_addr) FROM messages
+             WHERE from_addr LIKE '%@%' AND from_addr != 'tester@example.org'
+             GROUP BY from_addr ORDER BY count(*) DESC LIMIT 1",
+            [],
+        )
+        .unwrap();
         // Contacts for some frequent senders, in two groups.
         let senders: Vec<String> = conn
             .prepare(
@@ -736,7 +847,7 @@ fn rand_term(rng: &mut Rng, w: &World) -> Expr {
             _ => format!("{y}-{:02}-{:02}", rng.range(1, 12), rng.range(1, 28)),
         }
     };
-    let (f, v): (Field, String) = match rng.below(36) {
+    let (f, v): (Field, String) = match rng.below(38) {
         0..=3 => (Field::Text, word(rng)),
         4 => (Field::Subject, word(rng)),
         5 => (Field::Body, word(rng)),
@@ -790,13 +901,13 @@ fn rand_term(rng: &mut Rng, w: &World) -> Expr {
             .to_string(),
         ),
         15 => (
-            Field::Category,
-            rng.pick(&["family", "WORK", "nyheter", "rust", "none", "c-fam"])
+            Field::Box,
+            rng.pick(&["family", "WORK", "nyheter", "rust", "none", "b-fam"])
                 .to_string(),
         ),
         16 => (
             Field::Has,
-            rng.pick(&["attachment", "tag", "list", "category"])
+            rng.pick(&["attachment", "tag", "keyword", "list", "box"])
                 .to_string(),
         ),
         17 => (
@@ -808,12 +919,17 @@ fn rand_term(rng: &mut Rng, w: &World) -> Expr {
                 "unflagged",
                 "answered",
                 "draft",
+                "mine",
             ])
             .to_string(),
         ),
-        18 => (Field::In, rng.pick(&["inbox", "trash", "all"]).to_string()),
+        18 => (
+            Field::In,
+            rng.pick(&["inbox", "sent", "drafts", "trash", "all"])
+                .to_string(),
+        ),
         19 => (
-            Field::Tag,
+            Field::Keyword,
             rng.pick(&["$label1", "$LABEL2", "work", "family", "receipts"])
                 .to_string(),
         ),
@@ -853,8 +969,15 @@ fn rand_term(rng: &mut Rng, w: &World) -> Expr {
         ),
         28 => (
             Field::Account,
-            rng.pick(&["hjemme", "tester@example.org", "acc-1", "other"])
-                .to_string(),
+            rng.pick(&[
+                "hjemme",
+                "tester@example.org",
+                "acc-2",
+                "Gammel",
+                "none",
+                "other",
+            ])
+            .to_string(),
         ),
         29 => (
             Field::AttachmentType,
@@ -894,6 +1017,16 @@ fn rand_term(rng: &mut Rng, w: &World) -> Expr {
         ),
         33 => (Field::Contact, format!("person {}", rng.below(30))),
         34 => (Field::Duplicate, rng.pick(&["yes", "no"]).to_string()),
+        35 => (
+            Field::Tag,
+            rng.pick(&["important", "WORK", "ØSTERS", "t-ost", "none", "nope"])
+                .to_string(),
+        ),
+        36 => (
+            Field::Role,
+            rng.pick(&["inbox", "sent", "drafts", "junk", "archive"])
+                .to_string(),
+        ),
         _ => (Field::Thread, m.thread_id.to_string()),
     };
     Expr::term(f, v)
@@ -1182,6 +1315,7 @@ fn grouping_sorting_and_paging() {
         core.bulk(&lalia_core::bulk::BulkRequest {
             action: lalia_core::bulk::BulkAction::Trash,
             query: q.into(),
+            scope: Scope::default(),
             dry_run: false,
         })
         .unwrap()
@@ -1253,17 +1387,20 @@ fn grouping_sorting_and_paging() {
         assert!(g.windows(2).all(|p| p[0].size >= p[1].size));
     }
 
-    // Category grouping counts a message once per category.
+    // By box: every message once, those in no box under an empty key.
     let r = core
         .search(
-            "group:category",
+            "group:box",
             &SearchOptions {
                 limit: 0,
                 ..Default::default()
             },
         )
         .unwrap();
-    assert!(r.total > total);
+    assert_eq!(r.total, total);
+    assert_eq!(r.groups.iter().map(|g| g.count).sum::<u64>(), total);
+    let keys: Vec<&str> = r.groups.iter().map(|g| g.key.as_str()).collect();
+    assert_eq!(keys, ["", "Family", "Nyheter", "Rust", "Work"]);
 
     // Bad directives are errors.
     assert!(
@@ -1289,19 +1426,34 @@ fn grouping_sorting_and_paging() {
 fn views_save_run_and_builtins() {
     let (_dir, core) = setup();
     let views = core.list_views().unwrap();
-    let builtins: BTreeSet<String> = views.iter().filter_map(|v| v.builtin.clone()).collect();
+    let builtins: Vec<&str> = views.iter().filter_map(|v| v.builtin.as_deref()).collect();
     assert_eq!(
         builtins,
-        ["all", "attachments", "inbox", "trash"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect()
+        [
+            "inbox",
+            "unread",
+            "sent",
+            "drafts",
+            "all",
+            "attachments",
+            "trash"
+        ]
     );
 
-    let inbox = core.run_view("inbox", None, 0, 10).unwrap();
     let w = load_world(&core);
-    let want = reference_ids(&w, &parse("in:inbox").unwrap());
-    assert_eq!(inbox.total as usize, want.len());
+    for (view, query) in [
+        ("inbox", "in:inbox"),
+        ("unread", "is:unread -is:mine -box:junk"),
+        ("sent", "in:sent"),
+        ("drafts", "in:drafts"),
+        ("all", ""),
+        ("trash", "in:trash"),
+    ] {
+        let r = core.run_view(view, None, &Scope::default(), 0, 10).unwrap();
+        let want = reference_ids(&w, &parse(query).unwrap());
+        assert!(!want.is_empty(), "{view} is empty in the fixture");
+        assert_eq!(r.total as usize, want.len(), "{view}");
+    }
 
     let v = core
         .save_view(&lalia_core::views::ViewInput {
@@ -1317,7 +1469,9 @@ fn views_save_run_and_builtins() {
     assert_eq!(v.query, "attachment:type:pdf");
     assert_eq!(v.grouping.as_deref(), Some("year"));
     assert_eq!(v.sort.as_deref(), Some("size-desc"));
-    let r = core.run_view(&v.id, None, 0, 1000).unwrap();
+    let r = core
+        .run_view(&v.id, None, &Scope::default(), 0, 1000)
+        .unwrap();
     assert!(r.total > 0);
     assert!(
         r.attachments
@@ -1325,7 +1479,9 @@ fn views_save_run_and_builtins() {
             .all(|a| a.mime_type == "application/pdf" || a.filename.ends_with(".pdf"))
     );
     // Narrowing a view with an extra query.
-    let narrowed = core.run_view(&v.id, Some("is:unread"), 0, 1000).unwrap();
+    let narrowed = core
+        .run_view(&v.id, Some("is:unread"), &Scope::default(), 0, 1000)
+        .unwrap();
     assert!(narrowed.total <= r.total);
 
     // Invalid views are refused; built-ins cannot be deleted.
@@ -1342,6 +1498,189 @@ fn views_save_run_and_builtins() {
     assert!(core.delete_view("inbox").is_err());
     core.delete_view(&v.id).unwrap();
     assert!(core.get_view(&v.id).is_err());
+}
+
+/// A scope narrows every built-in view, a search and an attachment view the
+/// same way: location AND accounts AND people AND tags, each list an OR.
+#[test]
+fn scope_narrows_every_view() {
+    let (_dir, core) = setup();
+    let w = load_world(&core);
+    let mut rng = Rng::new(88);
+    let tag_ids: Vec<String> = core
+        .list_tags()
+        .unwrap()
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+    let in_scope = |s: &Scope, m: &RMsg| {
+        let place = match s.location {
+            ScopeLocation::Anywhere => true,
+            ScopeLocation::ServerOnly => !m.kept && m.server,
+            ScopeLocation::DeviceOnly => m.kept && !m.server,
+            ScopeLocation::Both => m.kept && m.server,
+        };
+        let account = s.accounts.is_empty()
+            || s.accounts.iter().any(|a| {
+                if a == "none" {
+                    m.accounts.is_empty()
+                } else {
+                    m.accounts.iter().any(|x| x.0 == *a)
+                }
+            });
+        let people = s.people.is_empty()
+            || m.addrs
+                .iter()
+                .filter(|a| ["from", "to", "cc", "bcc"].contains(&a.0.as_str()))
+                .any(|a| {
+                    s.people.contains(&a.2)
+                        || w.contacts
+                            .iter()
+                            .any(|c| s.people.contains(&c.0) && c.2.contains(&a.2))
+                });
+        let tags = s.tags.is_empty() || m.tags.iter().any(|t| s.tags.contains(&t.0));
+        place && account && people && tags
+    };
+    let views = [
+        ("inbox", "in:inbox"),
+        ("unread", "is:unread -is:mine -box:junk"),
+        ("sent", "in:sent"),
+        ("drafts", "in:drafts"),
+        ("all", ""),
+        ("trash", "in:trash"),
+    ];
+    let mut hits = [0; 6];
+    for round in 0..300 {
+        let mut s = Scope::default();
+        if rng.chance(0.5) {
+            s.location = *rng.pick(&[
+                ScopeLocation::ServerOnly,
+                ScopeLocation::DeviceOnly,
+                ScopeLocation::Both,
+            ]);
+        }
+        for a in ["acc-1", "acc-2", "acc-3", "none"] {
+            if rng.chance(0.3) {
+                s.accounts.push(a.into());
+            }
+        }
+        if rng.chance(0.4) {
+            for _ in 0..rng.range(1, 5) {
+                if rng.chance(0.5) {
+                    s.people.push(format!("p-{}", rng.below(30)));
+                } else {
+                    let m = &w.msgs[rng.below(w.msgs.len() as u64) as usize];
+                    s.people.extend(m.addrs.first().map(|a| a.2.clone()));
+                }
+            }
+        }
+        if rng.chance(0.3) {
+            s.tags.push(rng.pick(&tag_ids).clone());
+            s.tags.push(rng.pick(&tag_ids).clone());
+        }
+        let k = round % views.len();
+        let (view, query) = views[k];
+        let base = reference_ids(&w, &parse(query).unwrap());
+        let want: BTreeSet<i64> = w
+            .msgs
+            .iter()
+            .filter(|m| base.contains(&m.id) && in_scope(&s, m))
+            .map(|m| m.id)
+            .collect();
+        let r = core.run_view(view, None, &s, 0, 10_000).unwrap();
+        let got: BTreeSet<i64> = r.messages.iter().map(|m| m.id).collect();
+        assert_eq!(got, want, "{view} with {s:?}");
+        assert_eq!(r.total as usize, want.len());
+        hits[k] += usize::from(!want.is_empty());
+
+        // The same for a search and for the bulk preview.
+        let q = parse("is:read").unwrap();
+        let both: BTreeSet<i64> = reference_ids(&w, &q)
+            .into_iter()
+            .filter(|id| in_scope(&s, w.msgs.iter().find(|m| m.id == *id).unwrap()))
+            .collect();
+        assert_eq!(
+            core.matching_ids_in(&q, &s)
+                .unwrap()
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            both
+        );
+        let dry = core
+            .bulk(&lalia_core::bulk::BulkRequest {
+                action: lalia_core::bulk::BulkAction::MarkUnread,
+                query: "is:read".into(),
+                scope: s.clone(),
+                dry_run: true,
+            })
+            .unwrap();
+        assert_eq!(dry.changed as usize, both.len());
+        // And for attachments.
+        let files: usize = w
+            .msgs
+            .iter()
+            .filter(|m| !m.trashed && in_scope(&s, m))
+            .map(|m| m.atts.len())
+            .sum();
+        let r = core.run_view("attachments", None, &s, 0, 1).unwrap();
+        assert_eq!(r.total as usize, files);
+    }
+    assert!(
+        hits.iter().all(|h| *h > 3),
+        "mostly empty results: {hits:?}"
+    );
+}
+
+/// The marks on the rows of a page, and a scope from names.
+#[test]
+fn rows_carry_tags_and_names_make_a_scope() {
+    let (_dir, core) = setup();
+    let w = load_world(&core);
+    let r = core
+        .search(
+            "has:tag",
+            &SearchOptions {
+                limit: 10_000,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(!r.messages.is_empty());
+    for row in &r.messages {
+        let m = w.msgs.iter().find(|m| m.id == row.id).unwrap();
+        let want: BTreeSet<&String> = m.tags.iter().map(|t| &t.0).collect();
+        assert_eq!(row.tags.iter().collect::<BTreeSet<_>>(), want);
+    }
+    let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let s = core
+        .resolve_scope(
+            ScopeLocation::Both,
+            &list(&["hjemme", "job@EXAMPLE.org", "none"]),
+            &list(&["Anna@Example.org"]),
+            &list(&["p-3"]),
+            &list(&["østers"]),
+        )
+        .unwrap();
+    assert_eq!(s.accounts, ["acc-1", "acc-2", "none"]);
+    assert_eq!(s.people, ["anna@example.org", "p-3"]);
+    assert_eq!(s.tags, ["t-ost"]);
+    let any = ScopeLocation::Anywhere;
+    assert!(
+        core.resolve_scope(any, &list(&["x"]), &[], &[], &[])
+            .is_err()
+    );
+    assert!(
+        core.resolve_scope(any, &[], &list(&["x"]), &[], &[])
+            .is_err()
+    );
+    assert!(
+        core.resolve_scope(any, &[], &[], &list(&["x"]), &[])
+            .is_err()
+    );
+    assert!(
+        core.resolve_scope(any, &[], &[], &[], &list(&["x"]))
+            .is_err()
+    );
 }
 
 #[test]

@@ -132,6 +132,15 @@ fn two_hundred_thousand_messages() {
     println!("second import in {:.1} s", took.as_secs_f64());
     assert_eq!(again["imported"], 0, "a second import adds nothing");
 
+    // Three accounts, boxes with filters, and tags, on all of it.
+    let (_, took, _) = run_measured(
+        lalia()
+            .arg("--data-dir")
+            .arg(&data)
+            .args(["dev", "organize"]),
+    );
+    println!("organized in {:.1} s", took.as_secs_f64());
+
     let (out, _, peak) = run_measured(
         lalia()
             .arg("--data-dir")

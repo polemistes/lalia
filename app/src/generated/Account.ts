@@ -26,4 +26,9 @@ notify_new_mail: boolean,
 /**
  * When the account was last checked, by hand or automatically.
  */
-last_check: number | null, created_at: number, updated_at: number, };
+last_check: number | null, 
+/**
+ * Folders whose server does not let tags be written: the tags of the
+ * mail there stay on this device.
+ */
+folders_without_tags: Array<string>, created_at: number, updated_at: number, };

@@ -8,6 +8,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::query::{self, Expr, Query, SearchOptions, SearchResult, Target};
+use crate::scope::Scope;
 use crate::{Core, Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,7 +53,8 @@ pub struct View {
     pub sort: Option<String>,
     /// Layout settings owned by the UI (columns, header fields, mode).
     pub layout: serde_json::Value,
-    /// Set for the built-in views: `inbox`, `all`, `attachments`, `trash`.
+    /// Set for the built-in views: `inbox`, `unread`, `sent`, `drafts`, `all`,
+    /// `attachments` and `trash`.
     pub builtin: Option<String>,
     pub position: i64,
 }
@@ -72,6 +74,15 @@ pub struct ViewInput {
 
 const BUILTIN: &[(&str, &str, ViewTarget, &str, Option<&str>)] = &[
     ("inbox", "Inbox", ViewTarget::Messages, "in:inbox", None),
+    (
+        "unread",
+        "Unread",
+        ViewTarget::Messages,
+        "is:unread -is:mine -box:junk",
+        None,
+    ),
+    ("sent", "Sent", ViewTarget::Messages, "in:sent", None),
+    ("drafts", "Drafts", ViewTarget::Messages, "in:drafts", None),
     ("all", "All mail", ViewTarget::Messages, "", None),
     (
         "attachments",
@@ -102,16 +113,26 @@ fn row_to_view(r: &rusqlite::Row) -> rusqlite::Result<View> {
 const VIEW_COLUMNS: &str = "id, name, target, query, grouping, sort, layout, builtin, position";
 
 impl Core {
-    /// Create the built-in views that are missing.
+    /// Create the built-in views that are missing, and keep them in order at
+    /// the top.
     pub(crate) fn ensure_builtin_views(&self) -> Result<()> {
         let conn = self.db().conn();
         let now = crate::time::now();
         for (i, (key, name, target, q, group)) in BUILTIN.iter().enumerate() {
-            let exists: Option<String> = conn
-                .query_row("SELECT id FROM views WHERE builtin = ?1", [key], |r| {
-                    r.get(0)
-                })
+            let position = i as i64 - 100;
+            let exists: Option<i64> = conn
+                .query_row(
+                    "SELECT position FROM views WHERE builtin = ?1",
+                    [key],
+                    |r| r.get(0),
+                )
                 .optional()?;
+            if exists.is_some_and(|p| p != position) {
+                conn.execute(
+                    "UPDATE views SET position = ?2 WHERE builtin = ?1",
+                    params![key, position],
+                )?;
+            }
             if exists.is_none() {
                 conn.execute(
                     "INSERT INTO views (id, name, target, query, grouping, layout, builtin, position, created_at, updated_at)
@@ -123,7 +144,7 @@ impl Core {
                         q,
                         group,
                         key,
-                        i as i64 - 100,
+                        position,
                         now
                     ],
                 )?;
@@ -235,11 +256,13 @@ impl Core {
     }
 
     /// Run a view. `extra` is a query that narrows it (search within the
-    /// view); its `group:` and `sort:` override the view's.
+    /// view); its `group:` and `sort:` override the view's. `scope` narrows
+    /// it further.
     pub fn run_view(
         &self,
         id: &str,
         extra: Option<&str>,
+        scope: &Scope,
         offset: u64,
         limit: u64,
     ) -> Result<SearchResult> {
@@ -262,6 +285,7 @@ impl Core {
             &q,
             &SearchOptions {
                 target: v.target.target(),
+                scope: scope.clone(),
                 offset,
                 limit,
                 default_group: v.grouping,

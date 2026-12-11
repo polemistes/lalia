@@ -14,9 +14,11 @@ use rusqlite::types::Value;
 use serde::Serialize;
 
 pub use ast::{Expr, Field, Query, Term};
+pub(crate) use compile::like_escape;
 pub use compile::{Compiler, Sql, Target};
 pub use parse::{parse, print};
 
+use crate::scope::Scope;
 use crate::{Core, Error, Result};
 
 /// A message has a duplicate: another message (not trashed) with the same
@@ -59,6 +61,8 @@ pub struct MessageRow {
     pub has_attachments: bool,
     pub list_id: Option<String>,
     pub location: LocationState,
+    /// Ids of the tags on the message, in the order of the tags.
+    pub tags: Vec<String>,
     /// Key of the group the row belongs to, when grouped.
     pub group: Option<String>,
 }
@@ -92,8 +96,7 @@ pub struct GroupCount {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct SearchResult {
-    /// Rows matching (with grouping by category, a message in two
-    /// categories counts twice).
+    /// Rows matching.
     pub total: u64,
     /// Group counts. Grouped by thread, only for the threads on this page;
     /// otherwise for all groups. Empty without `counts`.
@@ -107,6 +110,8 @@ pub struct SearchResult {
 #[derive(Debug, Clone)]
 pub struct SearchOptions {
     pub target: Target,
+    /// Narrows the result.
+    pub scope: Scope,
     pub offset: u64,
     pub limit: u64,
     /// Grouping and sort to use when the query has no directive.
@@ -121,6 +126,7 @@ impl Default for SearchOptions {
     fn default() -> Self {
         Self {
             target: Target::Messages,
+            scope: Scope::default(),
             offset: 0,
             limit: 200,
             default_group: None,
@@ -156,16 +162,16 @@ fn group_expr(group: &str, target: Target) -> Result<(String, bool, &'static str
             true,
             " JOIN thread_dates gt ON gt.thread_id = m.thread_id",
         ),
-        "category" => (
-            "coalesce(gc.name, '')".into(),
+        "box" => (
+            "coalesce(gb.name, '')".into(),
             false,
-            " LEFT JOIN message_categories gmc ON gmc.message_id = m.id LEFT JOIN categories gc ON gc.id = gmc.category_id",
+            " LEFT JOIN box_messages gbm ON gbm.message_id = m.id LEFT JOIN boxes gb ON gb.id = gbm.box_id",
         ),
         "type" if target == Target::Attachments => ("a.mime_type".into(), false, ""),
         "type" => return Err(Error::invalid("group:type is for attachment views")),
         _ => {
             return Err(Error::invalid(format!(
-                "unknown grouping '{group}' (use none, year, month, day, sender, domain, list, thread, category{})",
+                "unknown grouping '{group}' (use none, year, month, day, sender, domain, list, thread, box{})",
                 if target == Target::Attachments {
                     " or type"
                 } else {
@@ -227,13 +233,18 @@ fn location_state(s: &str) -> LocationState {
 impl Core {
     /// Compile query text for a target.
     pub fn compile_query(&self, query: &Query, target: Target) -> Result<Sql> {
-        Compiler::new(target, crate::time::now()).compile(query)
+        Compiler::new(target, crate::time::now(), &self.own_addresses()?).compile(query)
     }
 
     /// Ids of the messages matching `query`, in no particular order. Used by
     /// rules and bulk actions.
     pub fn matching_ids(&self, query: &Query) -> Result<Vec<i64>> {
-        let sql = self.compile_query(query, Target::Messages)?;
+        self.matching_ids_in(query, &Scope::default())
+    }
+
+    /// Ids of the messages in `scope` matching `query`.
+    pub fn matching_ids_in(&self, query: &Query, scope: &Scope) -> Result<Vec<i64>> {
+        let sql = scope.narrow(self.compile_query(query, Target::Messages)?);
         let conn = self.db().conn();
         let mut st = conn.prepare(&format!(
             "SELECT m.id FROM messages m WHERE {}",
@@ -253,7 +264,7 @@ impl Core {
 
     pub fn search_query(&self, query: &Query, opts: &SearchOptions) -> Result<SearchResult> {
         let target = opts.target;
-        let sql = self.compile_query(query, target)?;
+        let sql = opts.scope.narrow(self.compile_query(query, target)?);
         let group = query
             .group
             .clone()
@@ -286,17 +297,10 @@ impl Core {
             Some(e) => format!("{e} {}, ", if gdesc { "DESC" } else { "ASC" }),
             None => String::new(),
         };
-        // A row per message (or attachment) unless grouped by category,
-        // where a message in two categories is two rows.
-        let count_from = if group.as_deref() == Some("category") {
-            from.clone()
-        } else {
-            match target {
-                Target::Messages => "messages m".into(),
-                Target::Attachments => {
-                    "attachments a JOIN messages m ON m.id = a.message_id".into()
-                }
-            }
+        // A row per message or attachment; grouping never adds rows.
+        let count_from = match target {
+            Target::Messages => "messages m",
+            Target::Attachments => "attachments a JOIN messages m ON m.id = a.message_id",
         };
         let conn = self.db().conn();
         let params: Vec<Value> = sql.params.clone();
@@ -381,11 +385,19 @@ impl Core {
                         has_attachments: r.get(11)?,
                         list_id: r.get(12)?,
                         location: location_state(&r.get::<_, String>(13)?),
+                        tags: Vec::new(),
                         group: r.get(14)?,
                     })
                 })?;
                 for row in rows {
                     result.messages.push(row?);
+                }
+                let ids: Vec<i64> = result.messages.iter().map(|m| m.id).collect();
+                let mut marks = crate::tags::marks(&conn, &ids)?;
+                for m in &mut result.messages {
+                    if let Some(tags) = marks.remove(&m.id) {
+                        m.tags = tags.into_iter().map(|t| t.id).collect();
+                    }
                 }
                 if page_threads && !result.messages.is_empty() {
                     let mut keys: Vec<(i64, String)> = Vec::new();
