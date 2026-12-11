@@ -3,7 +3,8 @@
 
 // Smoke test of a built Lalia app through WebDriver (PLAN.md section 8,
 // M4): the app starts, shows its window, and lists the mail of a data
-// directory filled from a generated mailbox.
+// directory filled from a generated mailbox. An address is hidden with the
+// pointer, which its list's scrollbar must not be in the way of.
 //
 //   node packaging/smoke/webdriver-smoke.mjs APP [LALIA_CLI] [SCREENSHOT.png]
 //
@@ -14,7 +15,7 @@
 // Nothing outside a temporary directory is touched.
 
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -60,6 +61,12 @@ if (!process.env.DISPLAY) {
 }
 const env = { ...process.env, TAURI_WEBVIEW_AUTOMATION: "true", LALIA_DATA_DIR: data, GDK_BACKEND: "x11" };
 delete env.WAYLAND_DISPLAY;
+// The web view keeps what the panes remember (localStorage) in the XDG
+// directories, whatever LALIA_DATA_DIR is: not in the user's own.
+for (const [name, sub] of [["XDG_DATA_HOME", "share"], ["XDG_CACHE_HOME", "cache"], ["XDG_CONFIG_HOME", "config"], ["XDG_STATE_HOME", "state"]]) {
+  env[name] = join(dir, "home", sub);
+  mkdirSync(env[name], { recursive: true });
+}
 const driver = spawn("WebKitWebDriver", [`--port=${port}`], {
   env,
   stdio: ["ignore", "inherit", "inherit"],
@@ -123,6 +130,26 @@ try {
     await wd("POST", `/session/${session}/element/${await find("[data-testid=message-list] .msg")}/click`, {});
     await until("the reader", async () => (await text(await find("[data-testid=reader] h1, [data-testid=reader] h2"))).length > 0);
   }
+  if (expected > 0) {
+    // Hide an address with the pointer, at the right end of the button: this
+    // web view's scrollbars float over the content unless they are styled,
+    // and then the scrollbar takes the click. Chromium's do not.
+    const js = (script) => wd("POST", `/session/${session}/execute/sync`, { script, args: [] });
+    const addresses = () => js("return parseInt(document.querySelector('[data-testid=people-count]').innerText)");
+    await js("document.querySelectorAll('.people-panel [role=tab]')[1].click()");
+    const before = await until("the collected addresses", async () => (await find(".people-list .person-tools button")) && (await addresses()));
+    const at = await js(`
+      const b = [...document.querySelectorAll(".people-list .vrow:nth-child(2) .person-tools button")].at(-1);
+      b.scrollIntoView({ block: "center" });
+      const r = b.getBoundingClientRect();
+      const list = document.querySelector(".people-list");
+      return { x: r.x, right: r.right, y: r.y + r.height / 2, scrolls: list.scrollHeight > list.clientHeight };`);
+    if (!at.scrolls) throw new Error("the address list is too short to have a scrollbar");
+    const move = (x) => ({ type: "pointerMove", duration: 50, x: Math.round(x), y: Math.round(at.y), origin: "viewport" });
+    const press = [move(at.x - 40), move(at.right - 4), { type: "pause", duration: 200 }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }];
+    await wd("POST", `/session/${session}/actions`, { actions: [{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: press }] });
+    await until("the address to be hidden by its button", async () => (await addresses()) === before - 1, 10_000);
+  }
   if (shot) writeFileSync(shot, Buffer.from(await wd("GET", `/session/${session}/screenshot`), "base64"));
   console.log(`smoke test passed: the app started, showed its window and ${want}`);
 } catch (e) {
@@ -131,6 +158,7 @@ try {
 } finally {
   if (session) await wd("DELETE", `/session/${session}`).catch(() => {});
   driver.kill();
-  rmSync(dir, { recursive: true, force: true });
+  await sleep(1000); // the web view writes its files until it has gone
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
 }
 process.exit(failed ? 1 : 0);

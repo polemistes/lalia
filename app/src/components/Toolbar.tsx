@@ -43,7 +43,7 @@ export function Toolbar({ onMenu }: { onMenu?: () => void }) {
   return (
     <header className="toolbar">
       {onMenu && (
-        <button className="menu-button" onClick={onMenu} aria-label="Boxes, views and people">
+        <button className="menu-button" onClick={onMenu} aria-label="Boxes, views and address book">
           <Icon name="menu" size={18} />
         </button>
       )}

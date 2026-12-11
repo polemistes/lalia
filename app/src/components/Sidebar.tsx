@@ -233,7 +233,7 @@ export function Sidebar({ onGo }: { onGo?: () => void }) {
         </Section>
       )}
 
-      <Section id="people" title="People" className="people">
+      <Section id="people" title="Address book" className="people">
         <PeoplePanel dialog={dialog} />
       </Section>
       <footer className="sidebar-foot">{status ? `${status.messages.toLocaleString()} messages` : ""}</footer>

@@ -355,6 +355,25 @@ body.resizing iframe {
   display: flex;
   flex-direction: column;
 }
+/* WebKitGTK's scrollbars float over the content and widen when the pointer
+   comes near: over the buttons at the right end of the rows, which then
+   cannot be pressed. Styled ones get room of their own instead. */
+@media (hover: hover) {
+  .sidebar::-webkit-scrollbar,
+  .people-list::-webkit-scrollbar {
+    width: 10px;
+  }
+  .sidebar::-webkit-scrollbar-thumb,
+  .people-list::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--muted) 45%, transparent) content-box;
+  }
+  .sidebar::-webkit-scrollbar-thumb:hover,
+  .people-list::-webkit-scrollbar-thumb:hover {
+    background-color: var(--muted);
+  }
+}
 .sidebar h3 {
   margin: 8px 0 2px;
 }
@@ -500,7 +519,7 @@ body.resizing iframe {
   color: var(--muted);
 }
 
-/* People: takes the height that is left and scrolls on its own. The pane
+/* Address book: takes the height that is left and scrolls on its own. The pane
    as a whole scrolls when that is less than the list needs to be useful. */
 .sidebar .people:not(.folded) {
   flex: 1 0 auto;

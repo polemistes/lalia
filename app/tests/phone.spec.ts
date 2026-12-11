@@ -30,7 +30,7 @@ test("phone: list, drawer, reader and back", async ({ page, lalia }) => {
   await shot(page, "phone-list");
 
   // The drawer opens from the menu button and closes when a view is chosen.
-  await page.getByRole("button", { name: "Boxes, views and people" }).tap();
+  await page.getByRole("button", { name: "Boxes, views and address book" }).tap();
   await expect(sidebar.locator("[data-view=all]")).toBeInViewport({ ratio: 1 });
   await expect.poll(() => sidebar.evaluate((e) => e.getBoundingClientRect().left)).toBe(0);
   await shot(page, "phone-drawer");
@@ -39,7 +39,7 @@ test("phone: list, drawer, reader and back", async ({ page, lalia }) => {
   await expect(sidebar).not.toBeInViewport();
 
   // The drawer also closes on a tap beside it.
-  await page.getByRole("button", { name: "Boxes, views and people" }).tap();
+  await page.getByRole("button", { name: "Boxes, views and address book" }).tap();
   await expect(sidebar.locator("[data-view=all]")).toBeInViewport();
   await page.locator(".drawer-backdrop").click({ position: { x: 370, y: 400 } });
   await expect(sidebar).not.toBeInViewport();
@@ -95,11 +95,11 @@ test.describe("sorted mail on the narrowest phone", () => {
   test("phone: the left pane in the drawer narrows the list without closing", async ({ page, lalia }) => {
     await openApp(page, lalia);
     const sidebar = page.locator(".sidebar");
-    const drawer = page.getByRole("button", { name: "Boxes, views and people" });
+    const drawer = page.getByRole("button", { name: "Boxes, views and address book" });
     const close = page.getByRole("button", { name: "Close the menu" });
     await drawer.tap();
     await expect.poll(() => sidebar.evaluate((e) => e.getBoundingClientRect().left)).toBe(0);
-    for (const name of ["Mail", "Boxes", "Tags", "Views", "Location", "Accounts", "People"]) {
+    for (const name of ["Mail", "Boxes", "Tags", "Views", "Location", "Accounts", "Address book"]) {
       await page.locator(".sidebar > section > h3").getByRole("button", { name, exact: true }).scrollIntoViewIfNeeded();
     }
     await shot(page, "phone-drawer-people");

@@ -33,7 +33,7 @@ async function collected(l: Lalia, filter: object = {}, sort = "name", limit = 5
 test("sections fold and stay folded; Mail shows unread counts", async ({ page, lalia }) => {
   await openApp(page, lalia);
   const sections = page.locator(".sidebar > section");
-  expect(await sections.evaluateAll((all) => all.map((s) => s.getAttribute("aria-label")))).toEqual(["Mail", "Boxes", "Tags", "Views", "Location", "Accounts", "People"]);
+  expect(await sections.evaluateAll((all) => all.map((s) => s.getAttribute("aria-label")))).toEqual(["Mail", "Boxes", "Tags", "Views", "Location", "Accounts", "Address book"]);
   expect(await page.locator(".sidebar [data-section=mail] li button").evaluateAll((all) => all.map((b) => b.querySelector(".grow")!.textContent))).toEqual([
     "Inbox",
     "Unread",
