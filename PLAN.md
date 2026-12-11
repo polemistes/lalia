@@ -60,11 +60,17 @@ packaging/           Arch PKGBUILD, package metadata
 
 **Message.** Identified by the SHA-256 of its raw bytes in canonical form: CRLF line endings, mbox escaping undone, and mbox-only status headers (`X-Mozilla-Status`, `X-Mozilla-Status2`, `X-Mozilla-Keys`, `Status`, `X-Status`) left out, so the same mail from mbox, Maildir or IMAP gets the same hash. A message known only from server headers has no hash until it is downloaded. Indexed fields: Message-ID, thread, date, addresses, subject, size, flags, body text, attachment summary.
 
-**Location.** A message has zero or more server locations (account, folder, UID) and optionally a kept copy on this device. The UI shows one of three states: Server, This device, Both. A downloaded body that is only cache does not count as a kept copy. All queries work across locations, and `location:` can restrict them.
+**Location.** A message has zero or more server locations (account, folder, UID) and optionally a kept copy on this device. The UI shows one of three states: Server, This device, Both. A downloaded body that is only cache does not count as a kept copy. All queries work across locations, and `location:` can restrict them. Lalia never puts mail in both places on purpose: mail lives on the server or on this device. "Both" exists to find mail that is in both places anyway, for example after importing backup files whose mail is also on a server, or after connecting a server that holds mail imported earlier from a backup.
 
-**Category.** A label; a message can have several. A category owns a list of rules. Each rule is a query. Membership comes from rules or from manual assignment, and a manual removal overrides a rule. Rules run on new mail and can be run on all existing mail. Each category has an inbox policy: show until read, always, or never.
+**Account of a message.** A message belongs to every account it has been found on, and keeps belonging to it after it is moved to this device. Mail imported from files that no account has seen belongs to no account ("Imported"). Filtering by account uses this and never looks at the location: account says whose mail it is, location says where it is.
 
-**Inbox.** A view, not a folder: unread mail in categories with "until read", all mail in categories with "always", and mail in no category.
+**Own mail.** Mail whose sender is one of the user's own addresses: the addresses of the accounts and those listed in Settings.
+
+**Box.** A place received mail is sorted into (called a category before M8). A message is in at most one box. A box owns a list of rules, each a query. Boxes have an order, and so do the rules within a box; for new mail, the first enabled rule that matches, in that order, picks the box. Moving a message by hand, into a box or back to the Inbox, overrides the rules: they never move that message again. Running the rules on existing mail places only mail that is in no box and was never placed by hand; it never moves mail from one box to another. A box can keep its mail in the Inbox until it is read ("Stay in the Inbox until read", off by default). Own mail is sorted too: a rule can match it (`to:board@example.org`), and when no rule matches, a message goes to the box of the message it replies to, so a box holds both sides of a conversation. The built-in box **Junk** comes first, cannot be deleted, and holds mail in a server junk folder or imported from a folder named Junk or Spam (its built-in rule is `role:junk`).
+
+**Inbox.** A view, not a folder: all mail from every source that is not own mail, not a draft and in no box, plus unread mail in boxes that keep their mail in the Inbox until read. Mail the user sent only to their own addresses counts as received and is in the Inbox. The Inbox can be very long for someone with much old mail; it is read from the top, newest first.
+
+**Sent.** A view: own mail that is not a draft, and mail in a server folder whose role is sent. It shows all of it, whatever box it is in. **All mail** shows everything, own mail included.
 
 **Attachment.** Its own record: message, filename, type, size, content hash, thumbnail. The same file sent in many mails is recognized by hash.
 
@@ -72,9 +78,13 @@ packaging/           Arch PKGBUILD, package metadata
 
 **Contact.** Name, several addresses, notes, groups, vCard fields. Collected automatically from mail headers as suggestions, confirmed or edited by the user. Contacts and groups can be used in queries.
 
+**Address books.** Two: the personal one (the contacts above) and the collected one, made by the program from the senders and recipients of all mail, without the user's own addresses. Both can be sorted by name or by the most recent mail. An address in the collected book can be added to the personal one, or hidden; hidden addresses can be shown again. An address that is already in the personal book is marked in the collected one.
+
+**Filters.** Location, accounts and people narrow whatever is shown: the Inbox, a box, Sent, All mail or a saved view. Location is one of Anywhere, Only on the server, Only on this device, Both. Accounts are a set (all of them by default, "Imported" included). People are a set of addresses and personal contacts; mail matches when it is from or to any of them. The core turns the filters into a query and runs it with the view; the UI only sends what is ticked.
+
 **Pending operations.** Changes to the server (flag, move, delete, upload) are queued, survive restarts and are replayed when online.
 
-**Checking mail and notifications.** Each account says whether its mail is checked automatically, how often (in minutes), and whether new mail is announced. The core decides which accounts are due (`lalia sync --due`) and which new mail is worth announcing: mail not known before, unread, not sent by the user, in a folder that has been synced before (so the first sync of an account is quiet), and not in sent, drafts, trash or junk. A rule can turn the announcement off for the mail it matches. Checks of one data directory never run at the same time. The app asks for the due checks while it is open, and once at start for every account that is checked automatically; it shows the result as a desktop notification, or as a notice in the window where there is none (Android, the development bridge).
+**Checking mail and notifications.** Each account says whether its mail is checked automatically, how often (in minutes), and whether new mail is announced. The core decides which accounts are due (`lalia sync --due`) and which new mail is worth announcing: mail not known before, unread, not sent by the user, in a folder that has been synced before (so the first sync of an account is quiet), not in sent, drafts, trash or junk, and not put in the Junk box. A rule can turn the announcement off for the mail it matches. Checks of one data directory never run at the same time. The app asks for the due checks while it is open, and once at start for every account that is checked automatically; it shows the result as a desktop notification, or as a notice in the window where there is none (Android, the development bridge).
 
 **Identifiers.** Categories, rules, views and contacts have UUIDs from the start, so they can be synced between devices in M6.
 
@@ -83,7 +93,7 @@ packaging/           Arch PKGBUILD, package metadata
 One language for search, rules, views and bulk actions:
 
 ```
-from:anna@example.org category:family has:attachment
+from:anna@example.org box:family has:attachment
 (list:rust-users OR domain:rust-lang.org) -is:read
 larger:5M before:2020-01-01 location:server
 attachment:type:pdf attachment:larger:1M group:year sort:attachment-size-desc
@@ -91,6 +101,15 @@ contact-group:customers duplicate:yes
 ```
 
 The parser produces a syntax tree that compiles to SQL. The UI has a visual builder that reads and writes the same text.
+
+Fields for boxes and the built-in views (from M8):
+- `box:NAME` and `box:none`. `category:` is still read as another name for `box:`, so older saved text and rules from devices not yet updated keep working; it is always printed as `box:`.
+- `in:inbox`, `in:sent`, `in:drafts` and `in:trash`, each meaning the view of that name as defined above.
+- `is:mine`: own mail.
+- `role:inbox|sent|drafts|trash|junk|archive`: mail in a server folder with that role, or imported from a folder of that name (Junk also matches Spam).
+- `account:none`: mail that belongs to no account.
+
+A rule may not use `box:`, `has:box` or `in:` (except `in:all`), because those depend on rules themselves. It may use `role:` and `is:mine`.
 
 ### Data-safety rules
 
@@ -140,7 +159,7 @@ Rules:
 
 Each one is done when its automated checks pass. Progress is recorded in the checklist in section 10.
 
-The owner's fifteen workflows, which the milestone checks refer to by number:
+The owner's fifteen workflows, which the milestone checks refer to by number. Workflows 1 to 3 speak of categories; since M8 these are boxes, and a message goes to one box:
 
 1. Filter new mail: make a filter from any mail in a couple of clicks and put matching mail in one or more categories.
 2. Add a feature of a mail (sender, domain, list, subject, ...) to an existing category.
@@ -215,6 +234,68 @@ How the sync between devices works (`device_sync` in the core, `lalia device-syn
 
 **M7. OAuth2 for Gmail and Microsoft.** Not part of this build. Design in section 5.
 
+**M8. The left pane.** After the owner's first look at the UI. The model is in section 4 (Box, Inbox, Sent, Account of a message, Own mail, Address books, Filters). Work in this order, core and command line first, each step committed with its tests.
+
+1. *Boxes in the core.* `categories.rs` becomes `boxes.rs`. Migration `0008`:
+   - Rename the category tables to box tables. A message has one row at most in the membership table (`message_id` is its key), with its source (rule or hand) and rule.
+   - A message in several categories keeps the one in the earliest box, a hand-placed one before one from a rule.
+   - Placing by hand is recorded for each message, so rules leave that message alone afterwards. That covers both "into a box by hand" and "back to the Inbox by hand", which replaces the per-category exclusions. A message that was taken out of a category by hand and is now in no box counts as placed in the Inbox by hand.
+   - The inbox policy becomes `stay_until_read`: `until_read` and `always` become on, `never` becomes off.
+   - Saved views and rules are rewritten from `category:` to `box:`.
+   - The built-in Junk box is created with its rule `role:junk`, first in order.
+
+   Rules on new mail: boxes in order, rules in order, the first match wins. If none matches, the box of the replied-to message (In-Reply-To, then References) is used. A run on existing mail places only unplaced mail; its dry run counts per box. Bulk actions `assign`/`unassign` become `move-to-box` and `to-inbox`, still undoable. "Filter from this mail" (`suggest_rules`) targets one box. The type `Box` must not shadow Rust's `Box`: call it `MailBox` (`MailBoxInput` and so on) in Rust and TypeScript.
+2. *Queries.* The new fields of section 4: `box:`, the `category:` alias, `in:inbox`, `in:sent`, `in:drafts`, `is:mine`, `role:` and `account:none`. The Inbox SQL (`INBOX_SQL` in `query/compile.rs`) follows the new definition. Own addresses come from `own_addresses()`, which the compiler needs at compile time. "Sent only to their own addresses" means every To, Cc and Bcc address is an own address. Built-in views (`BUILTIN` in `views.rs`):
+   - Inbox `in:inbox`
+   - Unread `is:unread -is:mine -box:junk`
+   - Sent `in:sent`
+   - Drafts `in:drafts`
+   - All mail
+   - Attachments
+   - Trash
+
+   They are matched by key as now. The notification rules in `sync.rs` also leave out mail the rules put in Junk.
+3. *Account of a message.* A table `message_accounts (message_id, account_id)`:
+   - Filled from `locations` by the migration, and by sync whenever a location is added.
+   - Never emptied when a location goes, so moving to this device keeps it.
+   - Removed with the account (cascade).
+
+   `account:` uses this table, and `account:none` finds mail with no row.
+4. *Address books.* `list_addresses` gives one page of the collected book:
+   - Options: search text, sort `name` or `recent`, include hidden, offset and limit.
+   - It returns the total, and for each address its name, `last_seen`, the counts from and to it, whether it is hidden, and the id of the contact that has it, if any.
+   - It covers everything in `harvested_addresses` except own addresses. Automatic senders are included, the user can hide them.
+
+   Also add `unhide_address`, and `list_contacts` sorted by name or by the newest `last_seen` of the contact's addresses. Harvesting already runs after sync, import and send, and already stores `last_seen`. Check that it is the date of the newest mail with the address.
+5. *Filters.* A `Scope` type:
+   - `location`: anywhere, server-only, device-only or both.
+   - `accounts`: none means all; otherwise a list of account ids, with `"none"` for Imported.
+   - `people`: a list of addresses and contact ids.
+
+   The core turns it into a query, combined with AND with the view's query and the search text. People are joined with OR, accounts with OR. `run_view`, search and the bulk-action preview take a scope. Counts in the sidebar (unread and total per view and box) do not follow the filters.
+6. *Sync between devices.* The `organizing` part carries boxes. The format goes from 2 to 3. A format-2 message from an older device is read by converting its categories as the migration does. Older programs already leave format 3 alone.
+7. *Command line.*
+   - `lalia box …` replaces `lalia category …`, with the same subcommands plus `move` and `to-inbox`.
+   - `lalia people list [--sort name|recent] [--search T] [--hidden] [--limit N] [--offset N]`, `lalia people hide|unhide ADDRESS`, and `lalia people add ADDRESS` (into the personal book).
+   - The view and search commands get `--location`, `--account` (repeatable, `none` for Imported), `--person ADDRESS` and `--contact ID`, both repeatable.
+8. *API.* Dispatch commands for all of the above. The TypeScript types are regenerated, and the `Scope` type is sent with every list request.
+9. *UI.* The left pane, top to bottom. Every section folds with a chevron and remembers its state in `localStorage`, like the pane sizes.
+   - **Mail:** Inbox, Unread, Sent, Drafts, All mail, Attachments, Trash, with unread counts on Inbox, Unread and Drafts. Keep `data-view="inbox"` and `data-view="all"`, which the smoke test uses.
+   - **Boxes:** Junk, then the user's boxes in order, each with its unread and total counts, an edit button and "New box". The category dialog becomes the box dialog, with "Stay in the Inbox until read" as a checkbox.
+   - **Views:** the saved views, as now.
+   - **Location:** a radio group, Anywhere, Only on the server, Only on this device, Both, with the existing location icons.
+   - **Accounts:** a checkbox per account, plus "Imported" when such mail exists. All are ticked by default, and the choice is remembered.
+   - **People:** tabs Personal | Collected, a search field, sorting by Name or Recent, and "Show hidden" on Collected. Each row shows name and address, and in Collected a mark when the address is in Personal. Row buttons: "Add to Personal" (opens the contact editor filled in) and "Hide"/"Show". The list is virtualized (`@tanstack/react-virtual`) and pages through `list_addresses`. It fills the height left in the pane and scrolls on its own; the whole pane scrolls only when the sections above take more than the pane. Clicking a row selects only it; Ctrl/Cmd-click or the row's checkbox adds or removes it; Shift-click selects a range. The selection may mix both tabs.
+
+   Above the message list, a bar of chips shows each active filter (a location other than Anywhere, accounts when not all are ticked, each selected person), each with an ×, and "Clear filters". In the message list, unread mail has a red dot before the sender (with the accessible name "Unread"), besides the present styling. Every "category" in the UI becomes "box": toolbar, reader ("Move to box", "Back to Inbox"), filter dialog, bulk dialog and view builder. The phone layout shows the same sections in its drawer and must work at 360 px wide.
+10. *Checks.*
+    - **Core tests:** the Inbox definition (own mail out, mail to oneself in, drafts out, boxed mail out, "until read" kept until read); Sent, Drafts and Unread; Junk from a server junk folder and from an imported Spam folder; one box per message; rule order across boxes; replies following their thread's box; hand placement surviving rule runs both ways; a run on existing mail never moving mail between boxes; the migration from several categories per message (fixture database at migration 0007); `message_accounts` surviving a move to this device and going with its account; `account:none`; the four location values, Both only with an imported copy of server mail; the address list by name and by date, with search, hide, unhide, paging and the Personal mark; filters combined with each built-in view.
+    - **Sync between devices:** formats 2 and 3 against each other, against Dovecot.
+    - **CLI tests** for the new commands.
+    - **Playwright:** `w01-03-sorting` and `w04-05-locations` rewritten for boxes and the new Location; a new `left-pane.spec.ts` that folds sections, ticks accounts, picks a location, selects people in both tabs (one, several, across tabs), checks the chips and the list contents, hides and shows an address, adds one to Personal, and checks the red dot; `phone.spec.ts` updated. Screenshots of the pane at desktop and phone widths reviewed.
+    - **Scale:** `lalia dev bench` gets cases for Inbox, Unread, Sent, one box, Inbox with one person, Inbox with two accounts ticked out of three, and the collected address list in both sorts. All must stay under 300 ms on the 200,000-mail fixture.
+    - **The rest:** every check CI runs; the Arch package built and smoke-tested; the **build** workflow run once at the end.
+
 ## 9. What the build cannot verify
 
 - Windows, macOS and Android are tested in CI only; nobody has used them by hand.
@@ -242,3 +323,4 @@ Checklist:
 - [x] After the owner's first test (Arch package): every pane resizable, senders bold and unread mail grey in the list, plain Write and filter buttons, the More menu under its button, "Check mail", automatic checks and notifications per account, notifications off per rule
 - [x] 64-bit ARM: the Arch package built and smoke-tested on Arch Linux ARM; deb, rpm, AppImage and the Windows installer for ARM built and tested by the **build** workflow
 - [x] After the owner's first test on ARM: "Check mail" in the app never came back, because the notification library had switched zbus to its `tokio` feature, with which the keyring library cannot work. Fixed, with a test of the app's keyring calls against a GNOME Keyring made for the test (`scripts/with-test-keyring.sh`, run by the **check** workflow)
+- [ ] M8 The left pane: boxes instead of categories, Inbox/Unread/Sent/Drafts, Location, accounts as checkboxes, personal and collected address books, filters that combine
