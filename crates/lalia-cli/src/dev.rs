@@ -135,6 +135,30 @@ pub enum DevCmd {
         #[arg(long)]
         seen: bool,
     },
+    /// Be another program at an IMAP account on this machine: find the
+    /// messages of a folder by subject, set or clear flags on them (as a
+    /// phone that marks mail read), and print the flags each has after
+    /// that, as JSON. Test servers only.
+    ImapFlags {
+        /// Text in the subject of the messages.
+        subject: String,
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long)]
+        port: u16,
+        #[arg(long)]
+        user: String,
+        #[arg(long)]
+        password: String,
+        #[arg(long, default_value = "INBOX")]
+        folder: String,
+        /// A flag or keyword to set, such as `\Seen`.
+        #[arg(long)]
+        add: Vec<String>,
+        /// A flag or keyword to clear.
+        #[arg(long)]
+        remove: Vec<String>,
+    },
     /// Run the test Dovecot until interrupted. Users are NAME:PASSWORD.
     Dovecot {
         #[arg(long = "user", default_value = "tester:test-password")]
@@ -298,6 +322,28 @@ pub async fn run(cmd: DevCmd) -> Result<()> {
             .context("append")?;
             s.logout().await.ok();
             eprintln!("appended 1 message to {folder}");
+        }
+        DevCmd::ImapFlags {
+            subject,
+            host,
+            port,
+            user,
+            password,
+            folder,
+            add,
+            remove,
+        } => {
+            if !is_loopback(&host) {
+                bail!("imap-flags only works against a test server on this machine");
+            }
+            let mut s = imap_fill::login(&host, port, &user, &password).await?;
+            let found = imap_fill::flags(&mut s, &folder, &subject, &add, &remove).await?;
+            s.logout().await.ok();
+            let out: Vec<serde_json::Value> = found
+                .into_iter()
+                .map(|(uid, flags)| serde_json::json!({"uid": uid, "flags": flags}))
+                .collect();
+            println!("{}", serde_json::Value::Array(out));
         }
         DevCmd::Dovecot { users, fill } => {
             let users: Vec<User> = users

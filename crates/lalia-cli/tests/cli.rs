@@ -168,6 +168,14 @@ fn imap_fill_refuses_remote_hosts() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("test server on this machine"));
+    let out = lalia()
+        .args(["dev", "imap-flags", "Subject", "--host", "imap.example.org"])
+        .args(["--port", "143", "--user", "x", "--password", "y"])
+        .args(["--add", "\\Seen"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("test server on this machine"));
 }
 
 #[test]
@@ -1082,6 +1090,190 @@ fn show_and_mark_from_cli() {
         .output()
         .unwrap();
     assert!(!bad.status.success());
+}
+
+/// Kills the program when the test is over, however it ends.
+struct Running(std::process::Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn watch_from_cli() {
+    use lalia_testkit::dovecot::{Dovecot, User};
+    use std::io::{BufRead, Write};
+    use std::time::{Duration, Instant};
+
+    let user = User::new("watcher", "cli-watch-password");
+    let Some(dv) = Dovecot::start_or_skip(std::slice::from_ref(&user)) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("data");
+    let secrets = dir.path().join("secrets.json");
+    let cmd = || {
+        let mut c = lalia();
+        c.env("LALIA_TEST_SECRETS_FILE", &secrets)
+            .arg("--data-dir")
+            .arg(&d);
+        c
+    };
+    let mut child = cmd()
+        .args(["accounts", "add", "--email", "watcher@example.org"])
+        .args(["--username", "watcher", "--imap-host", "127.0.0.1"])
+        .args(["--imap-port", &dv.port.to_string()])
+        .args(["--imap-security", "none", "--password-stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"cli-watch-password\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let account: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let id = account["id"].as_str().unwrap().to_string();
+    let append = |subject: &str| {
+        let file = dir.path().join("new.eml");
+        std::fs::write(
+            &file,
+            format!("From: Ann <ann@example.net>\nTo: watcher@example.org\nSubject: {subject}\nMessage-ID: <{subject}@example.net>\n\nHello.\n"),
+        )
+        .unwrap();
+        run_ok(
+            lalia()
+                .args(["dev", "imap-append"])
+                .arg(&file)
+                .args(["--port", &dv.port.to_string()])
+                .args(["--user", "watcher", "--password", "cli-watch-password"]),
+        );
+    };
+    append("Before");
+
+    let mut watching = Running(
+        cmd()
+            .args(["watch", "--for", "120"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let (tx, lines) = std::sync::mpsc::channel::<serde_json::Value>();
+    let stdout = watching.0.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout).lines() {
+            let Ok(line) = line else { return };
+            let v = serde_json::from_str(&line).expect("a line of JSON");
+            if tx.send(v).is_err() {
+                return;
+            }
+        }
+    });
+    // The next line that is what is waited for; the others are kept.
+    let mut seen: Vec<serde_json::Value> = Vec::new();
+    let mut next = |what: &str, wanted: &dyn Fn(&serde_json::Value) -> bool| {
+        let start = Instant::now();
+        loop {
+            let left = Duration::from_secs(30).saturating_sub(start.elapsed());
+            let Ok(v) = lines.recv_timeout(left) else {
+                panic!("no line in time: {what}; got {seen:?}");
+            };
+            seen.push(v.clone());
+            if wanted(&v) {
+                return v;
+            }
+        }
+    };
+
+    // It starts with the check that is due: the first sync of the account.
+    let v = next("the first check", &|v| v.get("check").is_some());
+    assert_eq!(v["check"][0]["account_id"], id.as_str());
+    assert_eq!(v["check"][0]["report"]["new_messages"], 1, "{v}");
+    // The first sync of an account is quiet.
+    assert_eq!(v["check"][0]["report"]["new_mail"]["count"], 0);
+    // Then it watches the Inbox.
+    let v = next("the watcher watches", &|v| {
+        v["state"]["stage"] == "watching"
+    });
+    assert_eq!(v["state"]["account_id"], id.as_str());
+    assert_eq!(v["state"]["error"], serde_json::Value::Null);
+
+    // New mail is reported when it arrives, long before a check is due.
+    let sent = Instant::now();
+    append("After");
+    let v = next("the new message", &|v| v["watch"]["new_messages"] == 1);
+    assert!(sent.elapsed() < Duration::from_secs(15));
+    assert_eq!(v["watch"]["account_id"], id.as_str());
+    assert_eq!(v["watch"]["new_mail"]["count"], 1, "{v}");
+    assert_eq!(v["watch"]["new_mail"]["messages"][0]["subject"], "After");
+    assert_eq!(v["watch"]["new_mail"]["messages"][0]["from"], "Ann");
+    assert!(run_ok(cmd().args(["search", "subject:After is:unread"])).starts_with("1 matching"));
+
+    // Another program at the account reads it: it is read here too.
+    // The flags of the one message, without the keywords the server sets
+    // by itself.
+    let phone = |args: &[&str]| -> Vec<String> {
+        let out = run_ok(
+            lalia()
+                .args(["dev", "imap-flags", "After"])
+                .args(["--port", &dv.port.to_string()])
+                .args(["--user", "watcher", "--password", "cli-watch-password"])
+                .args(args),
+        );
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v.as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v[0]["uid"], 2);
+        v[0]["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f.as_str().unwrap().to_string())
+            .filter(|f| f.starts_with('\\'))
+            .collect()
+    };
+    assert!(phone(&[]).is_empty());
+    assert_eq!(
+        phone(&["--add", "\\Seen", "--add", "\\Flagged"]),
+        ["\\Flagged", "\\Seen"]
+    );
+    let v = next("the marks from the other program", &|v| {
+        v["watch"]["flag_updates"] == 1
+    });
+    assert_eq!(v["watch"]["new_messages"], 0);
+    drop(watching);
+    assert!(
+        run_ok(cmd().args(["search", "subject:After is:read is:flagged"]))
+            .starts_with("1 matching")
+    );
+    assert_eq!(phone(&["--remove", "\\Flagged"]), ["\\Seen"]);
+    assert_eq!(
+        run_ok(
+            lalia()
+                .args(["dev", "imap-flags", "Nothing like it"])
+                .args(["--port", &dv.port.to_string()])
+                .args(["--user", "watcher", "--password", "cli-watch-password"])
+        )
+        .trim(),
+        "[]"
+    );
+
+    // With a time limit it ends by itself. The check at start finds
+    // nothing new, and the watcher has nothing to report.
+    let out = run_ok(cmd().args(["watch", "--for", "1"]));
+    let lines: Vec<serde_json::Value> = out
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines[0]["check"][0]["report"]["new_messages"], 0, "{out}");
+    assert!(lines.iter().any(|v| v["state"]["stage"] == "watching"));
+    assert!(lines.iter().all(|v| v.get("watch").is_none()), "{out}");
 }
 
 /// One HTTP/1.1 request to the bridge; returns (status code, body).

@@ -6,8 +6,9 @@
 //!
 //! When the app is started with `LALIA_SMOKE_REPORT=<file>`, the page gets
 //! a script that waits for the sidebar, opens "All mail", waits for the
-//! message count (`LALIA_SMOKE_EXPECT`, such as "49 messages", if given)
-//! and opens the first message. What it saw is written to the file as JSON
+//! message count (`LALIA_SMOKE_EXPECT`, such as "49 messages", if given),
+//! opens the first message and asks the watch over the servers for its
+//! news, which starts it. What it saw is written to the file as JSON
 //! and the app exits. `packaging/smoke/selfcheck-smoke.mjs` runs this and
 //! judges the report. Without the variable none of this is active.
 //!
@@ -117,10 +118,17 @@ const SCRIPT: &str = r#"
       });
       report.stage = "reader";
     }
+    // The watch over the servers is started by the first who asks for its
+    // news, in the app's own runtime, and answers at once where the news
+    // begins. No account, so no server is asked anything.
+    const ask = async (cmd) => JSON.parse(await window.__TAURI_INTERNALS__.invoke("dispatch", { json: JSON.stringify(cmd) }));
+    const news = await Promise.race([ask({ cmd: "watch", args: {} }), sleep(30000).then(() => null)]);
+    if (!news || !news.ok || news.ok.type !== "watch") throw new Error("watch: " + JSON.stringify(news));
+    report.watch = true;
+    report.stage = "watch";
     if (keyring) {
       // A made-up account, never connected to: its password goes to the
       // keyring and goes again with the account.
-      const ask = async (cmd) => JSON.parse(await window.__TAURI_INTERNALS__.invoke("dispatch", { json: JSON.stringify(cmd) }));
       const saved = await ask({ cmd: "save_account", args: { name: "Self-check", email: "selfcheck@example.invalid", username: "selfcheck", auth_method: "password", password: "self-check-not-a-secret" } });
       if (!saved.ok) throw new Error("keyring: " + JSON.stringify(saved.err));
       report.keyring = saved.ok.data.has_password === true;

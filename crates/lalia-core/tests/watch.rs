@@ -503,9 +503,19 @@ async fn a_cut_connection_is_opened_again() {
             flagged: None,
         })
         .unwrap();
+    // And another program reads a message meanwhile, which only shows in
+    // its flags.
+    let read_there = unread[1];
+    store(
+        &mut other,
+        env.uid(read_there, "INBOX").unwrap(),
+        "+FLAGS (\\Seen)",
+    )
+    .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(env.queued(), 1);
     assert_eq!(env.ids("subject:\"Fresh 1\"").len(), 0);
+    assert_eq!(env.ids(&format!("id:{read_there} is:read")).len(), 0);
     assert!(proxy.connections() > connections, "it tried again");
 
     // Back: both go through, without anybody asking.
@@ -519,6 +529,9 @@ async fn a_cut_connection_is_opened_again() {
     until_flag(&mut other, uid, "Seen", true).await;
     until("the queue is empty", || env.queued() == 0).await;
     env.until_stage(WatchStage::Watching).await;
+    assert_eq!(env.ids(&format!("id:{read_there} is:read")).len(), 1);
+    let news = env.news_for(after, Duration::ZERO).await;
+    assert_eq!(news.iter().map(|r| r.flag_updates).sum::<u64>(), 1);
 
     // A connection cut while all is quiet is found too, when the next
     // message comes or before.

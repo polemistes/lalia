@@ -1160,9 +1160,15 @@ impl Core {
                         if flags.as_deref() != Some(text.as_str()) {
                             let before = flags.as_deref().unwrap_or_default();
                             // A change made here and sent shows on the
-                            // server now, and changes nothing here.
+                            // server now, and changes nothing here. Nor do
+                            // the keywords servers set for themselves.
+                            let shown = |k: &&str| !tags::is_system_keyword(k);
                             let changed = apply_server_flags(&tx, *message, sf)?
-                                || !keywords_in(before).eq(sf.keywords.iter().map(String::as_str));
+                                || !keywords_in(before).filter(shown).eq(sf
+                                    .keywords
+                                    .iter()
+                                    .map(String::as_str)
+                                    .filter(shown));
                             note_keywords(*message, before, sf, &queued, &mut added, &mut removed);
                             tx.prepare_cached(
                                 "UPDATE locations SET flags = ?3 WHERE folder_id = ?1 AND uid = ?2",

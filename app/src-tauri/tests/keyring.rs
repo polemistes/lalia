@@ -4,7 +4,8 @@
 //! The desktop keyring from inside the app's async runtime (Linux).
 //!
 //! The app checks mail in an async task, and the check fetches the
-//! account's password from the keyring. The keyring library waits for D-Bus
+//! account's password from the keyring. So does the watcher of an account,
+//! in a task that the core starts itself. The keyring library waits for D-Bus
 //! on zbus's own runtime, and that works only while zbus is built with it:
 //! when another crate of the app turned on zbus's `tokio` feature (the
 //! notification library did, with its `z-with-tokio` feature), the keyring
@@ -26,6 +27,7 @@ use std::time::Duration;
 
 use lalia_core::accounts::{AccountInput, Security, ServerSettings};
 use lalia_core::secrets::OsKeyring;
+use lalia_core::watch::WatchStage;
 use lalia_core::{Core, ErrorKind};
 
 #[test]
@@ -95,6 +97,40 @@ fn keyring_calls() {
     let result = joined.expect("the mail check does not panic");
     let err = result.expect_err("nothing listens on that port");
     assert_eq!(err.kind, ErrorKind::Network, "{err}");
+
+    // The watcher of the account reads the password too, in a task of its
+    // own. A change that waits to be sent makes it need the server: it
+    // gets as far as the connection as well, and then waits to try again.
+    core.db()
+        .conn()
+        .execute(
+            "INSERT INTO pending_ops (account_id, kind, payload, state, created_at, updated_at)
+             VALUES (?1, 'flag', ?2, 'queued', 0, 0)",
+            (
+                &account.id,
+                r#"{"op":"flags","messages":[],"add":["\\Seen"],"remove":[]}"#,
+            ),
+        )
+        .expect("queue a change");
+    let waiting = rt.block_on(async {
+        core.start_watch();
+        let start = std::time::Instant::now();
+        loop {
+            let state = core
+                .watch_states()
+                .into_iter()
+                .find(|s| s.stage == WatchStage::Waiting);
+            if state.is_some() || start.elapsed() > Duration::from_secs(60) {
+                break state;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    let state = waiting.expect("the watcher gets past the keyring");
+    let error = state.error.expect("why it waits");
+    assert!(error.contains("connect"), "{error}");
+    rt.block_on(core.stop_watch());
+    assert!(core.watch_states().is_empty());
 
     // The password also goes away from inside the runtime.
     let removed = rt.block_on(async {

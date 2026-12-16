@@ -109,7 +109,7 @@ export function BulkDialog({ query: initial, scope: shown, action: initialAction
           dryRun: dry,
           actionId: null,
           nothing: r.messages === 0,
-          text: `${dry ? "Would change" : "Queued"}: ${parts.join(", ")}.${dry ? "" : " The server is changed the next time mail is checked."}`,
+          text: `${dry ? "Would change" : "Queued"}: ${parts.join(", ")}.${dry ? "" : " The server is changed as soon as it can be reached; for an account that is not checked automatically, the next time its mail is checked."}`,
         });
       } else {
         const r = await ask(command(dry), "bulk");

@@ -10,7 +10,8 @@
 // APP is the desktop app's executable, LALIA_CLI the command line. 50
 // generated messages are imported into a temporary data directory, the app
 // is started with LALIA_SMOKE_REPORT set, and its report must say that the
-// window's page loaded, listed the imported messages and opened one.
+// window's page loaded, listed the imported messages, opened one, and that
+// the watch over the servers answered.
 // Nothing outside a temporary directory is touched.
 
 import { spawn, spawnSync } from "node:child_process";
@@ -72,6 +73,7 @@ try {
   if (!report.inbox.includes("Inbox")) throw new Error("no Inbox in the sidebar");
   if (report.status !== want) throw new Error(`the list says "${report.status}", not "${want}"`);
   if (expected > 0 && !report.opened) throw new Error("no message was opened");
+  if (!report.watch) throw new Error("the watch over the servers did not answer");
   console.log(`smoke test passed: the app started, showed its window and ${want}`);
 } catch (e) {
   failed = true;

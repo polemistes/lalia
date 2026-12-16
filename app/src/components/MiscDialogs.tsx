@@ -249,7 +249,7 @@ export function OpsDialog() {
         </>
       }
     >
-      <p className="muted">Changes to mail on the servers are queued here and made the next time mail is checked, so nothing is lost when you are offline.</p>
+      <p className="muted">Changes to mail on the servers are queued here and sent as soon as the server can be reached, so nothing is lost when you are offline. Moves and deletions for an account that is not checked automatically wait until its mail is checked.</p>
       {ops.length === 0 && <p>Nothing waiting.</p>}
       <ul className="plain-list">
         {ops.map((o) => (

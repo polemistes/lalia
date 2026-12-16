@@ -42,12 +42,17 @@ pub use lalia_core::sync::{
 };
 pub use lalia_core::tags::{Tag, TagDeletion, TagInput, TagMark, UnknownKeyword};
 pub use lalia_core::vcard::{VcardParam, VcardProperty};
+pub use lalia_core::watch::{WatchStage, WatchState};
 pub use search::*;
 pub use types::*;
 
 use std::sync::Arc;
 
 use lalia_core::Core;
+
+/// How long `watch` waits for news before it answers that there is none.
+/// Short enough for any connection between the UI and here to stay open.
+const WATCH_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// Run blocking core work (disk, database) off the async executor.
 async fn blocking<T, F>(core: &Arc<Core>, f: F) -> Result<T, ApiError>
@@ -498,6 +503,23 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
                 })
                 .collect(),
         )),
+        Command::Watch { after } => {
+            core.start_watch();
+            let news = core.watch_news(after, WATCH_WAIT).await;
+            Ok(Response::Watch(WatchNews {
+                seq: news.seq,
+                outcomes: news
+                    .reports
+                    .into_iter()
+                    .map(|report| SyncOutcome {
+                        account_id: report.account_id.clone(),
+                        report: Some(report),
+                        error: None,
+                    })
+                    .collect(),
+            }))
+        }
+        Command::WatchStatus => Ok(Response::WatchStates(core.watch_states())),
         Command::ListFolders { account } => Ok(Response::Folders(
             blocking(core, move |c| c.list_folders(&account)).await?,
         )),
@@ -1050,6 +1072,30 @@ mod tests {
         assert_eq!(v["ok"]["data"].as_array().unwrap().len(), 0, "{v}");
         let v = run(serde_json::json!({"cmd": "sync_due", "args": {"startup": true}})).await;
         assert_eq!(v["ok"]["data"][0]["error"]["kind"], "network", "{v}");
+        // The watch over the servers: nothing is watched before it is asked
+        // for, and the first call says where its news begins.
+        let v = run(serde_json::json!({"cmd": "watch_status"})).await;
+        assert_eq!(v["ok"]["data"], serde_json::json!([]), "{v}");
+        let v = run(serde_json::json!({"cmd": "watch", "args": {}})).await;
+        assert_eq!(v["ok"]["type"], "watch", "{v}");
+        assert_eq!(
+            v["ok"]["data"],
+            serde_json::json!({"seq": 0, "outcomes": []})
+        );
+        // The account has never been synced, so its folders are not known
+        // and its watcher leaves the server alone.
+        let mut state = serde_json::Value::Null;
+        for _ in 0..200 {
+            state = run(serde_json::json!({"cmd": "watch_status"})).await["ok"]["data"].take();
+            if state[0]["stage"] == "resting" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            state,
+            serde_json::json!([{"account_id": id, "stage": "resting", "error": null}])
+        );
         let v = run(serde_json::json!({"cmd": "send", "args": {"draft": {
             "account": id, "to": [{"address": "you@example.net"}], "subject": "s", "text": "t"},
             "dry_run": true}}))

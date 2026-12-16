@@ -73,6 +73,11 @@ export interface Dovecot {
   password: string;
   /** New mail arrives: a message (headers and body as text) is put in a folder. */
   deliver: (message: string, folder?: string) => void;
+  /**
+   * Another program at the account, such as a phone: sets or clears flags
+   * on the Inbox mail with this subject, and says which flags it has then.
+   */
+  flags: (subject: string, change?: { add?: string[]; remove?: string[] }) => string[];
 }
 
 export interface Lalia {
@@ -124,7 +129,17 @@ export const test = base.extend<{ lalia: Lalia; fresh: boolean; organized: boole
         const r = spawnSync(lalia, ["dev", "imap-append", file, "--port", String(port), "--user", user, "--password", password, "--folder", folder], { encoding: "utf8" });
         if (r.status !== 0) throw new Error(`imap-append: ${r.stderr}`);
       };
-      return { port, user, password, deliver };
+      const flags = (subject: string, change: { add?: string[]; remove?: string[] } = {}) => {
+        const args = ["dev", "imap-flags", subject, "--port", String(port), "--user", user, "--password", password];
+        for (const f of change.add ?? []) args.push("--add", f);
+        for (const f of change.remove ?? []) args.push("--remove", f);
+        const r = spawnSync(lalia, args, { encoding: "utf8" });
+        if (r.status !== 0) throw new Error(`imap-flags: ${r.stderr}`);
+        const found = JSON.parse(r.stdout) as { uid: number; flags: string[] }[];
+        if (found.length !== 1) throw new Error(`imap-flags: ${found.length} messages with "${subject}" in the subject`);
+        return found[0].flags;
+      };
+      return { port, user, password, deliver, flags };
     };
     const smtp = async () => {
       const d = await startAndWait(lalia, ["dev", "smtp-sink"], /^press Ctrl-C/);

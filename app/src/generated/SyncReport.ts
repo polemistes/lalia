@@ -12,7 +12,13 @@ new_messages: number,
  * Server copies of messages that were already known (imported, or in
  * another folder).
  */
-linked: number, removed_locations: number, flag_updates: number, 
+linked: number, removed_locations: number, 
+/**
+ * Server copies whose flags or keywords, changed on the server, changed
+ * something here. A change that was made here and sent is not counted
+ * when the server shows it.
+ */
+flag_updates: number, 
 /**
  * Messages moved to the trash because they left the server.
  */

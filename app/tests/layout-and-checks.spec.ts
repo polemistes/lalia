@@ -214,15 +214,19 @@ async function account(l: Lalia, dv: Dovecot): Promise<string> {
   return a.id;
 }
 
-test("checking mail: new mail is fetched without asking and announced, unless its box or the account says no", async ({ page, lalia }) => {
+test("checking mail: new mail is here when it arrives and announced, unless its box or the account says no", async ({ page, lalia }) => {
   const dv = await lalia.dovecot(20);
   const id = await account(lalia, dv);
   await openApp(page, lalia);
 
-  // A filter made from a mail, for a new box that announces nothing.
+  // New mail is here when it arrives: nobody asks for it, and no check is
+  // due for ten minutes. The list shows it too.
   dv.deliver(mail("Shop News <news@shop.example>", "Offers this week"));
-  await page.getByRole("button", { name: "Check mail" }).click();
-  await expect(page.getByText("Mail checked: 1 new message")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("New mail from Shop News: Offers this week")).toBeVisible({ timeout: 30_000 });
+  await expect(rows(page).filter({ hasText: "Shop News" }).first()).toBeVisible();
+  await expect.poll(async () => (await lalia.api({ cmd: "watch_status" })).map((w: { stage: string }) => w.stage)).toEqual(["watching"]);
+
+  // A filter made from a mail, for a new box that announces nothing.
   await search(page, "from:news@shop.example");
   await rows(page).first().click();
   await page.getByRole("button", { name: "Filter from this mail…" }).click();
@@ -238,18 +242,27 @@ test("checking mail: new mail is fetched without asking and announced, unless it
   const shops = async () => (await lalia.api({ cmd: "list_boxes" })).find((b: any) => b.name === "Shops");
   expect((await shops()).notify).toBe(false);
 
-  // New mail arrives while the app is closed. When it opens, it checks
-  // the account by itself, announces the one and keeps quiet about the
-  // other, which is sorted all the same.
-  dv.deliver(mail("Anna Berg <anna@friends.example>", "Lunch on Friday"));
+  // More mail: the one is announced, the other, for the box that says
+  // no, is not, and is sorted all the same.
+  await search(page, "");
   dv.deliver(mail("Shop News <news@shop.example>", "More offers"));
-  await page.reload();
+  dv.deliver(mail("Anna Berg <anna@friends.example>", "Lunch on Friday"));
   await expect(page.getByText("New mail from Anna Berg: Lunch on Friday")).toBeVisible({ timeout: 30_000 });
   await expect(page.locator(".notice").filter({ hasText: "More offers" })).toHaveCount(0);
   await shot(page, "new-mail-notice");
   expect(await count(lalia, "box:Shops")).toBe(2);
   // The list shows it without being asked.
   await expect(rows(page).filter({ hasText: "Anna Berg" }).first()).toBeVisible();
+
+  // Mail that the server puts in another folder is not seen at once: the
+  // Inbox is what is watched. The next check finds it, and the app makes
+  // one by itself when it opens.
+  dv.deliver(mail("Dora Fisk <dora@friends.example>", "Filed by the server"), "Archive");
+  await page.waitForTimeout(1500);
+  expect(await count(lalia, "from:dora@friends.example")).toBe(0);
+  await page.reload();
+  await expect(page.getByText("New mail from Dora Fisk: Filed by the server")).toBeVisible({ timeout: 30_000 });
+  await expect(rows(page).filter({ hasText: "Dora Fisk" }).first()).toBeVisible();
 
   // The box's notification is turned on again.
   await page.getByRole("button", { name: "Edit box Shops" }).click();
@@ -282,14 +295,14 @@ test("checking mail: new mail is fetched without asking and announced, unless it
   expect([a.check_automatically, a.check_interval_minutes, a.notify_new_mail, a.has_password]).toEqual([true, 25, false, true]);
   await dlg.getByRole("button", { name: "Close dialog" }).click();
 
-  // No announcement now; the mail still comes in at the next start.
+  // No announcement now; the mail still comes in when it arrives.
+  await expect(page.locator(".notice").filter({ hasText: "New mail" })).toHaveCount(0);
   dv.deliver(mail("Bo Dahl <bo@friends.example>", "Quiet account"));
-  await page.reload();
   await expect.poll(() => count(lalia, "from:bo@friends.example"), { timeout: 30_000 }).toBe(1);
   await expect(rows(page).filter({ hasText: "Bo Dahl" }).first()).toBeVisible();
   await expect(page.locator(".notice").filter({ hasText: "New mail" })).toHaveCount(0);
 
-  // Not checked automatically: only when asked.
+  // Not checked automatically: only when asked. Nothing is watched.
   await menu(page, "Accounts…");
   await dlg.getByRole("button", { name: /tester@example\.org/ }).first().click();
   await auto.uncheck();
@@ -299,12 +312,57 @@ test("checking mail: new mail is fetched without asking and announced, unless it
   a = await lalia.api({ cmd: "get_account", args: { id } });
   expect(a.check_automatically).toBe(false);
   await dlg.getByRole("button", { name: "Close dialog" }).click();
+  await expect.poll(async () => (await lalia.api({ cmd: "watch_status" })).map((w: { stage: string }) => w.stage)).toEqual(["resting"]);
   dv.deliver(mail("Cleo Eng <cleo@friends.example>", "Only when asked"));
   await page.reload();
   await expect(page.locator(".sidebar [data-view=inbox]")).toBeVisible();
   expect(await lalia.api({ cmd: "sync_due", args: { startup: true } })).toEqual([]);
+  await page.waitForTimeout(1000);
   expect(await count(lalia, "from:cleo@friends.example")).toBe(0);
   await page.getByRole("button", { name: "Check mail" }).click();
   await expect(page.getByText("Mail checked: 1 new message")).toBeVisible({ timeout: 30_000 });
   expect(await count(lalia, "from:cleo@friends.example")).toBe(1);
+});
+
+test("read marks: mail read here is read on the server at once, and mail read elsewhere is read here", async ({ page, lalia }) => {
+  const dv = await lalia.dovecot(20);
+  await account(lalia, dv);
+  dv.deliver(mail("Anna Berg <anna@friends.example>", "Read me here"));
+  dv.deliver(mail("Bo Dahl <bo@friends.example>", "Read me on the phone"));
+  await openApp(page, lalia);
+  await expect.poll(() => count(lalia, "from:friends.example is:unread"), { timeout: 30_000 }).toBe(2);
+  const waiting = async () => (await lalia.api({ cmd: "list_pending_ops", args: {} })).length;
+
+  // The list of unread mail. Opening a message marks it read here, and on
+  // the server within a moment: no check is made, and none is due.
+  await page.locator(".sidebar [data-view=unread]").click();
+  const here = rows(page).filter({ hasText: "Read me here" });
+  const there = rows(page).filter({ hasText: "Read me on the phone" });
+  await expect(here).toHaveCount(1);
+  await expect(there.getByLabel("Unread")).toHaveCount(1);
+  expect(dv.flags("Read me here")).not.toContain("\\Seen");
+  await here.click();
+  await expect(page.locator(".reader")).toContainText("Read me here");
+  await expect.poll(() => dv.flags("Read me here"), { timeout: 15_000 }).toContain("\\Seen");
+  await expect.poll(waiting).toBe(0);
+  // Sending the mark does not load the list again: the message being read
+  // stays in the list of unread mail, shown as read.
+  await page.waitForTimeout(1000);
+  await expect(here).toHaveCount(1);
+  await expect(here.getByLabel("Unread")).toHaveCount(0);
+  await expect(page.locator(".notice")).toHaveCount(0);
+
+  // Flagged with the keyboard, and unread again: the server follows.
+  await page.keyboard.press("s");
+  await expect.poll(() => dv.flags("Read me here"), { timeout: 15_000 }).toContain("\\Flagged");
+  await page.keyboard.press("u");
+  await expect.poll(() => dv.flags("Read me here"), { timeout: 15_000 }).not.toContain("\\Seen");
+  await expect.poll(waiting).toBe(0);
+
+  // The other one is read on the phone: it is read here, and the list
+  // shows that without anybody asking.
+  expect(dv.flags("Read me on the phone", { add: ["\\Seen"] })).toContain("\\Seen");
+  await expect.poll(() => count(lalia, "subject:\"Read me on the phone\" is:read"), { timeout: 15_000 }).toBe(1);
+  await expect(there).toHaveCount(0);
+  await shot(page, "read-marks");
 });

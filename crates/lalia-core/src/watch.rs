@@ -22,7 +22,9 @@
 //!
 //! Between two IDLEs the watcher compares what SELECT says about the Inbox
 //! with what the last sync of it found, so mail that came while it was
-//! busy is not missed. IDLE is started again after a time without a word
+//! busy is not missed. After a connection was lost, the Inbox is synced
+//! whatever it looks like: flags may have changed, which SELECT does not
+//! show. IDLE is started again after a time without a word
 //! from the server, at least every 25 minutes, and when the clock shows
 //! that the machine has slept: a connection that died without a sound is
 //! found that way. A connection that failed is opened again after a wait
@@ -400,10 +402,13 @@ impl Core {
 
     /// One connection's worth of watching: send what waits, then watch the
     /// Inbox, until there is nothing to do on the server, the account
-    /// changes, or the connection fails.
+    /// changes, or the connection fails. With `resync` the Inbox is synced
+    /// first whatever it looks like: the connection before this one was
+    /// lost, and flags may have changed with nobody watching.
     async fn watch_connected(
         &self,
         first: &Account,
+        resync: bool,
         t: &WatchTimings,
         changes: &mut watch::Receiver<u64>,
         stop: &mut watch::Receiver<bool>,
@@ -418,8 +423,9 @@ impl Core {
         }
         // The Inbox as the last sync of it on this connection found it.
         let mut mark: Option<FolderMark> = None;
-        // The server has said that the Inbox changed.
-        let mut dirty = false;
+        // The Inbox is to be synced: the server has said that it changed,
+        // or it could not say.
+        let mut dirty = resync;
         let end = loop {
             if *stop.borrow() {
                 break End::Stop;
@@ -628,6 +634,8 @@ async fn watch_account(
     let mut changes = core.watch.changes.subscribe();
     let mut retry = t.retry;
     let mut without_idle: Option<i64> = None;
+    // The last connection failed.
+    let mut lost = false;
     'account: loop {
         // Until the server is needed, no connection.
         let account = loop {
@@ -658,12 +666,25 @@ async fn watch_account(
             }
         };
         let since = Instant::now();
-        match core
-            .watch_connected(&account, &t, &mut changes, &mut stop, &mut without_idle)
-            .await
-        {
+        let ended = core
+            .watch_connected(
+                &account,
+                lost,
+                &t,
+                &mut changes,
+                &mut stop,
+                &mut without_idle,
+            )
+            .await;
+        lost = ended.is_err();
+        match ended {
             Ok(End::Stop) => break,
-            Ok(End::Rest) => retry = t.retry,
+            Ok(End::Rest) => {
+                retry = t.retry;
+                // Whatever makes the server needed again, not at once:
+                // connections are never opened one upon the other.
+                tokio::time::sleep(t.settle).await;
+            }
             Err(e) => {
                 if since.elapsed() >= t.held {
                     retry = t.retry;

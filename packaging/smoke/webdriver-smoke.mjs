@@ -4,7 +4,8 @@
 // Smoke test of a built Lalia app through WebDriver (PLAN.md section 8,
 // M4): the app starts, shows its window, and lists the mail of a data
 // directory filled from a generated mailbox. An address is hidden with the
-// pointer, which its list's scrollbar must not be in the way of.
+// pointer, which its list's scrollbar must not be in the way of, and the
+// watch over the servers answers when asked for its news.
 //
 //   node packaging/smoke/webdriver-smoke.mjs APP [LALIA_CLI] [SCREENSHOT.png]
 //
@@ -150,6 +151,15 @@ try {
     await wd("POST", `/session/${session}/actions`, { actions: [{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: press }] });
     await until("the address to be hidden by its button", async () => (await addresses()) === before - 1, 10_000);
   }
+  // The watch over the servers is started in the app's own runtime by the
+  // first who asks for its news, and says at once where the news begins.
+  // There is no account, so no server is asked anything.
+  const answer = await wd("POST", `/session/${session}/execute/async`, {
+    script: `const done = arguments[arguments.length - 1];
+      window.__TAURI_INTERNALS__.invoke("dispatch", { json: JSON.stringify({ cmd: "watch", args: {} }) }).then(done, (e) => done(JSON.stringify({ err: String(e) })));`,
+    args: [],
+  });
+  if (JSON.parse(answer).ok?.type !== "watch") throw new Error(`the watch did not answer: ${answer}`);
   if (shot) writeFileSync(shot, Buffer.from(await wd("GET", `/session/${session}/screenshot`), "base64"));
   console.log(`smoke test passed: the app started, showed its window and ${want}`);
 } catch (e) {

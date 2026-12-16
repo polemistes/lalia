@@ -124,6 +124,8 @@ if r.get("status") != want:
     problems.append(f"list shows {r.get('status')!r}, expected {want!r}")
 if r.get("opened") is not True:
     problems.append("no message opened")
+if r.get("watch") is not True:
+    problems.append("the watch over the servers did not answer")
 if r.get("keyring") is not True:
     problems.append("the keystore did not keep the password")
 for p in problems:

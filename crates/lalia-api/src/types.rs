@@ -25,6 +25,7 @@ use lalia_core::send::{Draft, ReplyKind, SendReport};
 use lalia_core::settings::Settings;
 use lalia_core::sync::{Folder, MoveReport, PendingOp, SyncReport};
 use lalia_core::tags::{Tag, TagDeletion, TagInput, UnknownKeyword};
+use lalia_core::watch::WatchState;
 
 /// A request to the core. Wire format: `{"cmd": "<name>", "args": {...}}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -400,6 +401,19 @@ pub enum Command {
         #[serde(default)]
         startup: bool,
     },
+    /// Watch the servers (new mail when it arrives, changes sent when they
+    /// are made) and wait for news: the reports of what the watchers did
+    /// after report number `after`. Waits up to 25 seconds for one to come.
+    /// Without `after` it answers at once, with the number to ask from.
+    /// The first call starts the watch; it runs as long as the program.
+    Watch {
+        #[serde(default)]
+        #[ts(optional, type = "number")]
+        after: Option<u64>,
+    },
+    /// What the watcher of each account is doing. Empty before the first
+    /// `watch`.
+    WatchStatus,
     ListFolders {
         account: String,
     },
@@ -498,6 +512,17 @@ pub struct SyncOutcome {
     pub error: Option<ApiError>,
 }
 
+/// What the watchers of the servers have done since they were last asked.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WatchNews {
+    /// The number of the newest report there is: ask for the news after it.
+    #[ts(type = "number")]
+    pub seq: u64,
+    /// One for each time a watcher changed something, oldest first.
+    pub outcomes: Vec<SyncOutcome>,
+}
+
 fn default_limit() -> u64 {
     200
 }
@@ -564,6 +589,8 @@ pub enum Response {
     Account(Account),
     AccountRemoval(AccountRemoval),
     Sync(Vec<SyncOutcome>),
+    Watch(WatchNews),
+    WatchStates(Vec<WatchState>),
     Folders(Vec<Folder>),
     DeviceSyncStatus(DeviceSyncStatus),
     DeviceSync(DeviceSyncReport),

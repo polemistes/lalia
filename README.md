@@ -7,12 +7,13 @@ An email client built for organizing, sorting and filtering large amounts of mai
 - An inbox that is a view: what is in no box yet, and what you want there until it is read
 - "Show only": narrow anything to a place, accounts, people or tags
 - Mail on the server and mail kept on your device, searchable together
+- New mail when it arrives, and what you read here marked as read on the server at once, so your phone does not announce it again
 - Views that combine a search, grouping, sorting and layout
 - An attachment browser with thumbnails and a viewer
 - Duplicate detection, bulk archive and purge with preview and undo
 - Import from mbox and Maildir
 
-**Status:** the core is built and tested (milestone M1): import, search and views, boxes, filters and tags, duplicates, bulk actions with undo, attachments, the address book, two-way IMAP sync and sending all work from the command line (`lalia --help`). The desktop app is built too (M2), with every one of the fifteen workflows in [PLAN.md](PLAN.md) tested in a browser by Playwright. It stays fast with 200,000 messages (M3): they import in two to three minutes, and every list and search answers in about 0.3 seconds or less. Boxes, filters and tags in a new left pane, with mail narrowed by place, account, person and tag, are the latest addition (M8). Linux packages are built too (M4): an Arch package from this repository, and deb, rpm and AppImage from the `build` workflow on GitHub. Nothing is published as a release yet.
+**Status:** the core is built and tested (milestone M1): import, search and views, boxes, filters and tags, duplicates, bulk actions with undo, attachments, the address book, two-way IMAP sync and sending all work from the command line (`lalia --help`). The desktop app is built too (M2), with every one of the fifteen workflows in [PLAN.md](PLAN.md) tested in a browser by Playwright. It stays fast with 200,000 messages (M3): they import in two to three minutes, and every list and search answers in about 0.3 seconds or less. Boxes, filters and tags in a new left pane, with mail narrowed by place, account, person and tag, are the latest addition (M8). The app now also watches the servers while it is open: new mail comes through IMAP IDLE instead of waiting for the next check, and read marks, flags and tags are sent as they are set. Linux packages are built too (M4): an Arch package from this repository, and deb, rpm and AppImage from the `build` workflow on GitHub. Nothing is published as a release yet.
 
 ## Running from source
 

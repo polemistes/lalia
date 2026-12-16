@@ -110,6 +110,18 @@ enum Cmd {
         #[arg(long)]
         due: bool,
     },
+    /// Do what the app does while it is open: check the accounts when they
+    /// are due, watch the servers so that new mail is here when it arrives
+    /// (IMAP IDLE), and send changes made in this data directory by this
+    /// program as they are made. Prints one line of JSON for every check
+    /// (`check`), for every report of a watcher (`watch`) and whenever a
+    /// watcher starts doing something else (`state`). Runs until
+    /// interrupted.
+    Watch {
+        /// Stop after this many seconds.
+        #[arg(long = "for", value_name = "SECONDS")]
+        seconds: Option<u64>,
+    },
     /// List an account's folders.
     Folders { account: String },
     /// Server changes waiting to be sent: list, retry failed, cancel.
@@ -846,6 +858,70 @@ fn print_json<T: serde::Serialize>(v: &T) -> Result<()> {
     Ok(())
 }
 
+/// `lalia watch`: the checks at intervals and the watch over the servers,
+/// as lines of JSON, until interrupted or for `limit`.
+async fn watch(core: &Arc<Core>, limit: Option<std::time::Duration>) -> Result<()> {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    // How often the core is asked whether a check is due, as in the app.
+    const DUE_EVERY: Duration = Duration::from_secs(30);
+    let line = |v: serde_json::Value| -> Result<()> {
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{v}")?;
+        // Whoever reads the lines gets each one when it is written.
+        out.flush()?;
+        Ok(())
+    };
+    let outcomes =
+        |r: Response| -> Result<serde_json::Value> { Ok(serde_json::to_value(&r)?["data"].take()) };
+    let end = limit.map(|d| Instant::now() + d);
+    let over = |extra: Duration| end.is_some_and(|e| Instant::now() + extra >= e);
+    let interrupted = tokio::signal::ctrl_c();
+    tokio::pin!(interrupted);
+    // The first call starts the watch and says where its news begins.
+    let Response::Watch(start) = dispatch(core, Command::Watch { after: None }).await? else {
+        bail!("unexpected answer to watch");
+    };
+    let mut after = start.seq;
+    let mut states = Vec::new();
+    let mut startup = true;
+    let mut due_at = Instant::now();
+    loop {
+        if Instant::now() >= due_at {
+            let checked = tokio::select! {
+                r = dispatch(core, Command::SyncDue { startup }) => r?,
+                _ = &mut interrupted => break,
+            };
+            startup = false;
+            due_at = Instant::now() + DUE_EVERY;
+            let checked = outcomes(checked)?;
+            if checked.as_array().is_some_and(|a| !a.is_empty()) {
+                line(serde_json::json!({"check": checked}))?;
+            }
+        }
+        let now = core.watch_states();
+        if now != states {
+            for s in now.iter().filter(|s| !states.contains(s)) {
+                line(serde_json::json!({"state": s}))?;
+            }
+            states = now;
+        }
+        if over(Duration::ZERO) {
+            break;
+        }
+        let news = tokio::select! {
+            n = core.watch_news(Some(after), Duration::from_millis(250)) => n,
+            _ = &mut interrupted => break,
+        };
+        after = news.seq;
+        for report in news.reports {
+            line(serde_json::json!({"watch": report}))?;
+        }
+    }
+    core.stop_watch().await;
+    Ok(())
+}
+
 async fn run(cli: Cli) -> Result<()> {
     match cli.cmd {
         Cmd::Ping => {
@@ -1144,6 +1220,10 @@ async fn run(cli: Cli) -> Result<()> {
             if failed {
                 bail!("sync failed for at least one account");
             }
+        }
+        Cmd::Watch { seconds } => {
+            let core = open_core(cli.data_dir)?;
+            watch(&core, seconds.map(std::time::Duration::from_secs)).await?;
         }
         Cmd::Folders { account } => {
             let core = open_core(cli.data_dir)?;
