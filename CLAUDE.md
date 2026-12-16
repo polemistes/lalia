@@ -5,7 +5,7 @@ Lalia is an email client for organizing, sorting and filtering mail, with a good
 ## Start here
 
 - [PLAN.md](PLAN.md) is the source of truth: architecture, data model, milestones and the status checklist in its last section.
-- To resume work, read the status checklist and `git log`, then continue with the first unfinished milestone.
+- To resume work, read the status checklist and `git log`, then continue with the first unfinished milestone that is not marked as postponed by the owner.
 - Tick the checklist in PLAN.md in the same commit that completes a milestone. If the plan has to change, change PLAN.md first, then the code.
 
 ## How to work
