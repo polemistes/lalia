@@ -70,6 +70,25 @@ impl Db {
         Ok(())
     }
 
+    /// Call `f` whenever a row of one of `tables` is added, changed or
+    /// removed, from any code path. It is called while the change is being
+    /// made, with the connection in use: it must be quick and must not
+    /// touch the database. Whoever it wakes gets the connection only when
+    /// the transaction is over.
+    pub fn on_change(
+        &self,
+        tables: &'static [&'static str],
+        f: impl Fn() + Send + 'static,
+    ) -> Result<()> {
+        let hook = move |_: rusqlite::hooks::Action, _: &str, table: &str, _: i64| {
+            if tables.contains(&table) {
+                f();
+            }
+        };
+        self.conn().update_hook(Some(hook))?;
+        Ok(())
+    }
+
     pub fn conn(&self) -> MutexGuard<'_, Connection> {
         // A panic while holding the lock leaves SQLite itself consistent
         // (open transactions roll back), so a poisoned lock is safe to reuse.

@@ -3,8 +3,9 @@
 
 //! A TCP proxy on 127.0.0.1 that can refuse connections or cut them after a
 //! number of bytes, to test offline queues and interrupted transfers. It
-//! also remembers the lines a client sends, to count IMAP commands, and can
-//! make a server look like one that does not take new keywords.
+//! also remembers the lines a client sends, to count IMAP commands, can make
+//! a server look like one that does not take new keywords, and can cut the
+//! connections that are open, like a network that goes away.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -31,6 +32,12 @@ struct Watch {
     sent: Arc<Mutex<Vec<String>>>,
     /// Take `\*` out of PERMANENTFLAGS.
     no_new_keywords: Arc<AtomicBool>,
+    /// Take IDLE out of what the server says it can do.
+    no_idle: Arc<AtomicBool>,
+    /// Told when the open connections are to be cut.
+    cut_now: Arc<tokio::sync::Notify>,
+    /// Connections open now.
+    open: Arc<AtomicUsize>,
 }
 
 pub struct FlakyProxy {
@@ -96,6 +103,11 @@ impl FlakyProxy {
         self.watch.no_new_keywords.store(refuse, Ordering::SeqCst);
     }
 
+    /// Make the server look like one without IDLE.
+    pub fn hide_idle(&self, hide: bool) {
+        self.watch.no_idle.store(hide, Ordering::SeqCst);
+    }
+
     /// The lines clients have sent since the last call, for counting
     /// commands.
     pub fn take_sent(&self) -> Vec<String> {
@@ -110,6 +122,16 @@ impl FlakyProxy {
     /// Connections cut so far.
     pub fn cuts(&self) -> usize {
         self.cuts.load(Ordering::SeqCst)
+    }
+
+    /// Cut every connection that is open now.
+    pub fn cut_open(&self) {
+        self.watch.cut_now.notify_waiters();
+    }
+
+    /// Connections open now.
+    pub fn open(&self) -> usize {
+        self.watch.open.load(Ordering::SeqCst)
     }
 }
 
@@ -127,6 +149,17 @@ async fn relay(
     watch: Watch,
 ) -> std::io::Result<()> {
     let server = TcpStream::connect(("127.0.0.1", target_port)).await?;
+    // Counted as open until this function is left, however that happens.
+    struct Open(Arc<AtomicUsize>);
+    impl Drop for Open {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    watch.open.fetch_add(1, Ordering::SeqCst);
+    let _open = Open(watch.open.clone());
+    let cut_now = watch.cut_now.clone();
+    let cut_now = cut_now.notified();
     let (mut cr, mut cw) = client.into_split();
     let (mut sr, mut sw) = server.into_split();
     let budget = Arc::new(Mutex::new(limit));
@@ -163,10 +196,11 @@ async fn relay(
         }
     };
     let b2 = budget.clone();
-    let rewrite = watch.no_new_keywords.load(Ordering::SeqCst);
+    let no_keywords = watch.no_new_keywords.load(Ordering::SeqCst);
+    let no_idle = watch.no_idle.load(Ordering::SeqCst);
     let down = async move {
         let mut buf = vec![0u8; 16 * 1024];
-        if rewrite {
+        if no_keywords || no_idle {
             // Whole lines, so that the one to change is never split.
             let mut lines = tokio::io::BufReader::new(sr);
             let mut line = Vec::new();
@@ -175,8 +209,12 @@ async fn relay(
                 if lines.read_until(b'\n', &mut line).await? == 0 {
                     return Ok(false);
                 }
-                if line.starts_with(b"* OK [PERMANENTFLAGS") {
+                if no_keywords && line.starts_with(b"* OK [PERMANENTFLAGS") {
                     let text = String::from_utf8_lossy(&line).replace(" \\*)", ")");
+                    line = text.into_bytes();
+                }
+                if no_idle && line.starts_with(b"* CAPABILITY") {
+                    let text = String::from_utf8_lossy(&line).replace(" IDLE", "");
                     line = text.into_bytes();
                 }
                 cw.write_all(&line).await?;
@@ -199,6 +237,7 @@ async fn relay(
     let cut = tokio::select! {
         r = up => r.unwrap_or(false),
         r = down => r.unwrap_or(false),
+        _ = cut_now => true,
     };
     if cut {
         cuts.fetch_add(1, Ordering::SeqCst);

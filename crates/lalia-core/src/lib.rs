@@ -33,6 +33,7 @@ pub mod tags;
 pub mod time;
 pub mod vcard;
 pub mod views;
+pub mod watch;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -48,6 +49,8 @@ pub struct Core {
     faults: Mutex<sync::Faults>,
     /// Held by the sync that is running: syncs take turns.
     sync_turn: tokio::sync::Mutex<()>,
+    /// The watchers of the servers, when they run.
+    watch: watch::Watch,
 }
 
 /// Counts that describe the state of a data directory.
@@ -79,6 +82,10 @@ impl Core {
             .map_err(|e| Error::io(format!("create data directory {}", data_dir.display()), e))?;
         let db = db::Db::open(&data_dir.join("lalia.db"))?;
         let store = store::Store::open(data_dir.join("messages"))?;
+        // A change queued for a server, or an account that changes, wakes
+        // the watchers.
+        let watch = watch::Watch::new();
+        db.on_change(&["pending_ops", "accounts"], watch.waker())?;
         let core = Self {
             data_dir,
             db,
@@ -86,6 +93,7 @@ impl Core {
             secrets,
             faults: Mutex::new(sync::Faults::default()),
             sync_turn: tokio::sync::Mutex::new(()),
+            watch,
         };
         core.ensure_builtin_views()?;
         core.ensure_junk_box()?;

@@ -32,6 +32,10 @@
 //! [`Core::sync_due`]), so that an automatic check and one asked for by
 //! hand never work on the same account at once.
 //!
+//! A sync can also cover the Inbox alone, on a connection that is already
+//! open ([`Core::sync_on`]): that is what the watcher does when the server
+//! says the Inbox has changed (see [`crate::watch`]).
+//!
 //! Every server change is a row in `pending_ops`, so it survives restarts
 //! and is replayed when the server can be reached. A deletion is carried
 //! out only after the local kept copy has been verified against its hash.
@@ -98,6 +102,9 @@ pub struct SyncReport {
     /// another folder).
     pub linked: u64,
     pub removed_locations: u64,
+    /// Server copies whose flags or keywords, changed on the server, changed
+    /// something here. A change that was made here and sent is not counted
+    /// when the server shows it.
     pub flag_updates: u64,
     /// Messages moved to the trash because they left the server.
     pub trashed: u64,
@@ -145,6 +152,46 @@ struct Arrived {
     announce: Vec<i64>,
     /// Known messages that came to or left a folder.
     moved: Vec<i64>,
+}
+
+/// How much of an account a sync covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cover {
+    /// Every folder: a check.
+    All,
+    /// The Inbox alone. The other folders follow only when mail left the
+    /// Inbox or mail known from elsewhere came into it: it may have been
+    /// moved by another program, and must be found where it is now before
+    /// anything is taken for deleted.
+    Inbox,
+}
+
+/// What a SELECT says about the content of a folder. The same at two
+/// SELECTs: no mail has come or gone between them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FolderMark {
+    pub uid_validity: Option<u32>,
+    pub uid_next: Option<u32>,
+    pub exists: u32,
+}
+
+impl FolderMark {
+    pub(crate) fn of(mb: &Mailbox) -> Self {
+        FolderMark {
+            uid_validity: mb.uid_validity,
+            uid_next: mb.uid_next,
+            exists: mb.exists,
+        }
+    }
+}
+
+/// The result of [`Core::sync_on`].
+pub(crate) struct Synced {
+    pub report: SyncReport,
+    /// The Inbox as this sync found it, when it synced it.
+    pub inbox: Option<FolderMark>,
+    /// Every folder was covered.
+    pub full: bool,
 }
 
 /// Folders whose new mail is never announced: sent mail, drafts, trash and
@@ -341,19 +388,27 @@ fn role_of(path: &str, attrs: &[NameAttribute<'_>]) -> Option<&'static str> {
     })
 }
 
-/// Read, flagged, answered and draft, as on a server copy.
-fn apply_server_flags(conn: &Connection, message: i64, sf: &ServerFlags) -> Result<()> {
-    conn.prepare_cached(
-        "UPDATE messages SET is_read = ?2, is_flagged = ?3, is_answered = ?4, is_draft = ?5 WHERE id = ?1",
-    )?
-    .execute(params![
-        message,
-        sf.flags.seen,
-        sf.flags.flagged,
-        sf.flags.answered,
-        sf.flags.draft
-    ])?;
-    Ok(())
+/// Read, flagged, answered and draft, as on a server copy. Answers whether
+/// that changed the message.
+fn apply_server_flags(conn: &Connection, message: i64, sf: &ServerFlags) -> Result<bool> {
+    let n = conn
+        .prepare_cached(
+            "UPDATE messages SET is_read = ?2, is_flagged = ?3, is_answered = ?4, is_draft = ?5
+             WHERE id = ?1 AND (is_read != ?2 OR is_flagged != ?3 OR is_answered != ?4 OR is_draft != ?5)",
+        )?
+        .execute(params![
+            message,
+            sf.flags.seen,
+            sf.flags.flagged,
+            sf.flags.answered,
+            sf.flags.draft
+        ])?;
+    Ok(n > 0)
+}
+
+/// The keywords in the flags of a server copy as last seen.
+fn keywords_in(flags: &str) -> impl Iterator<Item = &str> {
+    flags.split(' ').filter(|k| !k.is_empty() && is_keyword(k))
 }
 
 /// Whether a flag is a keyword rather than one of IMAP's own flags.
@@ -395,10 +450,7 @@ fn note_keywords(
     added: &mut KeywordChanges,
     removed: &mut KeywordChanges,
 ) {
-    let had: Vec<&str> = before
-        .split(' ')
-        .filter(|k| !k.is_empty() && is_keyword(k))
-        .collect();
+    let had: Vec<&str> = keywords_in(before).collect();
     let waiting = |k: &str| queued.contains(&(message, k.to_ascii_lowercase()));
     for k in &now.keywords {
         if !had.iter().any(|h| h.eq_ignore_ascii_case(k)) && !waiting(k) {
@@ -539,15 +591,27 @@ async fn uid_expunge(session: &mut Session, uids: &[u32]) -> Result<()> {
     Ok(())
 }
 
-async fn select(session: &mut Session, path: &str) -> Result<Mailbox> {
+pub(crate) async fn select(session: &mut Session, path: &str) -> Result<Mailbox> {
     cmd("SELECT", session.select(mutf7::encode(path))).await
 }
 
 /// Server abilities that change how commands are sent.
 #[derive(Debug, Clone, Copy, Default)]
-struct Caps {
+pub(crate) struct Caps {
     uidplus: bool,
     mv: bool,
+    /// The server can say when a folder changes (RFC 2177).
+    pub idle: bool,
+}
+
+/// Ask the server what it can do.
+pub(crate) async fn caps(session: &mut Session) -> Result<Caps> {
+    let caps = cmd("CAPABILITY", session.capabilities()).await?;
+    Ok(Caps {
+        uidplus: caps.has_str("UIDPLUS"),
+        mv: caps.has_str("MOVE"),
+        idle: caps.has_str("IDLE"),
+    })
 }
 
 impl Core {
@@ -705,43 +769,160 @@ impl Core {
         let r = self.sync_account_inner(id).await;
         // Also after a failure: a server that is down is asked again at
         // the account's next turn, not at once.
+        self.checked(id)?;
+        r
+    }
+
+    /// Note that the account has been checked now.
+    pub(crate) fn checked(&self, id: &str) -> Result<()> {
         self.db().conn().execute(
             "UPDATE accounts SET last_check = ?2 WHERE id = ?1",
             params![id, crate::time::now()],
         )?;
-        r
+        Ok(())
     }
 
     async fn sync_account_inner(&self, id: &str) -> Result<SyncReport> {
         let account = self.get_account(id)?;
         let mut session = self.open_session(&account).await?;
-        let caps = cmd("CAPABILITY", session.capabilities()).await?;
-        let caps = Caps {
-            uidplus: caps.has_str("UIDPLUS"),
-            mv: caps.has_str("MOVE"),
-        };
+        let caps = caps(&mut session).await?;
+        let synced = self
+            .sync_on(&mut session, &account, caps, Cover::All)
+            .await?;
+        let _ = cmd("LOGOUT", session.logout()).await;
+        Ok(synced.report)
+    }
+
+    /// The Inbox of an account, once its folders are known: id and path.
+    pub(crate) fn inbox_of(&self, account: &str) -> Result<Option<(i64, String)>> {
+        Ok(self
+            .db()
+            .conn()
+            .query_row(
+                "SELECT id, path FROM folders
+                 WHERE account_id = ?1 AND role = 'inbox' AND selectable = 1 ORDER BY id LIMIT 1",
+                [account],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// A folder as the last sync of it left it here, to compare with what a
+    /// SELECT says now.
+    pub(crate) fn known_mark(&self, folder_id: i64) -> Result<Option<FolderMark>> {
+        Ok(self
+            .db()
+            .conn()
+            .query_row(
+                "SELECT uidvalidity, uidnext, (SELECT count(*) FROM locations WHERE folder_id = folders.id)
+                 FROM folders WHERE id = ?1 AND last_sync IS NOT NULL",
+                [folder_id],
+                |r| {
+                    Ok(FolderMark {
+                        uid_validity: r.get::<_, Option<i64>>(0)?.map(|n| n as u32),
+                        uid_next: r.get::<_, Option<i64>>(1)?.map(|n| n as u32),
+                        exists: r.get::<_, i64>(2)? as u32,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Whether flag changes, and whether other changes, wait to be sent to
+    /// the account's server.
+    pub(crate) fn queued(&self, account: &str) -> Result<(bool, bool)> {
+        Ok(self.db().conn().query_row(
+            "SELECT coalesce(max(kind = 'flag'), 0), coalesce(max(kind != 'flag'), 0)
+             FROM pending_ops WHERE account_id = ?1 AND state IN ('queued', 'running')",
+            [account],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
+    /// Send the queued flag changes on an open connection. The caller
+    /// holds the turn.
+    pub(crate) async fn send_flags(
+        &self,
+        session: &mut Session,
+        account: &Account,
+        caps: Caps,
+    ) -> Result<SyncReport> {
         let mut report = SyncReport {
             account_id: account.id.clone(),
             ..Default::default()
         };
-        self.replay(&mut session, &account, caps, false, &mut report)
+        self.replay(session, account, caps, true, &mut report)
             .await?;
-        let folders = self
-            .refresh_folders(&mut session, &account, &mut report)
-            .await?;
+        Ok(report)
+    }
+
+    /// A sync on an open connection: replay queued changes, then bring the
+    /// folders it covers up to date. The caller holds the turn.
+    pub(crate) async fn sync_on(
+        &self,
+        session: &mut Session,
+        account: &Account,
+        caps: Caps,
+        cover: Cover,
+    ) -> Result<Synced> {
+        let mut report = SyncReport {
+            account_id: account.id.clone(),
+            ..Default::default()
+        };
         let mut arrived = Arrived::default();
-        for (folder_id, path) in folders {
-            match self
-                .sync_folder(&mut session, folder_id, &path, &mut report, &mut arrived)
-                .await
-            {
-                Ok(()) => {}
-                Err(e) if e.kind == ErrorKind::Network => return Err(e),
-                Err(e) => report.folder_errors.push(FolderError {
-                    folder: path,
-                    kind: e.kind.to_string(),
-                    message: e.message,
-                }),
+        let mut inbox = None;
+        let mut full = cover == Cover::All;
+        // The folder that is already done when the others follow.
+        let mut done = None;
+        if !full {
+            match self.inbox_of(&account.id)? {
+                Some((folder_id, path)) => {
+                    // Only flag changes: a move needs the sync of the folder
+                    // it goes to.
+                    self.replay(session, account, caps, true, &mut report)
+                        .await?;
+                    match self
+                        .sync_folder(session, folder_id, &path, &mut report, &mut arrived)
+                        .await
+                    {
+                        Ok(mark) => {
+                            inbox = Some(mark);
+                            done = Some(folder_id);
+                            full = report.removed_locations > 0 || report.linked > 0;
+                        }
+                        Err(e) if e.kind == ErrorKind::Network => return Err(e),
+                        // The check of every folder says what is wrong.
+                        Err(_) => full = true,
+                    }
+                }
+                // Not synced yet: the folders are not known.
+                None => full = true,
+            }
+        }
+        if full {
+            self.replay(session, account, caps, false, &mut report)
+                .await?;
+            let folders = self.refresh_folders(session, account, &mut report).await?;
+            for (folder_id, path) in folders {
+                if done == Some(folder_id) {
+                    continue;
+                }
+                match self
+                    .sync_folder(session, folder_id, &path, &mut report, &mut arrived)
+                    .await
+                {
+                    Ok(mark) => {
+                        if path.eq_ignore_ascii_case("INBOX") {
+                            inbox = Some(mark);
+                        }
+                    }
+                    Err(e) if e.kind == ErrorKind::Network => return Err(e),
+                    Err(e) => report.folder_errors.push(FolderError {
+                        folder: path,
+                        kind: e.kind.to_string(),
+                        message: e.message,
+                    }),
+                }
             }
         }
         {
@@ -753,16 +934,16 @@ impl Core {
         // What filters did to the new mail (its tags) goes to the server
         // now rather than at the next sync. Only flag changes: moves need a
         // folder sync after them.
-        self.replay(&mut session, &account, caps, true, &mut report)
+        self.replay(session, account, caps, true, &mut report)
             .await?;
-        if self.device_sync_status()?.account.as_deref() == Some(account.id.as_str()) {
-            match self.device_sync_on(&mut session).await {
-                Ok(r) => report.device_sync = Some(r),
-                Err(e) => report.device_sync_error = Some(e.to_string()),
+        if full {
+            if self.device_sync_status()?.account.as_deref() == Some(account.id.as_str()) {
+                match self.device_sync_on(session).await {
+                    Ok(r) => report.device_sync = Some(r),
+                    Err(e) => report.device_sync_error = Some(e.to_string()),
+                }
             }
-        }
-        let _ = cmd("LOGOUT", session.logout()).await;
-        {
+            // Only now is it known that mail in no folder is on no server.
             let conn = self.db().conn();
             report.trashed += trash_orphans(&conn)?;
             conn.execute(
@@ -776,7 +957,11 @@ impl Core {
         if account.notify_new_mail {
             report.new_mail = self.new_mail(&arrived.announce)?;
         }
-        Ok(report)
+        Ok(Synced {
+            report,
+            inbox,
+            full,
+        })
     }
 
     /// Which of the messages a sync brought in are worth announcing: the
@@ -903,7 +1088,7 @@ impl Core {
         path: &str,
         report: &mut SyncReport,
         arrived: &mut Arrived,
-    ) -> Result<()> {
+    ) -> Result<FolderMark> {
         let mb = select(session, path).await?;
         let uidvalidity = mb.uid_validity.map(i64::from);
         // A server that does not say which flags can be kept keeps them all.
@@ -973,14 +1158,17 @@ impl Core {
                     Some((sf, _)) => {
                         let text = sf.text();
                         if flags.as_deref() != Some(text.as_str()) {
-                            apply_server_flags(&tx, *message, sf)?;
                             let before = flags.as_deref().unwrap_or_default();
+                            // A change made here and sent shows on the
+                            // server now, and changes nothing here.
+                            let changed = apply_server_flags(&tx, *message, sf)?
+                                || !keywords_in(before).eq(sf.keywords.iter().map(String::as_str));
                             note_keywords(*message, before, sf, &queued, &mut added, &mut removed);
                             tx.prepare_cached(
                                 "UPDATE locations SET flags = ?3 WHERE folder_id = ?1 AND uid = ?2",
                             )?
                             .execute(params![folder_id, uid, text])?;
-                            report.flag_updates += 1;
+                            report.flag_updates += u64::from(changed);
                         }
                     }
                 }
@@ -1019,7 +1207,7 @@ impl Core {
             "UPDATE folders SET uidnext = ?2, last_sync = ?3 WHERE id = ?1",
             params![folder_id, mb.uid_next.map(i64::from), crate::time::now()],
         )?;
-        Ok(())
+        Ok(FolderMark::of(&mb))
     }
 
     /// Download messages and add them. Returns those not known before, and

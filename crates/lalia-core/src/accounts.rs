@@ -391,15 +391,22 @@ impl Core {
             .map(normalize_pin)
             .transpose()?;
         let now = crate::time::now();
-        let id = {
+        let id = match &input.id {
+            Some(id) => {
+                load_account(&self.db().conn(), id)?;
+                id.clone()
+            }
+            None => uuid::Uuid::new_v4().to_string(),
+        };
+        // The password first: whoever sees the account change (the watcher
+        // of its server) must find the new password, not the old one.
+        match input.password.as_deref() {
+            Some("") => self.secrets().delete(&password_key(&id))?,
+            Some(p) => self.secrets().set(&password_key(&id), p)?,
+            None => {}
+        }
+        {
             let conn = self.db().conn();
-            let id = match &input.id {
-                Some(id) => {
-                    load_account(&conn, id)?;
-                    id.clone()
-                }
-                None => uuid::Uuid::new_v4().to_string(),
-            };
             let host = |s: &Option<ServerSettings>| s.as_ref().map(|s| s.host.clone());
             let port = |s: &Option<ServerSettings>| s.as_ref().map(|s| i64::from(s.port));
             let sec = |s: &Option<ServerSettings>| {
@@ -420,7 +427,9 @@ impl Core {
                      imap_security = excluded.imap_security, smtp_host = excluded.smtp_host,
                      smtp_port = excluded.smtp_port, smtp_security = excluded.smtp_security,
                      username = excluded.username, auth_method = excluded.auth_method,
-                     tls_pin = excluded.tls_pin, updated_at = excluded.updated_at,
+                     tls_pin = excluded.tls_pin,
+                     -- Never the same twice, so that a change is seen as one.
+                     updated_at = max(excluded.updated_at, accounts.updated_at + 1),
                      check_automatically = excluded.check_automatically,
                      check_interval_minutes = excluded.check_interval_minutes,
                      notify_new_mail = excluded.notify_new_mail",
@@ -442,12 +451,6 @@ impl Core {
                     input.notify_new_mail
                 ],
             )?;
-            id
-        };
-        match input.password.as_deref() {
-            Some("") => self.secrets().delete(&password_key(&id))?,
-            Some(p) => self.secrets().set(&password_key(&id), p)?,
-            None => {}
         }
         self.get_account(&id)
     }
