@@ -5,6 +5,7 @@
 //! messages, the message itself (mail-builder), delivery over SMTP, and the
 //! sent copy (kept here, and uploaded to the Sent folder at the next sync).
 
+use base64::Engine as _;
 use mail_builder::MessageBuilder;
 use mail_builder::headers::address::Address as MbAddress;
 use rusqlite::{OptionalExtension, params};
@@ -24,13 +25,37 @@ pub struct Recipient {
     pub address: String,
 }
 
-/// A file to attach: from disk, or an attachment of a stored message.
+/// A file to attach: from disk, an attachment of a stored message, or the
+/// content itself in base64, for what has no path (a pasted picture, a file
+/// chosen on Android).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "source", rename_all = "snake_case")]
 pub enum DraftAttachment {
-    File { path: String },
-    Stored { id: i64 },
+    File {
+        path: String,
+    },
+    Stored {
+        #[cfg_attr(feature = "ts", ts(type = "number"))]
+        id: i64,
+    },
+    Data {
+        name: String,
+        data: String,
+    },
+}
+
+/// What a file to attach is, for the list in the message being written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct DraftAttachmentInfo {
+    pub name: String,
+    pub mime_type: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub size: u64,
+    /// Why it cannot be attached.
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,7 +179,104 @@ fn person(name: &str, addr: &str) -> String {
     }
 }
 
+/// The name of a file on disk, as the recipient will see it.
+fn name_of(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "attachment".into())
+}
+
+/// The size of a file to attach, which must be one that can be read. The
+/// messages name the file: there may be many.
+fn check_file(path: &str) -> Result<u64> {
+    let name = name_of(path);
+    let unreadable = |e| Error::io(format!("cannot read {name}"), e);
+    let meta = std::fs::metadata(path).map_err(unreadable)?;
+    if meta.is_dir() {
+        return Err(Error::invalid(format!(
+            "{name} is a folder; only files can be attached"
+        )));
+    }
+    if !meta.is_file() {
+        return Err(Error::invalid(format!("{name} is not a file")));
+    }
+    std::fs::File::open(path).map_err(unreadable)?;
+    Ok(meta.len())
+}
+
+fn decode(name: &str, data: &str) -> Result<Vec<u8>> {
+    base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|_| Error::invalid(format!("the content of {name} is not base64")))
+}
+
 impl Core {
+    /// Name, type, content of a file to attach.
+    fn draft_attachment(&self, a: &DraftAttachment) -> Result<(String, String, Vec<u8>)> {
+        Ok(match a {
+            DraftAttachment::File { path } => {
+                let name = name_of(path);
+                check_file(path)?;
+                let data =
+                    std::fs::read(path).map_err(|e| Error::io(format!("cannot read {name}"), e))?;
+                (name.clone(), mime_for(&name).to_string(), data)
+            }
+            DraftAttachment::Stored { id } => {
+                let c = self.attachment_content(*id)?;
+                let name = if c.filename.trim().is_empty() {
+                    self.attachment_file_name(*id)?
+                } else {
+                    c.filename
+                };
+                (name, c.mime_type, c.data)
+            }
+            DraftAttachment::Data { name, data } => (
+                name.clone(),
+                mime_for(name).to_string(),
+                decode(name, data)?,
+            ),
+        })
+    }
+
+    /// Name, type and size of files to attach, in the order given, and what
+    /// is wrong with those that cannot be attached.
+    pub fn draft_attachments(&self, list: &[DraftAttachment]) -> Vec<DraftAttachmentInfo> {
+        list.iter()
+            .map(|a| {
+                let read = match a {
+                    // Not read through here: it may be large.
+                    DraftAttachment::File { path } => check_file(path).map(|size| {
+                        let name = name_of(path);
+                        let mime = mime_for(&name).to_string();
+                        (name, mime, size)
+                    }),
+                    _ => self
+                        .draft_attachment(a)
+                        .map(|(name, mime, data)| (name, mime, data.len() as u64)),
+                };
+                match read {
+                    Ok((name, mime_type, size)) => DraftAttachmentInfo {
+                        name,
+                        mime_type,
+                        size,
+                        problem: None,
+                    },
+                    Err(e) => DraftAttachmentInfo {
+                        name: match a {
+                            DraftAttachment::File { path } => name_of(path),
+                            DraftAttachment::Stored { id } => format!("attachment {id}"),
+                            DraftAttachment::Data { name, .. } => name.clone(),
+                        },
+                        mime_type: String::new(),
+                        size: 0,
+                        problem: Some(e.message),
+                    },
+                }
+            })
+            .collect()
+    }
+
     fn build(&self, draft: &Draft) -> Result<Built> {
         let account = load_account(&self.db().conn(), &draft.account)?;
         let from = check_address(&account.email)?;
@@ -203,21 +325,7 @@ impl Core {
             b = b.html_body(html.clone());
         }
         for a in &draft.attachments {
-            let (name, mime, data) = match a {
-                DraftAttachment::File { path } => {
-                    let p = std::path::Path::new(path);
-                    let data = std::fs::read(p).map_err(|e| Error::io("read the attachment", e))?;
-                    let name = p
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "attachment".into());
-                    (name.clone(), mime_for(&name).to_string(), data)
-                }
-                DraftAttachment::Stored { id } => {
-                    let c = self.attachment_content(*id)?;
-                    (c.filename, c.mime_type, c.data)
-                }
-            };
+            let (name, mime, data) = self.draft_attachment(a)?;
             b = b.attachment(mime, name, data);
         }
         let raw = canonicalize(
@@ -480,14 +588,14 @@ impl Core {
                     to.join(", "),
                     p.body_text
                 );
-                let conn = self.db().conn();
-                let ids: Vec<i64> = conn
-                    .prepare("SELECT id FROM attachments WHERE message_id = ?1 AND is_inline = 0 ORDER BY id")?
-                    .query_map([message], |r| r.get(0))?
-                    .collect::<std::result::Result<_, _>>()?;
-                draft.attachments = ids
+                // The text goes along without its HTML, so every file does,
+                // but not the pictures of the HTML itself (logos and such).
+                draft.attachments = self
+                    .read_message(message, false)?
+                    .attachments
                     .into_iter()
-                    .map(|id| DraftAttachment::Stored { id })
+                    .filter(|a| !a.in_body)
+                    .map(|a| DraftAttachment::Stored { id: a.id })
                     .collect();
             }
         }
@@ -508,7 +616,27 @@ fn mime_for(name: &str) -> &'static str {
         "html" | "htm" => "text/html",
         "csv" => "text/csv",
         "zip" => "application/zip",
+        "7z" => "application/x-7z-compressed",
+        "gz" | "tgz" => "application/gzip",
+        "svg" => "image/svg+xml",
+        "heic" => "image/heic",
+        "tif" | "tiff" => "image/tiff",
+        "bmp" => "image/bmp",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "ogg" => "audio/ogg",
+        "wav" => "audio/wav",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "json" => "application/json",
+        "rtf" => "application/rtf",
+        "epub" => "application/epub+zip",
         "doc" => "application/msword",
+        "xls" => "application/vnd.ms-excel",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "odp" => "application/vnd.oasis.opendocument.presentation",
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "odt" => "application/vnd.oasis.opendocument.text",

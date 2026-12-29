@@ -47,7 +47,10 @@ pub struct MessageAttachment {
     pub mime_type: String,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub size: i64,
+    /// A picture sent as part of the text.
     pub is_inline: bool,
+    /// The HTML body shows it, so it need not be listed with the files.
+    pub in_body: bool,
     pub thumbnail: Option<String>,
     /// Attachments with the same content outside the trash, this one
     /// included.
@@ -321,6 +324,7 @@ impl Core {
                         mime_type: r.get(3)?,
                         size: r.get(4)?,
                         is_inline: r.get(5)?,
+                        in_body: false,
                         thumbnail: r.get(6)?,
                         copies: r.get::<_, i64>(7)?.max(1) as u64,
                     },
@@ -405,6 +409,9 @@ impl Core {
                         }
                     }
                     let (clean, blocked) = sanitize_html(&html.join("\n<hr>\n"), &cids, remote_ok);
+                    for (_, a) in &mut parts {
+                        a.in_body = clean.contains(&format!("\"lalia-att:{}\"", a.id));
+                    }
                     detail.html = Some(clean);
                     detail.remote_blocked = blocked;
                 }

@@ -686,6 +686,38 @@ fn attachments_from_cli() {
         .output()
         .unwrap();
     assert!(!o.status.success());
+    run_ok(
+        base()
+            .args(["attachments", "save", &id, "--replace", "--out"])
+            .arg(&saved),
+    );
+
+    // Every file of a message, and several by their ids.
+    let message = a["message_id"].as_i64().unwrap().to_string();
+    for (n, what) in [["--message", message.as_str()], [id.as_str(), id.as_str()]]
+        .iter()
+        .enumerate()
+    {
+        let out = dir.path().join(format!("all-{n}"));
+        std::fs::create_dir(&out).unwrap();
+        let v = json(run_ok(
+            base()
+                .args(["attachments", "save"])
+                .args(what)
+                .arg("--out")
+                .arg(&out),
+        ));
+        assert_eq!(v["failed"].as_array().unwrap().len(), 0);
+        let files = v["saved"].as_array().unwrap();
+        assert!(!files.is_empty());
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), files.len());
+        assert!(files.iter().any(|f| {
+            f["path"]
+                .as_str()
+                .unwrap()
+                .ends_with(a["filename"].as_str().unwrap())
+        }));
+    }
 }
 
 #[test]

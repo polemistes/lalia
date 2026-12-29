@@ -421,3 +421,172 @@ async fn sent_copy_is_uploaded_to_the_sent_folder() {
             .any(|f| matches!(f, async_imap::types::Flag::Seen))
     );
 }
+
+/// The files of a message built from a draft: name, type, content.
+fn files_of(raw: &[u8]) -> Vec<(String, String, Vec<u8>)> {
+    parse(raw)
+        .attachments
+        .iter()
+        .map(|a| {
+            (
+                a.filename.clone(),
+                a.mime_type.clone(),
+                part_data(raw, &a.part).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_files_of_every_kind_arrive_whole_with_their_names() {
+    let (dir, core) = core();
+    let acc = account(&core, 1, Security::None, None);
+    let parent = import_parent(&core, dir.path());
+    let stored = core.read_message(parent, false).unwrap().attachments[0].id;
+    let bytes: Vec<u8> = (0..70_000u32).map(|i| (i * 31 % 256) as u8).collect();
+    let mut attachments = Vec::new();
+    for name in ["Årsmelding, endelig (2).pdf", "bilde.JPG", "lyd uten type"] {
+        let p = dir.path().join(name);
+        std::fs::write(&p, &bytes).unwrap();
+        attachments.push(DraftAttachment::File {
+            path: p.display().to_string(),
+        });
+    }
+    attachments.push(DraftAttachment::Stored { id: stored });
+    attachments.push(DraftAttachment::Data {
+        name: "limt inn.png".into(),
+        data: "iVBORw0KGgo=".into(),
+    });
+
+    let info = core.draft_attachments(&attachments);
+    let listed: Vec<(&str, u64)> = info.iter().map(|i| (i.name.as_str(), i.size)).collect();
+    assert_eq!(
+        listed,
+        [
+            ("Årsmelding, endelig (2).pdf", 70_000),
+            ("bilde.JPG", 70_000),
+            ("lyd uten type", 70_000),
+            ("kart.pdf", 19),
+            ("limt inn.png", 8),
+        ]
+    );
+    assert!(info.iter().all(|i| i.problem.is_none()), "{info:?}");
+
+    let draft = Draft {
+        account: acc,
+        to: vec![rcpt("", "anna@example.org")],
+        text: "Se vedlegg".into(),
+        attachments,
+        ..Default::default()
+    };
+    let got = files_of(&core.build_message(&draft).unwrap());
+    let want: Vec<(String, String, Vec<u8>)> = [
+        ("Årsmelding, endelig (2).pdf", "application/pdf", &bytes[..]),
+        ("bilde.JPG", "image/jpeg", &bytes[..]),
+        ("lyd uten type", "application/octet-stream", &bytes[..]),
+        (
+            "kart.pdf",
+            "application/pdf",
+            b"%PDF-1.4\n%\xc3\xa4\xc3\xbc\xc3\xb6\xc3\x9f\n",
+        ),
+        ("limt inn.png", "image/png", b"\x89PNG\r\n\x1a\n"),
+    ]
+    .map(|(n, m, d)| (n.to_string(), m.to_string(), d.to_vec()))
+    .to_vec();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn what_cannot_be_attached_is_said_by_name() {
+    let (dir, core) = core();
+    let acc = account(&core, 1, Security::None, None);
+    let folder = dir.path().join("Bilder");
+    std::fs::create_dir(&folder).unwrap();
+    let file = |p: std::path::PathBuf| DraftAttachment::File {
+        path: p.display().to_string(),
+    };
+    let list = [
+        file(folder),
+        file(dir.path().join("borte.txt")),
+        DraftAttachment::Stored { id: 12345 },
+        DraftAttachment::Data {
+            name: "x.bin".into(),
+            data: "not base64!".into(),
+        },
+    ];
+    let info = core.draft_attachments(&list);
+    let problem = |i: usize| info[i].problem.as_deref().unwrap_or("none");
+    assert!(problem(0).contains("Bilder is a folder"), "{}", problem(0));
+    assert!(
+        problem(1).contains("cannot read borte.txt"),
+        "{}",
+        problem(1)
+    );
+    assert!(problem(2).contains("12345"), "{}", problem(2));
+    assert!(problem(3).contains("x.bin"), "{}", problem(3));
+    // The same when the file went away after it was added.
+    for a in list {
+        let draft = Draft {
+            account: acc.clone(),
+            to: vec![rcpt("", "anna@example.org")],
+            attachments: vec![a],
+            ..Default::default()
+        };
+        assert!(core.build_message(&draft).is_err());
+    }
+}
+
+/// Photos from a phone come "inline", in mail with or without HTML. They
+/// are forwarded; the pictures the HTML itself shows are not.
+#[test]
+fn forwarding_takes_every_file_along() {
+    let (dir, core) = core();
+    account(&core, 1, Security::None, None);
+    let png = "iVBORw0KGgo=";
+    let part = |name: &str, extra: &str| {
+        format!(
+            "--m\nContent-Type: image/png; name=\"{name}\"\n{extra}Content-Disposition: inline; filename=\"{name}\"\nContent-Transfer-Encoding: base64\n\n{png}\n"
+        )
+    };
+    let mail = |n: u32, body: &str, parts: String| {
+        format!(
+            "From a@example.org Mon Nov 30 10:00:00 2026\nFrom: a@example.org\nTo: me@example.org\nSubject: m{n}\nMessage-ID: <f{n}@example.org>\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"m\"\n\n--m\n{body}\n{parts}--m--\n\n"
+        )
+    };
+    let path = dir.path().join("f.mbox");
+    std::fs::write(
+        &path,
+        mail(
+            1,
+            "Content-Type: text/plain\n\nTwo photos.",
+            part("IMG_1.png", "") + &part("IMG_2.png", ""),
+        ) + &mail(
+            2,
+            "Content-Type: text/html\n\n<p>One photo.</p><img src=\"cid:logo@x\">",
+            part("logo.png", "Content-ID: <logo@x>\n") + &part("IMG_3.png", ""),
+        ),
+    )
+    .unwrap();
+    core.import(&path, &ImportOptions::default()).unwrap();
+    for (message, want) in [
+        ("f1@example.org", vec!["IMG_1.png", "IMG_2.png"]),
+        ("f2@example.org", vec!["IMG_3.png"]),
+    ] {
+        let id: i64 = core
+            .db()
+            .conn()
+            .query_row(
+                "SELECT id FROM messages WHERE message_id = ?1",
+                [message],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let draft = core.reply_draft(id, ReplyKind::Forward, None).unwrap();
+        let names: Vec<String> = core
+            .draft_attachments(&draft.attachments)
+            .into_iter()
+            .map(|i| i.name)
+            .collect();
+        assert_eq!(names, want, "{message}");
+    }
+}

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window: core dispatch and file dialogs",
-  "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open", "dialog:allow-save"]
+  "description": "The main window and the windows for writing: core dispatch. A window for writing closes itself, after asking.",
+  "windows": ["main", "compose-*"],
+  "permissions": ["core:default", "core:window:allow-destroy"]
 }

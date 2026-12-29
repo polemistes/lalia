@@ -337,6 +337,31 @@ How the sync between devices works (`device_sync` in the core, `lalia device-syn
     - **Scale:** `lalia dev bench` gets cases for Inbox, Unread, Sent, one box, Inbox with one person, Inbox with two accounts ticked out of three, and the collected address list in both sorts. All must stay under 300 ms on the 200,000-mail fixture.
     - **The rest:** every check CI runs; the Arch package built and smoke-tested; the **build** workflow run once at the end.
 
+**M10. Attachments and writing.** After the owner's test of daily use: attachments could only be sent one at a time through a typed path, could not be saved under their own names or all at once, and mail was written in a dialog over the main window.
+
+Receiving:
+
+- The reader lists every file that came with a mail. Left out are only pictures that the HTML body really shows. A part the sender marked "inline" (as Apple Mail marks PDFs, and phones mark photos) is listed, counts for the paperclip and `has:attachment` unless it is a picture, and goes along when the mail is forwarded.
+- "Save as…" on each file asks where, with the file's own name filled in. "Save all…" asks for a folder and puts every file there under its own name. The name is changed only where the system cannot have it (a path in the name, control characters, on Windows also `:*?"<>|`) and gets a number when it is taken. The dialogs start in the folder used last, at first Downloads.
+- A file is replaced only when the user has said so in the save dialog, and then in one step, so a failed write leaves the old one whole. "Save all" never replaces a file, and one attachment that cannot be read does not stop the others.
+
+Sending:
+
+- "Attach files…" takes any number of files at once; files can also be dropped on the message or pasted into it. Each is listed with its name and size, and can be removed. What cannot be read is said when it is added, not when the mail is sent.
+- `DraftAttachment` is a path, an attachment of a stored message, or the content itself (name and base64), for files that have no path: pasted pictures, and files chosen on Android.
+
+Writing:
+
+- On the desktop every message is written in a window of its own, any number at once, and the main window stays free. The window is the same page, told by its address what to write (`#compose=…`). It loads its own draft from the core and tells the main window when the mail is sent. On a phone, which has no windows, writing takes the whole screen as before.
+- Closing a window with something written in it asks first. Drafts are not kept: that is not part of this.
+
+File dialogs:
+
+- The shell has one command for them (`pick`), and every dialog belongs to the window that asked for it, so that a tiling window manager shows it as a dialog over that window. Tauri's own command leaves the parent out on Linux when opening files; Hyprland then tiled the dialog into a part of the screen where its buttons did not fit.
+- On Linux it is the desktop's own file dialog, through the XDG desktop portal, in a process of its own: a fault in it cannot take Lalia, and mail being written, down with it. The packages depend on `xdg-desktop-portal`.
+
+Check: core and command-line tests for names, saving one and all, replacing, forwarding and the three kinds of attachment; Playwright for attaching several files, dropping, pasting, removing, saving one and all, two messages written at once and the question before closing; the app itself under a headless Hyprland, with the portal's dialog.
+
 **M9. Android: mail checked in the background.** Postponed by the owner: not to be started until they ask. It needs two things from them first (below).
 
 With Lalia closed on the phone, mail is checked about every 15 minutes, the shortest time Android allows for work that repeats, and new mail is announced with an Android notification. The owner chose this over a service that holds IDLE connections in the background, and over push through a server of our own, which would have to hold mail passwords. While the app is open on screen it gets new mail at once, as on the desktop (section 4, Watching the servers).
@@ -388,4 +413,5 @@ Checklist:
 - [x] After the owner's first test on ARM: "Check mail" in the app never came back, because the notification library had switched zbus to its `tokio` feature, with which the keyring library cannot work. Fixed, with a test of the app's keyring calls against a GNOME Keyring made for the test (`scripts/with-test-keyring.sh`, run by the **check** workflow)
 - [x] M8 The left pane: boxes instead of categories (with notification per box), tags written to the server as IMAP keywords, filters that set a box, tags or both, Inbox/Unread/Sent/Drafts, Location, accounts as checkboxes, personal and collected address books with bulk hiding, "Show only" by location, accounts, people and tags
 - [x] After the owner's test of daily use: new mail at once through IMAP IDLE, and read marks, flags and tags sent to the server at once (the watcher)
+- [x] M10 Attachments and writing: many files at once, saving under their own names and all together, a window for each message being written, file dialogs that belong to their window
 - [ ] M9 Android: mail checked every 15 minutes in the background, with Android notifications. Postponed by the owner: do not start it until they ask (section 8 says what it needs first)

@@ -9,7 +9,7 @@ use ts_rs::TS;
 use crate::search::{QueryAst, SearchResult, SearchTarget, View, ViewInput};
 use lalia_core::accounts::{Account, AccountInput, AccountRemoval};
 use lalia_core::addresses::{AddressFilter, AddressList, PeopleSort};
-use lalia_core::attachments::{SavedAttachment, ThumbnailReport};
+use lalia_core::attachments::{SavedAttachment, SavedAttachments, ThumbnailReport};
 use lalia_core::boxes::{MailBox, MailBoxInput};
 use lalia_core::bulk::{BulkRecord, BulkRequest, BulkResult, PurgeReport};
 use lalia_core::contacts::{
@@ -21,7 +21,7 @@ use lalia_core::duplicates::{DuplicateOptions, DuplicateReport};
 use lalia_core::reader::{FlagChange, MessageDetail};
 use lalia_core::rules::{Rule, RuleInput, RulePreview, RuleRun, RuleSuggestion};
 use lalia_core::scope::Scope;
-use lalia_core::send::{Draft, ReplyKind, SendReport};
+use lalia_core::send::{Draft, DraftAttachment, DraftAttachmentInfo, ReplyKind, SendReport};
 use lalia_core::settings::Settings;
 use lalia_core::sync::{Folder, MoveReport, PendingOp, SyncReport};
 use lalia_core::tags::{Tag, TagDeletion, TagInput, UnknownKeyword};
@@ -239,11 +239,25 @@ pub enum Command {
     },
     GetSettings,
     SaveSettings(Settings),
-    /// Save an attachment into a folder (under its own name) or to a new
-    /// file. Never replaces a file.
+    /// The name an attachment is saved under: its own, as far as the system
+    /// can have it.
+    AttachmentFileName {
+        id: i64,
+    },
+    /// Save an attachment into a folder (under its own name) or to a file.
+    /// Replaces a file only with `replace`.
     SaveAttachment {
         id: i64,
         path: String,
+        #[serde(default)]
+        #[ts(optional, as = "Option<bool>")]
+        replace: bool,
+    },
+    /// Save attachments into a folder, each under its own name. Never
+    /// replaces a file.
+    SaveAttachments {
+        ids: Vec<i64>,
+        folder: String,
     },
     /// Make thumbnails for up to `limit` images that have none.
     MakeThumbnails {
@@ -491,6 +505,11 @@ pub enum Command {
         #[serde(default)]
         dry_run: bool,
     },
+    /// Name, type and size of files to attach, and what is wrong with those
+    /// that cannot be attached.
+    DraftAttachments {
+        attachments: Vec<DraftAttachment>,
+    },
     /// A draft that replies to, or forwards, a stored message.
     ReplyDraft {
         message: i64,
@@ -566,6 +585,10 @@ pub enum Response {
     Purge(PurgeReport),
     Settings(Settings),
     SavedAttachment(SavedAttachment),
+    SavedAttachments(SavedAttachments),
+    FileName {
+        name: String,
+    },
     Thumbnails(ThumbnailReport),
     /// A thumbnail file name, or null when there is none.
     Thumbnail {
@@ -598,6 +621,7 @@ pub enum Response {
     Move(MoveReport),
     Sent(SendReport),
     Draft(Draft),
+    DraftAttachments(Vec<DraftAttachmentInfo>),
     /// How many items a command changed.
     Count {
         count: u64,

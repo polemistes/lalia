@@ -3,7 +3,15 @@
 /**
  * An attachment of the message being read.
  */
-export type MessageAttachment = { id: number, filename: string, mime_type: string, size: number, is_inline: boolean, thumbnail: string | null, 
+export type MessageAttachment = { id: number, filename: string, mime_type: string, size: number, 
+/**
+ * A picture sent as part of the text.
+ */
+is_inline: boolean, 
+/**
+ * The HTML body shows it, so it need not be listed with the files.
+ */
+in_body: boolean, thumbnail: string | null, 
 /**
  * Attachments with the same content outside the trash, this one
  * included.

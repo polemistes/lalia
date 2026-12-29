@@ -5,7 +5,8 @@
 // M4): the app starts, shows its window, and lists the mail of a data
 // directory filled from a generated mailbox. An address is hidden with the
 // pointer, which its list's scrollbar must not be in the way of, and the
-// watch over the servers answers when asked for its news.
+// watch over the servers answers when asked for its news. Two windows for
+// writing are opened, and closed again.
 //
 //   node packaging/smoke/webdriver-smoke.mjs APP [LALIA_CLI] [SCREENSHOT.png]
 //
@@ -150,6 +151,34 @@ try {
     const press = [move(at.x - 40), move(at.right - 4), { type: "pause", duration: 200 }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }];
     await wd("POST", `/session/${session}/actions`, { actions: [{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: press }] });
     await until("the address to be hidden by its button", async () => (await addresses()) === before - 1, 10_000);
+  }
+  // Two messages written at once, each in a window of its own, which takes
+  // its name from the subject and asks before it throws the text away.
+  {
+    const run = (script, ...args) => wd("POST", `/session/${session}/execute/sync`, { script, args });
+    const press = (name) => run("[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === arguments[0]).click()", name);
+    const windows = () => wd("GET", `/session/${session}/window/handles`);
+    const go = (handle) => wd("POST", `/session/${session}/window`, { handle });
+    const [main] = await windows();
+    for (const n of [2, 3]) {
+      await press("Write");
+      await until(`window ${n}`, async () => (await windows()).length === n);
+    }
+    for (const w of (await windows()).filter((h) => h !== main)) {
+      await go(w);
+      const subject = await until("the form", () => find(".compose-window input[aria-label=Subject]"));
+      const name = `Smoke ${w}`;
+      await wd("POST", `/session/${session}/element/${subject}/value`, { text: name });
+      await until("the window's title", async () => (await run("return document.title")) === name);
+    }
+    for (const [i, w] of (await windows()).filter((h) => h !== main).entries()) {
+      await go(w);
+      await press("Discard");
+      await until("the question before closing", () => find("[role=alertdialog]"));
+      await press("Discard message");
+      await until("the window to close", async () => (await windows()).length === 2 - i);
+    }
+    await go(main);
   }
   // The watch over the servers is started in the app's own runtime by the
   // first who asks for its news, and says at once where the news begins.

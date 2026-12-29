@@ -5,11 +5,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { act } from "../actions";
 import { ask, attachmentUrl, inTauri, thumbUrl } from "../api";
+import { saveAll, saveAs } from "../files";
 import type { HeaderAddress } from "../generated/HeaderAddress";
 import type { MessageDetail } from "../generated/MessageDetail";
 import type { PlacementSource } from "../generated/PlacementSource";
+import type { ReplyKind } from "../generated/ReplyKind";
 import { EVERYTHING, useStore, type BulkKind } from "../store";
-import { formatSize, idsQuery, longDate, type Layout } from "../util";
+import { formatSize, idsQuery, longDate, plural, type Layout } from "../util";
 import { AsyncButton, Icon, LocationBadge, locationOf } from "./common";
 import { TagMenu } from "./tags";
 
@@ -95,10 +97,10 @@ export function Reader({ layout }: { layout: Layout }) {
     await s.attempt(() => ask({ cmd: "set_flags", args: { ids: [msg.id], ...args } }, "count"));
     changed();
   };
-  const reply = async (kind: "reply" | "reply_all" | "forward") => {
-    const draft = await s.attempt(() => ask({ cmd: "reply_draft", args: { message: msg.id, kind } }, "draft"));
-    if (draft) open({ kind: "compose", draft });
+  const reply = async (kind: ReplyKind) => {
+    await s.compose({ kind, message: msg.id });
   };
+  const listed = msg.attachments.filter((a) => !a.in_body);
   const bulk = (action: BulkKind) => open({ kind: "bulk", query: self, action, label: "this message" });
   const trash = async () => {
     const r = await s.attempt(() => ask({ cmd: "bulk", args: { action: { action: msg.trashed ? "restore" : "trash" }, query: self, scope: EVERYTHING, dry_run: false } }, "bulk"));
@@ -323,18 +325,41 @@ export function Reader({ layout }: { layout: Layout }) {
         )}
       </div>
 
-      {msg.attachments.filter((a) => !a.is_inline || !msg.html).length > 0 && (
+      {listed.length > 0 && (
         <footer className="reader-attachments" aria-label="Attachments">
-          {msg.attachments
-            .filter((a) => !a.is_inline || !msg.html)
-            .map((a, i, list) => (
-              <button key={a.id} className="att" onClick={() => open({ kind: "viewer", items: list.map((x) => ({ ...x, message_id: msg.id })), index: i })} title={a.copies > 1 ? `The same file is in ${a.copies} messages` : a.filename}>
-                {a.thumbnail ? <img src={thumbUrl(a.thumbnail)} alt="" /> : <Icon name="clip" />}
-                <span className="name">{a.filename || "(no name)"}</span>
-                <span className="meta">{formatSize(a.size)}</span>
-                {a.copies > 1 && <span className="copies">×{a.copies}</span>}
-              </button>
+          <div className="att-head">
+            <span>
+              {plural(listed.length, "attachment")}, {formatSize(listed.reduce((n, a) => n + a.size, 0))}
+            </span>
+            {listed.length > 1 ? (
+              <AsyncButton onClick={() => saveAll(s, listed.map((a) => a.id))} title="Save every file in a folder, under its own name">
+                Save all…
+              </AsyncButton>
+            ) : (
+              <AsyncButton onClick={() => saveAs(s, listed[0].id)}>Save as…</AsyncButton>
+            )}
+          </div>
+          <div className="att-list">
+            {listed.map((a, i) => (
+              <div key={a.id} className="att">
+                <button className="att-open" onClick={() => open({ kind: "viewer", items: listed.map((x) => ({ ...x, message_id: msg.id })), index: i })} title={a.copies > 1 ? `The same file is in ${a.copies} messages` : `View ${a.filename || "the file"}`}>
+                  {a.thumbnail ? <img src={thumbUrl(a.thumbnail)} alt="" /> : <Icon name="clip" size={20} />}
+                  <span className="att-text">
+                    <span className="name">{a.filename || "(no name)"}</span>
+                    <span className="meta">
+                      {formatSize(a.size)}
+                      {a.copies > 1 && ` ×${a.copies}`}
+                    </span>
+                  </span>
+                </button>
+                {listed.length > 1 && (
+                  <AsyncButton className="att-save" onClick={() => saveAs(s, a.id)} title="Save as…" label={`Save ${a.filename || "the file"} as…`}>
+                    <Icon name="save" />
+                  </AsyncButton>
+                )}
+              </div>
             ))}
+          </div>
         </footer>
       )}
     </section>

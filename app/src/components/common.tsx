@@ -3,7 +3,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
-import { inTauri } from "../api";
+import { hasFileDialog, pick } from "../files";
 import type { LocationState } from "../generated/LocationState";
 import { COLORS } from "../util";
 
@@ -27,6 +27,7 @@ const paths: Record<string, string> = {
   "person-add": "M10 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21c0-4 3.500-6.500 8-6.500 2 0 3.800.5 5.200 1.400M19 15v6M16 18h6",
   hide: "M4 4l16 16M9.500 5.600A10 10 0 0 1 12 5.300c5 0 8.500 4 10 6.700a17 17 0 0 1-3 3.700M6 7.500A16 16 0 0 0 2 12c1.500 2.700 5 6.700 10 6.700 1.600 0 3-.4 4.300-1",
   show: "M2 12c1.500-2.700 5-6.700 10-6.700s8.500 4 10 6.700c-1.500 2.700-5 6.700-10 6.700S3.500 14.700 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  save: "M12 4v11M7 11l5 5 5-5M4 20h16",
   filter: "M3 5h18l-7 8v6l-4 2v-8z",
 };
 
@@ -119,16 +120,15 @@ export function PathField({
   placeholder?: string;
 }) {
   const browse = async () => {
-    const dlg = await import("@tauri-apps/plugin-dialog");
-    const p = mode === "save" ? await dlg.save({ defaultPath: value || undefined }) : await dlg.open({ directory: mode === "open-dir", multiple: false });
-    if (typeof p === "string") onChange(p);
+    const p = await pick(mode === "save" ? "save" : mode === "open-dir" ? "folder" : "file", label, "other", (mode === "save" && value.split(/[/\\]/).pop()) || undefined);
+    if (p) onChange(p[0]);
   };
   return (
     <label className="field">
       <span>{label}</span>
       <span className="row">
         <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} spellCheck={false} />
-        {inTauri && (
+        {hasFileDialog && (
           <button type="button" onClick={() => void browse()}>
             Browse…
           </button>

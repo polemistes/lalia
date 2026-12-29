@@ -38,12 +38,12 @@
     "linux": {
       "deb": {
         "section": "mail",
-        "depends": ["xdg-utils"],
+        "depends": ["xdg-utils", "xdg-desktop-portal"],
         "desktopTemplate": "../../packaging/linux/lalia.desktop",
         "files": { "/usr/bin/lalia": "../../target/release/lalia" }
       },
       "rpm": {
-        "depends": ["xdg-utils"],
+        "depends": ["xdg-utils", "xdg-desktop-portal"],
         "desktopTemplate": "../../packaging/linux/lalia.desktop",
         "files": { "/usr/bin/lalia": "../../target/release/lalia" }
       }

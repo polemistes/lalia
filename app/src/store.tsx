@@ -8,7 +8,6 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 
 import { ask, CoreError } from "./api";
 import type { Account } from "./generated/Account";
-import type { Draft } from "./generated/Draft";
 import type { MailBox } from "./generated/MailBox";
 import type { Rule } from "./generated/Rule";
 import type { Scope } from "./generated/Scope";
@@ -19,6 +18,7 @@ import type { Tag } from "./generated/Tag";
 import type { UnknownKeyword } from "./generated/UnknownKeyword";
 import type { View } from "./generated/View";
 import { q } from "./util";
+import { openComposeWindow, type ComposeRequest } from "./windows";
 
 /** What the main area shows: a view, or a box (shown with the layout of the
  * view "All mail"). */
@@ -98,7 +98,7 @@ export type Dialog =
   | { kind: "accounts" }
   | { kind: "import" }
   | { kind: "contacts"; id?: string; add?: { name: string; address: string } }
-  | { kind: "compose"; draft?: Draft }
+  | { kind: "compose"; request: ComposeRequest }
   | { kind: "bulk"; query: string; scope?: Scope; action?: BulkKind; label?: string }
   | { kind: "duplicates" }
   | { kind: "viewer"; items: ViewerItem[]; index: number }
@@ -165,6 +165,8 @@ interface Store {
   /** Open a dialog over the present one, which comes back when it closes. */
   openOver: (d: Dialog) => void;
   close: () => void;
+  /** Write a message, in a window of its own where there are windows. */
+  compose: (request: ComposeRequest) => Promise<void>;
   notices: Notice[];
   notify: (text: string, opts?: { error?: boolean; undo?: () => Promise<void> }) => void;
   dismiss: (id: number) => void;
@@ -225,6 +227,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     },
     [notify],
+  );
+
+  const compose = useCallback(
+    async (request: ComposeRequest) => {
+      const opened = await attempt(() => openComposeWindow(request));
+      if (!opened) setDialogs([{ kind: "compose", request }]);
+    },
+    [attempt],
   );
 
   const reloadMeta = useCallback(async () => {
@@ -394,6 +404,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       open: (d) => setDialogs([d]),
       openOver: (d) => setDialogs((all) => [...all, d]),
       close: () => setDialogs((all) => all.slice(0, -1)),
+      compose,
       notices,
       notify,
       dismiss,
@@ -401,7 +412,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       view,
       saveView,
     }),
-    [views, boxes, rules, tags, keywords, accounts, imported, counts, settings, status, pendingOps, place, goTo, title, placeQuery, only, setOnly, accountsOff, setAccountsOff, scope, showAll, search, setSearch, selection, current, version, refresh, seen, markSeen, reloadMeta, reloadSoon, dialogs, notices, notify, dismiss, attempt, view, saveView],
+    [views, boxes, rules, tags, keywords, accounts, imported, counts, settings, status, pendingOps, place, goTo, title, placeQuery, only, setOnly, accountsOff, setAccountsOff, scope, showAll, search, setSearch, selection, current, version, refresh, seen, markSeen, reloadMeta, reloadSoon, dialogs, compose, notices, notify, dismiss, attempt, view, saveView],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

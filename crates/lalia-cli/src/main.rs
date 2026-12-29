@@ -387,13 +387,21 @@ enum ContactsCmd {
 
 #[derive(Subcommand)]
 enum AttachmentsCmd {
-    /// Save an attachment (its id from `search --attachments`) into a
-    /// folder, or to a new file. Never replaces a file.
+    /// Save attachments (their ids from `search --attachments`) into a
+    /// folder, each under its own name, or one of them to a file.
     Save {
-        id: i64,
-        /// Folder or new file. Default: the current folder.
+        #[arg(required_unless_present = "message")]
+        ids: Vec<i64>,
+        /// Save every file of this message.
+        #[arg(long, conflicts_with = "ids")]
+        message: Option<i64>,
+        /// Folder, or for one attachment also a file. Default: the current
+        /// folder.
         #[arg(long, default_value = ".")]
         out: PathBuf,
+        /// Replace the file given with --out if it exists.
+        #[arg(long)]
+        replace: bool,
     },
     /// Make thumbnails for images that have none.
     Thumbnails {
@@ -1184,10 +1192,32 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Attachments(cmd) => {
             let core = open_core(cli.data_dir)?;
             let cmd = match cmd {
-                AttachmentsCmd::Save { id, out } => Command::SaveAttachment {
-                    id,
-                    path: out.to_string_lossy().into_owned(),
-                },
+                AttachmentsCmd::Save {
+                    ids,
+                    message,
+                    out,
+                    replace,
+                } => {
+                    let out = out.to_string_lossy().into_owned();
+                    match (message, ids.as_slice()) {
+                        (None, &[id]) => Command::SaveAttachment {
+                            id,
+                            path: out,
+                            replace,
+                        },
+                        (None, _) => Command::SaveAttachments { ids, folder: out },
+                        (Some(m), _) => Command::SaveAttachments {
+                            ids: core
+                                .read_message(m, false)?
+                                .attachments
+                                .iter()
+                                .filter(|a| !a.in_body)
+                                .map(|a| a.id)
+                                .collect(),
+                            folder: out,
+                        },
+                    }
+                }
                 AttachmentsCmd::Thumbnails { limit } => Command::MakeThumbnails { limit },
             };
             dispatch_print(&core, cmd).await?;

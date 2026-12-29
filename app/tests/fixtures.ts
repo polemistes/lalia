@@ -169,6 +169,13 @@ export async function shot(page: Page, name: string) {
   await page.screenshot({ path: join(shots, `${name}.png`) });
 }
 
+/** Do something that opens a window to write in, and return that window. */
+export async function writing(page: Page, open: () => Promise<unknown>): Promise<Page> {
+  const [w] = await Promise.all([page.waitForEvent("popup"), open()]);
+  await expect(w.getByTestId("compose").getByLabel("Message text")).toBeVisible();
+  return w;
+}
+
 /** The list rows currently rendered. */
 export const rows = (page: Page) => page.locator("[data-testid=message-list] .msg");
 

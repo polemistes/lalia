@@ -15,7 +15,9 @@ pub use lalia_core::accounts::{
     Account, AccountInput, AccountRemoval, AuthMethod, Security, ServerSettings,
 };
 pub use lalia_core::addresses::{AddressFilter, AddressList, CollectedAddress, PeopleSort};
-pub use lalia_core::attachments::{SavedAttachment, ThumbnailReport};
+pub use lalia_core::attachments::{
+    SavedAttachment, SavedAttachments, ThumbnailReport, UnsavedAttachment,
+};
 pub use lalia_core::boxes::{JUNK_BOX_ID, MailBox, MailBoxInput, Placement, PlacementSource};
 pub use lalia_core::bulk::{BulkAction, BulkRecord, BulkRequest, BulkResult, PurgeReport};
 pub use lalia_core::contacts::{
@@ -34,7 +36,9 @@ pub use lalia_core::rules::{
     BoxAddition, Rule, RuleInput, RulePreview, RuleRun, RuleSuggestion, SuggestionKind, TagAddition,
 };
 pub use lalia_core::scope::{Scope, ScopeLocation};
-pub use lalia_core::send::{Draft, DraftAttachment, Recipient, ReplyKind, SendReport};
+pub use lalia_core::send::{
+    Draft, DraftAttachment, DraftAttachmentInfo, Recipient, ReplyKind, SendReport,
+};
 pub use lalia_core::settings::Settings;
 pub use lalia_core::sync::{
     Folder, FolderError, MoveReport, NewMail, NewMailMessage, OpPayload, OpState, PendingOp,
@@ -320,9 +324,18 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
             blocking(core, move |c| c.save_settings(&s)).await?;
             Ok(Response::Done)
         }
-        Command::SaveAttachment { id, path } => Ok(Response::SavedAttachment(
+        Command::AttachmentFileName { id } => Ok(Response::FileName {
+            name: blocking(core, move |c| c.attachment_file_name(id)).await?,
+        }),
+        Command::SaveAttachment { id, path, replace } => Ok(Response::SavedAttachment(
             blocking(core, move |c| {
-                c.save_attachment(id, std::path::Path::new(&path))
+                c.save_attachment(id, std::path::Path::new(&path), replace)
+            })
+            .await?,
+        )),
+        Command::SaveAttachments { ids, folder } => Ok(Response::SavedAttachments(
+            blocking(core, move |c| {
+                c.save_attachments(&ids, std::path::Path::new(&folder))
             })
             .await?,
         )),
@@ -579,6 +592,9 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
             blocking(core, move |c| c.delete_from_server(&query, &scope, dry_run)).await?,
         )),
         Command::Send { draft, dry_run } => Ok(Response::Sent(core.send(&draft, dry_run).await?)),
+        Command::DraftAttachments { attachments } => Ok(Response::DraftAttachments(
+            blocking(core, move |c| Ok(c.draft_attachments(&attachments))).await?,
+        )),
         Command::ReplyDraft {
             message,
             kind,

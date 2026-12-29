@@ -5,8 +5,10 @@
 //! calls `dispatch` with a JSON command, which goes to the core through
 //! `lalia_api`, the same way as from the CLI. Attachment content and
 //! thumbnails are served over the `lalia:` protocol, and new mail is shown
-//! as a desktop notification. No logic lives here.
+//! as a desktop notification. On the desktop, each message being written
+//! has a window of its own. No logic lives here.
 
+mod files;
 mod smoke;
 
 use std::path::PathBuf;
@@ -74,6 +76,56 @@ async fn notify(
     {
         let _ = (app, title, body);
         Ok(false)
+    }
+}
+
+/// A window of the app, showing the page at `address`.
+fn app_window<'a, M: Manager<tauri::Wry>>(
+    manager: &'a M,
+    label: &str,
+    address: &str,
+) -> WebviewWindowBuilder<'a, tauri::Wry, M> {
+    let window = WebviewWindowBuilder::new(manager, label, WebviewUrl::App(address.into()));
+    #[cfg(desktop)]
+    let window = window.on_new_window(|url, _features| {
+        open_external(&url);
+        tauri::webview::NewWindowResponse::Deny
+    });
+    // Links in mail open in the system browser, never in the app.
+    window.on_navigation(|url| {
+        matches!(url.scheme(), "tauri" | "lalia" | "about" | "data")
+            || url.host_str() == Some("tauri.localhost")
+            || url.host_str() == Some("localhost")
+            || url.host_str() == Some("127.0.0.1")
+    })
+}
+
+/// Open a window for writing a message. `request` says what to write, in
+/// the form the page puts it in its own address (`#compose=...`). Any
+/// number can be open at once.
+#[tauri::command]
+async fn open_compose(app: tauri::AppHandle, request: String) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static OPENED: AtomicU32 = AtomicU32::new(0);
+        let label = format!("compose-{}", OPENED.fetch_add(1, Ordering::Relaxed) + 1);
+        app_window(&app, &label, &format!("index.html#compose={request}"))
+            .title("New message")
+            .inner_size(780.0, 720.0)
+            .min_inner_size(420.0, 360.0)
+            // The page names the message in its title.
+            .on_document_title_changed(|window, title| {
+                let _ = window.set_title(&title);
+            })
+            .build()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, request);
+        Err("this device has no windows".into())
     }
 }
 
@@ -172,8 +224,10 @@ fn data_dir(app: &tauri::App) -> anyhow::Result<PathBuf> {
 
 /// Start the app (the desktop's `main`).
 pub fn try_run() -> anyhow::Result<()> {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(tauri_plugin_fs::init());
+    builder
         .register_asynchronous_uri_scheme_protocol("lalia", move |ctx, request, responder| {
             let core = ctx
                 .app_handle()
@@ -200,7 +254,14 @@ pub fn try_run() -> anyhow::Result<()> {
                 responder.respond(response.expect("valid response"));
             });
         })
-        .invoke_handler(tauri::generate_handler![dispatch, smoke_report, notify])
+        .invoke_handler(tauri::generate_handler![
+            dispatch,
+            smoke_report,
+            notify,
+            open_compose,
+            files::pick,
+            files::save_attachment_as
+        ])
         .setup(|app| {
             let dir = data_dir(app)?;
             let core = Arc::new(
@@ -209,8 +270,7 @@ pub fn try_run() -> anyhow::Result<()> {
             let smoke = smoke::Smoke::from_env().or_else(|| smoke::Smoke::from_request(&dir));
             let smoke_script = smoke.as_ref().map(smoke::Smoke::script);
             app.manage(AppState { core, smoke });
-            let mut window =
-                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
+            let mut window = app_window(app, "main", "index.html");
             if let Some(script) = smoke_script {
                 window = window.initialization_script(script);
             }
@@ -219,21 +279,9 @@ pub fn try_run() -> anyhow::Result<()> {
                 window = window
                     .title("Lalia")
                     .inner_size(1400.0, 900.0)
-                    .min_inner_size(800.0, 500.0)
-                    .on_new_window(|url, _features| {
-                        open_external(&url);
-                        tauri::webview::NewWindowResponse::Deny
-                    });
+                    .min_inner_size(800.0, 500.0);
             }
-            window
-                // Links in mail open in the system browser, never in the app.
-                .on_navigation(|url| {
-                    matches!(url.scheme(), "tauri" | "lalia" | "about" | "data")
-                        || url.host_str() == Some("tauri.localhost")
-                        || url.host_str() == Some("localhost")
-                        || url.host_str() == Some("127.0.0.1")
-                })
-                .build()?;
+            window.build()?;
             Ok(())
         })
         .run(tauri::generate_context!())

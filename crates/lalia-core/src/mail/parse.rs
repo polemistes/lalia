@@ -260,10 +260,13 @@ pub(crate) fn parse_unguarded(raw: &[u8]) -> Parsed {
         p.attachments.push(ParsedAttachment {
             part: part.id().to_string(),
             filename: part.attachment_name().unwrap_or_default().to_string(),
-            mime_type,
             size: data.len() as u64,
             content_hash: hash_bytes(&data),
-            inline: part.role() == PartRole::MediaBody || part.is_inline(),
+            // Only a picture can be part of the text. Other files marked
+            // "inline" (Apple Mail does that to PDFs) are files.
+            inline: mime_type.starts_with("image/")
+                && (part.role() == PartRole::MediaBody || part.is_inline()),
+            mime_type,
         });
     }
     p

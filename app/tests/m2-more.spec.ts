@@ -8,7 +8,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { count, expect, listStatus, menu, openApp, rows, search, shot, test, writeMbox, type Lalia } from "./fixtures";
+import { count, expect, listStatus, menu, openApp, rows, search, shot, test, writeMbox, writing, type Lalia } from "./fixtures";
 
 async function sendingAccount(l: Lalia) {
   const sink = await l.smtp();
@@ -24,8 +24,7 @@ test("compose: write with address completion, check, send to the test sink; repl
   await lalia.api({ cmd: "save_contact", args: { display_name: "Bo Berg", notes: "", addresses: [{ address: "bo@example.net", label: "" }], groups: [], extra: [] } });
   await openApp(page, lalia);
   await page.locator(".scope-title h2").click();
-  await page.keyboard.press("c");
-  const c = page.getByTestId("compose");
+  let c = await writing(page, () => page.keyboard.press("c"));
   await c.getByLabel("To").fill("Bo B");
   await expect(c.locator("datalist#ac-To option")).toHaveCount(1);
   await c.getByLabel("To").fill("Bo Berg <bo@example.net>");
@@ -33,7 +32,7 @@ test("compose: write with address completion, check, send to the test sink; repl
   await c.getByLabel("Message text").fill("Lunch on Friday?");
   await c.getByRole("button", { name: "Check" }).click();
   await expect(c.getByTestId("compose-check")).toContainText("Ready: 1 recipient");
-  await shot(page, "m2-compose");
+  await shot(c, "m2-compose");
   await c.getByRole("button", { name: "Send" }).click();
   await expect(page.getByText("Sent to 1 recipient")).toBeVisible();
   await expect.poll(() => sink.delivered().length).toBe(1);
@@ -42,7 +41,7 @@ test("compose: write with address completion, check, send to the test sink; repl
   await page.locator(".sidebar [data-view=all]").click();
   await search(page, "subject:Rehearsal");
   await rows(page).first().click();
-  await page.getByTestId("reader").getByRole("button", { name: "Reply", exact: true }).click();
+  c = await writing(page, () => page.getByTestId("reader").getByRole("button", { name: "Reply", exact: true }).click());
   await expect(c.getByLabel("Subject")).toHaveValue(/^Re: /);
   await expect(c.getByLabel("Message text")).toHaveValue(/wrote:/);
   await c.getByRole("button", { name: "Send" }).click();

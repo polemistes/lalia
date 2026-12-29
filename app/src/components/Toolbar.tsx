@@ -87,7 +87,7 @@ export function Toolbar({ onMenu }: { onMenu?: () => void }) {
       </div>
 
       <div className="actions">
-        <button onClick={() => open({ kind: "compose" })} title="Write a message (c)">
+        <button onClick={() => void s.compose({ kind: "new" })} title="Write a message (c)">
           Write
         </button>
         <AsyncButton onClick={checkMail} title="Check all accounts for new mail" label="Check mail">

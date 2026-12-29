@@ -13,7 +13,7 @@ import { AttachmentViewer } from "./components/AttachmentViewer";
 import { BoxDialog, TagDialog } from "./components/BoxDialog";
 import { BulkDialog } from "./components/BulkDialog";
 import { Menu, Splitter } from "./components/common";
-import { Compose } from "./components/Compose";
+import { ComposeDialog } from "./components/Compose";
 import { FilterDialog } from "./components/FilterDialog";
 import { FiltersDialog } from "./components/FiltersDialog";
 import { ImportWizard } from "./components/ImportWizard";
@@ -26,10 +26,12 @@ import { Sidebar } from "./components/Sidebar";
 import { TagMenu } from "./components/tags";
 import { MODES, Toolbar } from "./components/Toolbar";
 import { ViewBuilder } from "./components/ViewBuilder";
+import type { ReplyKind } from "./generated/ReplyKind";
 import { clamp, DEFAULT_PANES, MAX_SIDEBAR, MIN_LIST, MIN_READER, MIN_SIDEBAR, usePanes } from "./panes";
 import { fullQuery } from "./results";
 import { useStore, type Dialog } from "./store";
 import { andQuery, idsQuery, layoutOf, plural } from "./util";
+import { onSent, PHONE } from "./windows";
 
 function DialogHost({ d }: { d: Dialog }) {
   switch (d.kind) {
@@ -52,7 +54,7 @@ function DialogHost({ d }: { d: Dialog }) {
     case "contacts":
       return <AddressBook id={d.id} add={d.add} />;
     case "compose":
-      return <Compose draft={d.draft} />;
+      return <ComposeDialog request={d.request} />;
     case "bulk":
       return <BulkDialog query={d.query} scope={d.scope} action={d.action} label={d.label} />;
     case "duplicates":
@@ -98,9 +100,6 @@ function SelectionBar() {
   );
 }
 
-/** Phone layout: one pane at a time, the sidebar as a drawer. */
-const PHONE = "(max-width: 720px)";
-
 function usePhone(): boolean {
   const [phone, setPhone] = useState(() => window.matchMedia(PHONE).matches);
   useEffect(() => {
@@ -121,6 +120,14 @@ export function App() {
   const phone = usePhone();
   const [drawer, setDrawer] = useState(false);
   useAutoCheck();
+
+  // A message was sent from a window of its own.
+  const sent = useRef((_: number) => {});
+  sent.current = (n) => {
+    s.notify(`Sent to ${plural(n, "recipient")}`);
+    s.refresh();
+  };
+  useEffect(() => onSent((n) => sent.current(n)), []);
 
   // Pane sizes. While a line between panes is dragged, the size is set
   // on the frame directly, so the panes follow the pointer without the
@@ -175,10 +182,8 @@ export function App() {
         if (e.key === "d") return go("drafts");
       }
       const cur = s.current;
-      const replyTo = async (kind: "reply" | "reply_all" | "forward") => {
-        if (cur === null) return;
-        const draft = await s.attempt(() => ask({ cmd: "reply_draft", args: { message: cur, kind } }, "draft"));
-        if (draft) s.open({ kind: "compose", draft });
+      const replyTo = async (kind: ReplyKind) => {
+        if (cur !== null) await s.compose({ kind, message: cur });
       };
       switch (e.key) {
         case "j":
@@ -193,7 +198,7 @@ export function App() {
           document.getElementById("search")?.focus();
           break;
         case "c":
-          s.open({ kind: "compose" });
+          void s.compose({ kind: "new" });
           break;
         case "r":
           void replyTo("reply");

@@ -3,10 +3,11 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { ask, attachmentUrl } from "../api";
+import { attachmentUrl } from "../api";
+import { saveAll, saveAs } from "../files";
 import { useStore, type ViewerItem } from "../store";
 import { formatSize } from "../util";
-import { AsyncButton, Modal, PathField } from "./common";
+import { AsyncButton, Modal } from "./common";
 
 function PdfPages({ url }: { url: string }) {
   const box = useRef<HTMLDivElement>(null);
@@ -63,7 +64,6 @@ function TextView({ url }: { url: string }) {
 export function AttachmentViewer({ items, index }: { items: ViewerItem[]; index: number }) {
   const s = useStore();
   const [at, setAt] = useState(index);
-  const [savePath, setSavePath] = useState("");
   const a = items[at];
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -102,6 +102,15 @@ export function AttachmentViewer({ items, index }: { items: ViewerItem[]; index:
           >
             Open the mail
           </button>
+          <span className="grow" />
+          {items.length > 1 && items.every((x) => x.message_id === a.message_id) && (
+            <AsyncButton onClick={() => saveAll(s, items.map((x) => x.id))} title="Save every file of the mail in a folder, under its own name">
+              Save all…
+            </AsyncButton>
+          )}
+          <AsyncButton className="primary" onClick={() => saveAs(s, a.id)}>
+            Save as…
+          </AsyncButton>
         </>
       }
     >
@@ -110,18 +119,6 @@ export function AttachmentViewer({ items, index }: { items: ViewerItem[]; index:
         {kind === "pdf" && <PdfPages key={a.id} url={url} />}
         {kind === "text" && <TextView key={a.id} url={url} />}
         {kind === "other" && <p className="muted">This kind of file cannot be shown here. Save it to open it with another program.</p>}
-      </div>
-      <div className="save-row">
-        <PathField label="Save to (a folder or a new file)" value={savePath} onChange={setSavePath} mode="save" />
-        <AsyncButton
-          disabled={!savePath}
-          onClick={async () => {
-            const r = await s.attempt(() => ask({ cmd: "save_attachment", args: { id: a.id, path: savePath } }, "saved_attachment"));
-            if (r) s.notify(`Saved ${formatSize(r.size)} to ${r.path}`);
-          }}
-        >
-          Save
-        </AsyncButton>
       </div>
     </Modal>
   );

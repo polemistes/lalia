@@ -30,6 +30,7 @@ tauri-build.workspace = true
 lalia-core.workspace = true
 lalia-api.workspace = true
 anyhow.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
@@ -42,6 +43,11 @@ tauri-plugin-dialog.workspace = true
 # checking mail hangs (tests/keyring.rs).
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 notify-rust.workspace = true
+
+# Android gives an address, not a path, for a file the user makes; this
+# opens it. The dialog plugin already brings it in.
+[target.'cfg(target_os = "android")'.dependencies]
+tauri-plugin-fs.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

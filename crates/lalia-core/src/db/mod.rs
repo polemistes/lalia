@@ -23,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0006_device_sync.sql"),
     include_str!("migrations/0007_check_and_notify.sql"),
     include_str!("migrations/0008_boxes_and_tags.sql"),
+    include_str!("migrations/0009_inline_files.sql"),
 ];
 
 /// The schema version a fresh database ends up at.
@@ -169,6 +170,46 @@ mod tests {
     fn migrates_to_latest() {
         let db = Db::open_in_memory().unwrap();
         assert_eq!(schema_version(&db.conn()).unwrap(), LATEST_VERSION);
+    }
+
+    /// Mail stored before migration 9: a PDF marked "inline" becomes an
+    /// attachment like any other, a picture in the text stays one.
+    #[test]
+    fn files_marked_inline_become_attachments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            register_functions(&conn).unwrap();
+            for sql in &MIGRATIONS[..8] {
+                let tx = conn.transaction().unwrap();
+                tx.execute_batch(sql).unwrap();
+                tx.commit().unwrap();
+            }
+            conn.pragma_update(None, "user_version", 8).unwrap();
+            for (id, mime) in [(1, "application/pdf"), (2, "image/png")] {
+                conn.execute(
+                    "INSERT INTO messages (id, hash, added_at) VALUES (?1, ?1, 0)",
+                    [id],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO attachments (message_id, part, filename, mime_type, size, is_inline) VALUES (?1, '1', 'f', ?2, 1, 1)",
+                    rusqlite::params![id, mime],
+                )
+                .unwrap();
+            }
+        }
+        let db = Db::open(&path).unwrap();
+        let got: Vec<(bool, bool)> = db
+            .conn()
+            .prepare("SELECT m.has_attachments, a.is_inline FROM messages m JOIN attachments a ON a.message_id = m.id ORDER BY m.id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(got, [(true, false), (false, true)]);
     }
 
     #[test]

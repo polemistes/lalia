@@ -113,14 +113,14 @@ fn reads_headers_bodies_and_attachments() {
         .iter()
         .find(|a| a.mime_type == "image/png")
         .unwrap();
-    assert!(pic.is_inline);
+    assert!(pic.is_inline && pic.in_body);
     assert!(html.contains(&format!("lalia-att:{}", pic.id)), "{html}");
     let notes = m
         .attachments
         .iter()
         .find(|a| a.filename == "notes.txt")
         .unwrap();
-    assert!(!notes.is_inline);
+    assert!(!notes.is_inline && !notes.in_body);
     assert_eq!(
         core.attachment_content(notes.id).unwrap().data,
         b"Bring boots."
@@ -164,4 +164,52 @@ fn quiet_flag_changes_leave_no_undo_record() {
     assert_eq!(m.is_read, !start);
     assert!(m.is_flagged);
     assert!(core.list_bulk_actions(10).unwrap().is_empty());
+}
+
+/// Apple Mail marks PDFs "inline", and phones do it to photos, in HTML mail
+/// that does not show them itself. They are files the user must be able to
+/// see, and mail with a PDF has an attachment.
+#[test]
+fn files_marked_inline_are_not_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let mbox = dir.path().join("a.mbox");
+    std::fs::write(
+        &mbox,
+        format!(
+            "From MAILER-DAEMON Tue Dec  1 10:00:00 2026\n\
+From: Anna <anna@example.org>\nSubject: Scan\nMessage-ID: <scan@example.org>\nMIME-Version: 1.0\n\
+Content-Type: multipart/mixed; boundary=\"m\"\n\n\
+--m\nContent-Type: text/html; charset=utf-8\n\n<p>See the scan.</p><img src=\"cid:logo@x\">\n\
+--m\nContent-Type: application/pdf; name=\"scan.pdf\"\nContent-Disposition: inline; filename=\"scan.pdf\"\n\nPDF\n\
+--m\nContent-Type: image/png; name=\"photo.png\"\nContent-Disposition: inline; filename=\"photo.png\"\nContent-Transfer-Encoding: base64\n\n{PNG_1PX}\n\
+--m\nContent-Type: image/png; name=\"logo.png\"\nContent-ID: <logo@x>\nContent-Disposition: inline; filename=\"logo.png\"\nContent-Transfer-Encoding: base64\n\n{PNG_1PX}\n\
+--m--\n\n"
+        ),
+    )
+    .unwrap();
+    let core = Core::open(dir.path().join("data")).unwrap();
+    core.import(&mbox, &ImportOptions::default()).unwrap();
+    let id: i64 = core
+        .db()
+        .conn()
+        .query_row(
+            "SELECT id FROM messages WHERE has_attachments = 1",
+            [],
+            |r| r.get(0),
+        )
+        .expect("the mail has an attachment");
+    let m = core.read_message(id, false).unwrap();
+    let seen: Vec<(&str, bool, bool)> = m
+        .attachments
+        .iter()
+        .map(|a| (a.filename.as_str(), a.is_inline, a.in_body))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("scan.pdf", false, false),
+            ("photo.png", true, false),
+            ("logo.png", true, true)
+        ]
+    );
 }

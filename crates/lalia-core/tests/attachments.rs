@@ -302,13 +302,17 @@ fn unreadable_images_are_marked_and_thumbnails_follow_the_trash() {
     // over an existing file.
     let out = dir.path().join("out");
     std::fs::create_dir(&out).unwrap();
-    let s1 = core.save_attachment(by_name["good.png"].id, &out).unwrap();
-    let s2 = core.save_attachment(by_name["good.png"].id, &out).unwrap();
+    let s1 = core
+        .save_attachment(by_name["good.png"].id, &out, false)
+        .unwrap();
+    let s2 = core
+        .save_attachment(by_name["good.png"].id, &out, false)
+        .unwrap();
     assert!(s1.path.ends_with("good.png"));
     assert!(s2.path.ends_with("good (2).png"));
     assert_eq!(std::fs::read(&s1.path).unwrap(), png);
     let evil = core
-        .save_attachment(by_name["../../evil.png"].id, &out)
+        .save_attachment(by_name["../../evil.png"].id, &out, false)
         .unwrap();
     assert!(
         std::path::Path::new(&evil.path).starts_with(&out),
@@ -316,11 +320,15 @@ fn unreadable_images_are_marked_and_thumbnails_follow_the_trash() {
         evil.path
     );
     assert!(
-        core.save_attachment(by_name["good.png"].id, std::path::Path::new(&s1.path))
-            .is_err()
+        core.save_attachment(
+            by_name["good.png"].id,
+            std::path::Path::new(&s1.path),
+            false
+        )
+        .is_err()
     );
     let named = out.join("chosen.bin");
-    core.save_attachment(by_name["good.png"].id, &named)
+    core.save_attachment(by_name["good.png"].id, &named, false)
         .unwrap();
     assert_eq!(std::fs::read(&named).unwrap(), png);
 
@@ -372,4 +380,138 @@ fn the_attachments_view() {
             .iter()
             .all(|a| a.mime_type == "application/pdf")
     );
+}
+
+/// Files as mail programs send them: names in other alphabets, the same
+/// name twice, no name, a name with characters only some systems take, and
+/// one part that has been damaged since.
+fn mail_with_files(dir: &std::path::Path) -> (Core, i64) {
+    let part = |headers: &str, body: &str| format!("--b\n{headers}\n\n{body}\n");
+    let mbox = dir.join("files.mbox");
+    let text = String::from(
+        "From - Sat Dec  5 10:41:38 2026\nFrom: a@example.org\nSubject: Files\nMessage-ID: <files@example.org>\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"b\"\n\n",
+    ) + &part("Content-Type: text/plain", "Here they are.")
+        + &part(
+            "Content-Type: application/pdf\nContent-Disposition: attachment; filename*=UTF-8''S%C3%B8knad%20%C3%A5r%202026.pdf",
+            "one",
+        )
+        + &part(
+            "Content-Type: text/csv; name=\"=?UTF-8?B?5aCx5ZGK5pu4LmNzdg==?=\"\nContent-Disposition: attachment",
+            "two",
+        )
+        + &part(
+            "Content-Type: text/x-log\nContent-Disposition: attachment; filename=\"notes.txt\"",
+            "three",
+        )
+        + &part(
+            "Content-Type: text/x-log\nContent-Disposition: attachment; filename=\"notes.txt\"",
+            "four",
+        )
+        + &part(
+            "Content-Type: application/pdf\nContent-Disposition: attachment",
+            "five",
+        )
+        + "--b--\n\n";
+    std::fs::write(&mbox, text).unwrap();
+    let core = Core::open(dir.join("data")).unwrap();
+    core.import(&mbox, &ImportOptions::default()).unwrap();
+    let id = core
+        .db()
+        .conn()
+        .query_row("SELECT id FROM messages", [], |r| r.get(0))
+        .unwrap();
+    (core, id)
+}
+
+#[test]
+fn all_files_of_a_mail_are_saved_under_their_own_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, message) = mail_with_files(dir.path());
+    let ids: Vec<i64> = core
+        .read_message(message, false)
+        .unwrap()
+        .attachments
+        .iter()
+        .map(|a| a.id)
+        .collect();
+    assert_eq!(ids.len(), 5);
+    assert_eq!(
+        core.attachment_file_name(ids[0]).unwrap(),
+        "Søknad år 2026.pdf"
+    );
+    let nameless = format!("attachment-{}.pdf", ids[4]);
+    assert_eq!(core.attachment_file_name(ids[4]).unwrap(), nameless);
+    assert!(core.attachment_file_name(i64::MAX).is_err());
+
+    let out = dir.path().join("out");
+    assert!(
+        core.save_attachments(&ids, &out).is_err(),
+        "there is no such folder"
+    );
+    std::fs::create_dir(&out).unwrap();
+    // A file of the user's own with one of the names stays as it is.
+    std::fs::write(out.join("報告書.csv"), "mine").unwrap();
+    let r = core.save_attachments(&ids, &out).unwrap();
+    assert_eq!(r.failed, []);
+    assert_eq!(std::path::Path::new(&r.folder), out);
+    let mut names: Vec<(String, String)> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .map(|e| {
+            (
+                e.file_name().into_string().unwrap(),
+                std::fs::read_to_string(e.path()).unwrap(),
+            )
+        })
+        .collect();
+    names.sort();
+    let mut want: Vec<(String, String)> = [
+        ("Søknad år 2026.pdf", "one"),
+        ("報告書.csv", "mine"),
+        ("報告書 (2).csv", "two"),
+        ("notes.txt", "three"),
+        ("notes (2).txt", "four"),
+        (nameless.as_str(), "five"),
+    ]
+    .map(|(n, c)| (n.to_string(), c.to_string()))
+    .to_vec();
+    want.sort();
+    assert_eq!(names, want);
+
+    // One that cannot be read does not stop the others.
+    let again = dir.path().join("again");
+    std::fs::create_dir(&again).unwrap();
+    let r = core
+        .save_attachments(&[ids[0], i64::MAX, ids[2]], &again)
+        .unwrap();
+    assert_eq!((r.saved.len(), r.failed.len()), (2, 1));
+    assert_eq!(r.failed[0].id, i64::MAX);
+}
+
+#[test]
+fn a_file_is_replaced_only_when_asked_and_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, message) = mail_with_files(dir.path());
+    let id = core.read_message(message, false).unwrap().attachments[0].id;
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let file = out.join("chosen name.pdf");
+    std::fs::write(&file, "an older and longer version").unwrap();
+    assert!(core.save_attachment(id, &file, false).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "an older and longer version"
+    );
+    let r = core.save_attachment(id, &file, true).unwrap();
+    assert_eq!(std::path::Path::new(&r.path), file);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one");
+    // Into a folder, "replace" still does not replace: nobody was asked
+    // about the file there.
+    core.save_attachment(id, &out, false).unwrap();
+    let second = core.save_attachment(id, &out, true).unwrap();
+    assert!(
+        second.path.ends_with("Søknad år 2026 (2).pdf"),
+        "{second:?}"
+    );
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 3);
 }

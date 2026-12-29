@@ -22,7 +22,7 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/polemistes/lalia"
 license=('GPL-3.0-or-later')
 depends=('webkit2gtk-4.1' 'gtk3' 'glib2' 'libsoup3' 'cairo' 'gdk-pixbuf2' 'dbus' 'gcc-libs' 'glibc'
-         'hicolor-icon-theme' 'xdg-utils')
+         'hicolor-icon-theme' 'xdg-utils' 'xdg-desktop-portal')
 makedepends=('cargo' 'git' 'nodejs' 'pnpm')
 optdepends=('gnome-keyring: keep account passwords (any Secret Service provider will do)'
             'kwallet: keep account passwords on KDE'

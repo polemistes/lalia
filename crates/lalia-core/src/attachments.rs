@@ -8,6 +8,10 @@
 //! is recognized). Their content is decoded from the stored message when
 //! asked for, and checked against that hash.
 //!
+//! Files are saved under the name they were sent with, changed only where
+//! the system cannot have it. A file that exists is replaced only when the
+//! caller says so, and then in one step.
+//!
 //! Thumbnails are made for images (PNG, JPEG, GIF, WebP, BMP), at most
 //! [`THUMB_SIZE`] pixels on the longer side, and kept in `thumbnails/` in
 //! the data directory, one file per distinct content. An attachment whose
@@ -54,6 +58,24 @@ pub struct SavedAttachment {
     pub size: u64,
 }
 
+/// An attachment that could not be saved with the others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct UnsavedAttachment {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: i64,
+    pub error: String,
+}
+
+/// What came of saving several attachments into one folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SavedAttachments {
+    pub folder: String,
+    pub saved: Vec<SavedAttachment>,
+    pub failed: Vec<UnsavedAttachment>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ThumbnailReport {
@@ -67,16 +89,25 @@ pub struct ThumbnailReport {
     pub remaining: u64,
 }
 
-/// A file name that is safe to create in a directory: no path separators,
-/// no control characters, not empty, not a dot name, not too long.
+/// Characters a file name cannot have here, or that would make it look like
+/// something else: path separators (of any system, since the name comes
+/// from the sender's), control characters, and the marks that turn the
+/// direction of text ("gpj.exe" shown as "exe.jpg").
+fn unfit_for_a_name(c: char) -> bool {
+    matches!(c, '/' | '\\')
+        || c.is_control()
+        || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        || (cfg!(any(windows, target_os = "macos", target_os = "android")) && c == ':')
+        || (cfg!(any(windows, target_os = "android"))
+            && matches!(c, '*' | '?' | '"' | '<' | '>' | '|'))
+}
+
+/// A file name that can be created in a directory: the given one where that
+/// is possible, with no path in it, not empty, not a dot name, not too long.
 pub fn safe_file_name(name: &str, fallback: &str) -> String {
     let cleaned: String = name
         .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
+        .map(|c| if unfit_for_a_name(c) { '_' } else { c })
         .collect();
     let trimmed = cleaned.trim().trim_matches('.').trim();
     let mut out = if trimmed.is_empty() {
@@ -136,6 +167,41 @@ fn write_new(path: &Path, data: &[u8]) -> Result<()> {
         .map_err(|e| Error::io("write the file", e))?;
     f.sync_all().map_err(|e| Error::io("write the file", e))?;
     Ok(())
+}
+
+/// Write `data` to `path`, in the place of the file that may be there. The
+/// old file stays whole until the new one is complete.
+fn write_over(path: &Path, data: &[u8]) -> Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let tmp = dir.join(format!(".lalia-{}.part", uuid::Uuid::new_v4().simple()));
+    let done = write_new(&tmp, data)
+        .and_then(|()| fs::rename(&tmp, path).map_err(|e| Error::io("replace the file", e)));
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// What to call an attachment that was sent without a name.
+fn nameless(id: i64, mime_type: &str) -> String {
+    let ext = match mime_type {
+        "message/rfc822" => return format!("message-{id}.eml"),
+        "application/pdf" => "pdf",
+        "application/zip" => "zip",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/png" => "png",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/tiff" => "tiff",
+        "image/heic" => "heic",
+        "text/plain" => "txt",
+        "text/html" => "html",
+        "text/csv" => "csv",
+        "text/calendar" => "ics",
+        "text/vcard" | "text/x-vcard" => "vcf",
+        _ => return format!("attachment-{id}"),
+    };
+    format!("attachment-{id}.{ext}")
 }
 
 /// Make a thumbnail: JPEG for opaque images, PNG for ones with
@@ -248,28 +314,72 @@ impl Core {
         })
     }
 
+    /// The name an attachment is saved under: its own, as far as the system
+    /// can have it.
+    pub fn attachment_file_name(&self, id: i64) -> Result<String> {
+        let (name, mime): (String, String) = self
+            .db()
+            .conn()
+            .query_row(
+                "SELECT filename, mime_type FROM attachments WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| Error::not_found(format!("no attachment {id}")))?;
+        Ok(safe_file_name(&name, &nameless(id, &mime)))
+    }
+
     /// Save an attachment. If `dest` is a directory, the file goes in it
-    /// under the attachment's own (cleaned) name, numbered if that name is
-    /// taken; otherwise `dest` is the file to create. An existing file is
-    /// never replaced.
-    pub fn save_attachment(&self, id: i64, dest: &Path) -> Result<SavedAttachment> {
+    /// under the attachment's own name, numbered if that name is taken;
+    /// otherwise `dest` is the file to write. A file that is there already
+    /// is replaced only with `replace`.
+    pub fn save_attachment(&self, id: i64, dest: &Path, replace: bool) -> Result<SavedAttachment> {
         let c = self.attachment_content(id)?;
         let path = if dest.is_dir() {
-            free_path(
-                dest,
-                &safe_file_name(&c.filename, &format!("attachment-{id}")),
-            )
+            let path = free_path(dest, &self.attachment_file_name(id)?);
+            write_new(&path, &c.data)?;
+            path
         } else {
-            if dest.exists() {
+            if !dest.exists() {
+                write_new(dest, &c.data)?;
+            } else if replace {
+                write_over(dest, &c.data)?;
+            } else {
                 return Err(Error::invalid("the file exists already"));
             }
             dest.to_path_buf()
         };
-        write_new(&path, &c.data)?;
         Ok(SavedAttachment {
             path: path.to_string_lossy().into_owned(),
             size: c.data.len() as u64,
         })
+    }
+
+    /// Save several attachments into a folder, each under its own name,
+    /// numbered if that name is taken. One that cannot be saved does not
+    /// stop the others.
+    pub fn save_attachments(&self, ids: &[i64], folder: &Path) -> Result<SavedAttachments> {
+        if !folder.is_dir() {
+            return Err(Error::not_found(format!(
+                "there is no folder {}",
+                folder.display()
+            )));
+        }
+        let mut out = SavedAttachments {
+            folder: folder.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        for &id in ids {
+            match self.save_attachment(id, folder, false) {
+                Ok(s) => out.saved.push(s),
+                Err(e) => out.failed.push(UnsavedAttachment {
+                    id,
+                    error: e.message,
+                }),
+            }
+        }
+        Ok(out)
     }
 
     /// The thumbnail of one attachment, made now if needed. None when the
@@ -426,7 +536,19 @@ mod tests {
         assert_eq!(safe_file_name("a\u{0}b\r\nc.pdf", "x"), "a_b__c.pdf");
         assert_eq!(safe_file_name("  ..  ", "fallback"), "fallback");
         assert_eq!(safe_file_name("", "fallback"), "fallback");
-        assert_eq!(safe_file_name("C:\\x.txt", "f"), "C__x.txt");
+        // A name is kept as it is where the system can have it.
+        let odd = "Report: ready? \"v2\" <final>.pdf";
+        if cfg!(windows) {
+            assert_eq!(safe_file_name(odd, "f"), "Report_ ready_ _v2_ _final_.pdf");
+        } else if cfg!(target_os = "linux") {
+            assert_eq!(safe_file_name(odd, "f"), odd);
+        }
+        assert!(!safe_file_name("C:\\x.txt", "f").contains('\\'));
+        // Shown as "invoice_exe.pdf" if the mark were kept.
+        assert_eq!(
+            safe_file_name("invoice_\u{202e}fdp.exe", "f"),
+            "invoice__fdp.exe"
+        );
         assert_eq!(safe_file_name("Søknad.pdf", "f"), "Søknad.pdf");
         let long = format!("{}.pdf", "ø".repeat(300));
         let s = safe_file_name(&long, "f");
