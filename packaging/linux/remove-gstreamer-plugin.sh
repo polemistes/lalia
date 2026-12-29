@@ -99,7 +99,11 @@ rebuild_rpm() {
     local pkg=$1 dir=$2 mode user group name what
     local root=$dir/root
     mkdir "$root"
-    rpm2cpio "$pkg" | (cd "$root" && cpio -idm --quiet --no-absolute-filenames)
+    # Older versions of rpm2cpio report a failure after unpacking everything,
+    # because Tauri leaves the size of the contents out of the package. A file
+    # that is missing or damaged is found by the comparison at the end.
+    { rpm2cpio "$pkg" || true; } \
+        | (cd "$root" && cpio -idm --quiet --no-absolute-filenames)
     [ -e "$root/$plugin" ] || return 0
     remove_plugin "$root"
     {
