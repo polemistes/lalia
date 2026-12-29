@@ -156,7 +156,10 @@ try {
   // its name from the subject and asks before it throws the text away.
   {
     const run = (script, ...args) => wd("POST", `/session/${session}/execute/sync`, { script, args });
-    const press = (name) => run("[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === arguments[0]).click()", name);
+    // The click comes after the script has answered: one that closes the
+    // window would otherwise sometimes take the answer with it ("Could not
+    // parse script result").
+    const press = (name) => run("const b = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === arguments[0]); setTimeout(() => b.click(), 50); return b !== undefined;", name);
     const windows = () => wd("GET", `/session/${session}/window/handles`);
     const go = (handle) => wd("POST", `/session/${session}/window`, { handle });
     const [main] = await windows();

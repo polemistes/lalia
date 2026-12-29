@@ -12,7 +12,7 @@ import { join } from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { expect, openApp, rows, search, shot, test, writeMbox, writing, type Lalia } from "./fixtures";
+import { clickToClose, expect, openApp, rows, search, shot, test, writeMbox, writing, type Lalia } from "./fixtures";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
@@ -166,9 +166,7 @@ test("several files are attached at once, dropped and pasted, removed, and sent"
   await c.getByLabel("Subject").fill("Four files");
   await c.getByLabel("Message text").fill("Here they are.");
   await shot(c, "m10-compose");
-  const closed = c.waitForEvent("close");
-  await c.getByRole("button", { name: "Send" }).click();
-  await closed;
+  await clickToClose(c, c.getByRole("button", { name: "Send" }));
   await expect(page.getByText("Sent to 1 recipient")).toBeVisible();
   await expect.poll(() => sink.delivered().length).toBe(1);
   expect(await sentFiles(lalia, "Four files")).toEqual([
@@ -188,9 +186,7 @@ test("a forwarded mail brings its files along, listed by name", async ({ page, l
   const c = await writing(page, () => page.getByTestId("reader").getByRole("button", { name: "Forward" }).click());
   await expect(c.getByLabel("Attached files").locator(".name")).toHaveText(["Minutes, final (2).txt", "Scan.pdf", "notes.txt", "notes.txt"]);
   // Nothing has been written yet, so it closes without a question.
-  const closed = c.waitForEvent("close");
-  await c.getByRole("button", { name: "Discard" }).click();
-  await closed;
+  await clickToClose(c, c.getByRole("button", { name: "Discard" }));
 });
 
 test("two messages are written at once, and none is lost without a question", async ({ page, lalia }) => {
@@ -218,9 +214,7 @@ test("two messages are written at once, and none is lost without a question", as
   await ask.getByRole("button", { name: "Keep writing" }).click();
   await expect(first.getByLabel("Subject")).toHaveValue("The first");
 
-  let closed = second.waitForEvent("close");
-  await second.getByRole("button", { name: "Send" }).click();
-  await closed;
+  await clickToClose(second, second.getByRole("button", { name: "Send" }));
   await expect.poll(() => sink.delivered().length).toBe(1);
   await expect(first.getByLabel("Subject")).toHaveValue("The first");
 
@@ -229,12 +223,9 @@ test("two messages are written at once, and none is lost without a question", as
   void first.close({ runBeforeUnload: true });
   expect((await question).type()).toBe("beforeunload");
   await (await question).dismiss();
-  await first.getByRole("button", { name: /Discard|Keep writing/ }).first().click();
-  closed = first.waitForEvent("close");
-  const discard = first.getByRole("button", { name: "Discard message" });
-  if (!(await discard.isVisible())) await first.getByRole("button", { name: "Discard", exact: true }).click();
-  await discard.click();
-  await closed;
+  await expect(ask).toBeVisible();
+  await expect(first.getByLabel("Subject")).toHaveValue("The first");
+  await clickToClose(first, ask.getByRole("button", { name: "Discard message" }));
   expect(sink.delivered().length).toBe(1);
 });
 

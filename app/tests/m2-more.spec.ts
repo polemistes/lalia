@@ -8,7 +8,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { count, expect, listStatus, menu, openApp, rows, search, shot, test, writeMbox, writing, type Lalia } from "./fixtures";
+import { clickToClose, count, expect, listStatus, menu, openApp, rows, search, shot, test, writeMbox, writing, type Lalia } from "./fixtures";
 
 async function sendingAccount(l: Lalia) {
   const sink = await l.smtp();
@@ -33,7 +33,7 @@ test("compose: write with address completion, check, send to the test sink; repl
   await c.getByRole("button", { name: "Check" }).click();
   await expect(c.getByTestId("compose-check")).toContainText("Ready: 1 recipient");
   await shot(c, "m2-compose");
-  await c.getByRole("button", { name: "Send" }).click();
+  await clickToClose(c, c.getByRole("button", { name: "Send" }));
   await expect(page.getByText("Sent to 1 recipient")).toBeVisible();
   await expect.poll(() => sink.delivered().length).toBe(1);
 
@@ -44,7 +44,7 @@ test("compose: write with address completion, check, send to the test sink; repl
   c = await writing(page, () => page.getByTestId("reader").getByRole("button", { name: "Reply", exact: true }).click());
   await expect(c.getByLabel("Subject")).toHaveValue(/^Re: /);
   await expect(c.getByLabel("Message text")).toHaveValue(/wrote:/);
-  await c.getByRole("button", { name: "Send" }).click();
+  await clickToClose(c, c.getByRole("button", { name: "Send" }));
   await expect(page.getByText(/Sent to 1 recipient/).last()).toBeVisible();
   await expect.poll(() => sink.delivered().length).toBe(2);
 });

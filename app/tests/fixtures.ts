@@ -176,6 +176,19 @@ export async function writing(page: Page, open: () => Promise<unknown>): Promise
   return w;
 }
 
+/**
+ * Click something that closes the window `w`, and wait until it has closed.
+ * The window may be gone before the click is reported as done, which
+ * Playwright takes for an error.
+ */
+export async function clickToClose(w: Page, button: Locator) {
+  const closed = w.waitForEvent("close");
+  await button.click().catch((e) => {
+    if (!w.isClosed()) throw e;
+  });
+  await closed;
+}
+
 /** The list rows currently rendered. */
 export const rows = (page: Page) => page.locator("[data-testid=message-list] .msg");
 
