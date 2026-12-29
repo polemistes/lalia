@@ -67,6 +67,7 @@ git diff --exit-code app/src/generated               # generated TypeScript is c
 - Another program at the test Dovecot: `lalia dev imap-flags SUBJECT --port P --user U --password PW [--add '\Seen'] [--remove ...]` sets flags as a phone would and prints the flags the mail has.
 - Sorting mail: `lalia box`, `lalia rule` (the filters), `lalia tag` and `lalia people` (the address books); `--help` on each. `lalia search` and `lalia views run` take the "Show only" options `--location`, `--account`, `--person`, `--contact` and `--tag`.
 - `lalia dev organize` gives a data directory of generated mail three accounts without servers, boxes, filters and tags. The bench and the Playwright tests of the left pane start from it.
+- SQLite is built in, except in the Arch package and in the `check` workflow, which use the system's. To test with that one: `LIBSQLITE3_SYS_USE_PKG_CONFIG=1 CARGO_TARGET_DIR=target/system-sqlite cargo test --release --workspace`.
 - Release tests are much faster than debug ones; use `--release`.
 - Arch package: `(cd packaging/arch && makepkg -f)` builds the commit that is checked out, so commit first. Test it without installing: `packaging/smoke/arch-package.sh packaging/arch/lalia-*.pkg.tar.*`.
 - Smoke test of a built app: `xvfb-run -a node packaging/smoke/webdriver-smoke.mjs target/release/lalia-app target/release/lalia`. It must never open a window on the desktop: the script refuses to run without `DISPLAY` and drops `WAYLAND_DISPLAY`.

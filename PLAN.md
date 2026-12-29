@@ -23,14 +23,14 @@ Lalia is a desktop and mobile email client whose strength is organizing, sorting
 | Part | Choice |
 |---|---|
 | Core | Rust, one library crate `lalia-core` |
-| Storage | One `.eml` file per message, named by SHA-256, plus a SQLite index with FTS5 full-text search |
+| Storage | One `.eml` file per message, named by SHA-256, plus a SQLite index with FTS5 full-text search. SQLite is built in, except in the Arch package, which uses the system's (M4) |
 | Mail parsing and building | `mail-parser`, `mail-builder` |
 | IMAP, SMTP | `async-imap` (chosen at the start of the build: mature, pluggable authenticators for XOAUTH2 and OAUTHBEARER); a small SMTP submission client of our own on the same TLS code (`lettre` was planned, but it cannot use our TLS setup, so a pinned certificate would not work for sending) |
 | Import | Own streaming parsers for mbox (with Thunderbird status and tag headers) and Maildir (with Evolution's layout) |
 | Thumbnails | `image` crate for pictures; PDF pages rendered in the UI with pdf.js |
 | Showing HTML mail | `ammonia` sanitizes in the core; remote images are removed until allowed; the UI shows the result in a sandboxed frame with a content security policy |
 | Passwords and tokens | OS keyring, never in the database or logs: `keyring-core` with the native stores on macOS and Windows, `secret-service` 6 (Secret Service over D-Bus) on Linux. The `keyring` 4 bundle is not used because its Linux store pulls in zbus 5 parts that RustSec marks as unmaintained |
-| TLS | `rustls` with `ring` through `tokio-rustls`; trust roots from the OS plus `webpki-roots`; an account can pin a server certificate by SHA-256 for self-signed servers |
+| TLS | `rustls` with `ring` through `tokio-rustls`; on Linux the trust roots are the system's list and nothing else, so that a certificate authority the distribution removes is no longer trusted here either; on Windows, macOS and Android `webpki-roots` (Mozilla's list) is built in as well; an account can pin a server certificate by SHA-256 for self-signed servers |
 | App shell | Tauri 2 |
 | Desktop notifications | `notify-rust`, called from the shell. Not Tauri's notification plugin: on Linux it pulls in the zbus 5 parts that RustSec marks as unmaintained, while `notify-rust` alone uses the zbus 6 the keyring code already has. Both use zbus with its own runtime (`notify-rust` with feature `z`, not `z-with-tokio`): the keyring library cannot work with zbus's `tokio` feature, and one crate turning it on turns it on for the whole app |
 | UI | TypeScript, React, virtualized lists |
@@ -240,7 +240,9 @@ Check, on the 200,000-mail fixture with a release build (`cargo test --release -
 - Arch: `makepkg` in `packaging/arch` builds the checked-out commit (from `git archive`, so nothing uncommitted or ignored gets in) and keeps the build machine's paths out of the binaries. The same PKGBUILD gives an x86_64 package on Arch Linux and an aarch64 package on Arch Linux ARM. `packaging/smoke/arch-package.sh` runs the smoke test on the package file without installing it.
 - deb, rpm and AppImage are built on Ubuntu 22.04, the oldest system GitHub offers, so that they also run on older systems. The deb is then installed and tested on Ubuntu 22.04, 24.04 and 26.04, the rpm on the current Fedora, and the AppImage on Ubuntu 22.04 and 26.04.
 - All of that is done for x86_64 and for 64-bit ARM (arm64 in deb names, aarch64 in rpm and AppImage names), on GitHub's machines of each kind (`ubuntu-22.04` and `ubuntu-22.04-arm`, and so on). The core tests run on both when the packages are built.
-- Tauri's bundler puts its own small GStreamer plugin (`libgsttauriasset.so`, Apache-2.0, downloaded as a binary from the Tauri project) into the deb and rpm. Lalia does not use it and Tauri has no switch for it. The Arch package does not contain it.
+- Libraries come from the distribution where it has them: GTK, WebKitGTK and what belongs to them are requirements of every package except the AppImage, which carries its own so that it runs anywhere. Every package but the AppImage requires `ca-certificates` too. Rust libraries are compiled in, as in the distributions' own packages.
+- SQLite is a requirement of the Arch package (`LIBSQLITE3_SYS_USE_PKG_CONFIG=1` in the PKGBUILD). It stays built in in the deb and rpm: the database code needs 3.45.3, and one deb serves Ubuntu releases that have 3.37 and 3.45.1. So both kinds are tested: the **check** workflow runs everything against Arch's SQLite, the **build** workflow runs the core tests against the built-in one.
+- Tauri's bundler puts its own small GStreamer plugin (`libgsttauriasset.so`, downloaded as a binary from the Tauri project) into the deb and rpm. Lalia does not use it and Tauri has no switch for it, so `packaging/linux/remove-gstreamer-plugin.sh` builds the two packages again without it, and fails if anything else in them would change. The Arch package and the AppImage never had it.
 
 **M5. Windows and macOS.** Built and tested by the **build** workflow, Windows for x86_64 and for ARM (`windows-11-arm`), macOS for Apple silicon and for Intel. Check: core tests and an app start-up smoke test pass on all four.
 
@@ -414,4 +416,5 @@ Checklist:
 - [x] M8 The left pane: boxes instead of categories (with notification per box), tags written to the server as IMAP keywords, filters that set a box, tags or both, Inbox/Unread/Sent/Drafts, Location, accounts as checkboxes, personal and collected address books with bulk hiding, "Show only" by location, accounts, people and tags
 - [x] After the owner's test of daily use: new mail at once through IMAP IDLE, and read marks, flags and tags sent to the server at once (the watcher)
 - [x] M10 Attachments and writing: many files at once, saving under their own names and all together, a window for each message being written, file dialogs that belong to their window
+- [x] Libraries from the system (the owner's wish): the Arch package uses the system's SQLite, Linux trusts only the system's certificate authorities, and Tauri's unused GStreamer plugin is out of the deb and rpm (M4)
 - [ ] M9 Android: mail checked every 15 minutes in the background, with Android notifications. Postponed by the owner: do not start it until they ask (section 8 says what it needs first)

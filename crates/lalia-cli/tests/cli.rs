@@ -1134,6 +1134,84 @@ impl Drop for Running {
     }
 }
 
+/// A server certificate counts when the system's list of certificate
+/// authorities (here a file of our own in its place) vouches for it, and on
+/// Linux nothing else does: there is no built-in list to fall back on.
+#[test]
+fn trusts_the_systems_certificate_authorities() {
+    use lalia_testkit::dovecot::{Dovecot, TestCert, User};
+    use std::io::Write;
+
+    let user = User::new("tlstester", "cli-tls-password");
+    let cert = TestCert::generate().unwrap();
+    let Some(dv) = Dovecot::start_or_skip_with(std::slice::from_ref(&user), Some(&cert)) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let listed = dir.path().join("listed.pem");
+    std::fs::write(&listed, &cert.cert_pem).unwrap();
+    let other = dir.path().join("other.pem");
+    std::fs::write(&other, TestCert::generate().unwrap().cert_pem).unwrap();
+    let empty = dir.path().join("empty.pem");
+    std::fs::write(&empty, "").unwrap();
+
+    let cmd = |authorities: &std::path::Path| {
+        let mut c = lalia();
+        c.env("SSL_CERT_FILE", authorities)
+            .env_remove("SSL_CERT_DIR")
+            .env("LALIA_TEST_SECRETS_FILE", dir.path().join("secrets.json"))
+            .arg("--data-dir")
+            .arg(dir.path().join("data"));
+        c
+    };
+    let add = |pin: Option<&str>| {
+        let mut c = cmd(&empty);
+        c.args(["accounts", "add", "--email", "tlstester@example.org"])
+            .args(["--username", "tlstester", "--imap-host", "127.0.0.1"])
+            .args(["--imap-port", &dv.tls_port.unwrap().to_string()])
+            .args(["--imap-security", "tls", "--password-stdin"]);
+        if let Some(pin) = pin {
+            c.args(["--tls-pin", pin]);
+        }
+        let mut child = c
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"cli-tls-password\n")
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["id"].as_str().unwrap().to_string()
+    };
+    let refused = |authorities: &std::path::Path, id: &str| {
+        let out = cmd(authorities)
+            .args(["accounts", "test", id])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    };
+
+    let id = add(None);
+    run_ok(cmd(&listed).args(["accounts", "test", &id]));
+    let e = refused(&other, &id);
+    assert!(e.contains("TLS"), "{e}");
+    if cfg!(target_os = "linux") {
+        let e = refused(&empty, &id);
+        assert!(e.contains("ca-certificates"), "{e}");
+    }
+
+    // A pinned certificate needs no list.
+    let pinned = add(Some(&lalia_core::imap::tls::fingerprint(&cert.der)));
+    run_ok(cmd(&empty).args(["accounts", "test", &pinned]));
+}
+
 #[test]
 fn watch_from_cli() {
     use lalia_testkit::dovecot::{Dovecot, User};

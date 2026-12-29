@@ -5,6 +5,9 @@
 # Linux container so that Dovecot 2.4 (the IMAP test server) matches the
 # development machine. Tests run as a normal user, because the test Dovecot
 # runs as the user who starts it.
+#
+# Everything here uses Arch's SQLite, as the Arch package does. The built-in
+# one, which all other packages have, is tested by the build workflow.
 
 name: check
 
@@ -27,11 +30,12 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       LALIA_REQUIRE_DOVECOT: "1"
+      LIBSQLITE3_SYS_USE_PKG_CONFIG: "1"
     steps:
       - name: Install packages
         run: |
           pacman -Syu --noconfirm --needed base-devel git rust dovecot \
-            webkit2gtk-4.1 librsvg nodejs pnpm chromium dbus gnome-keyring
+            webkit2gtk-4.1 librsvg sqlite nodejs pnpm chromium dbus gnome-keyring
           pacman -S --noconfirm --needed cargo-deny || true
           useradd -m builder
 
@@ -73,6 +77,9 @@ jobs:
 
       - name: Tests
         run: runuser -u builder -- env LALIA_REQUIRE_DOVECOT=1 cargo test --release --workspace
+
+      - name: The tests used the system's SQLite
+        run: readelf -d target/release/lalia | grep 'NEEDED.*libsqlite3\.so'
 
       # The app's keyring calls, against a GNOME Keyring made for the test.
       - name: Keyring inside the app's async runtime

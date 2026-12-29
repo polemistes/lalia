@@ -22,13 +22,13 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/polemistes/lalia"
 license=('GPL-3.0-or-later')
 depends=('webkit2gtk-4.1' 'gtk3' 'glib2' 'libsoup3' 'cairo' 'gdk-pixbuf2' 'dbus' 'gcc-libs' 'glibc'
-         'hicolor-icon-theme' 'xdg-utils' 'xdg-desktop-portal')
+         'wayland' 'sqlite>=3.45.3' 'ca-certificates' 'hicolor-icon-theme' 'xdg-utils' 'xdg-desktop-portal')
 makedepends=('cargo' 'git' 'nodejs' 'pnpm')
 optdepends=('gnome-keyring: keep account passwords (any Secret Service provider will do)'
             'kwallet: keep account passwords on KDE'
             'keepassxc: keep account passwords in a KeePass database')
-# ring and the bundled SQLite are C code that does not link with makepkg's LTO
-# flags. The release profile has no debug information to split off.
+# ring has C code that does not link with makepkg's LTO flags. The release
+# profile has no debug information to split off.
 options=('!lto' '!debug')
 source=()
 sha256sums=()
@@ -63,6 +63,9 @@ build() {
   # up in panic messages otherwise).
   export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$srcdir/lalia=/lalia"
 
+  # The system's SQLite instead of the one the Rust library carries.
+  export LIBSQLITE3_SYS_USE_PKG_CONFIG=1
+
   # The UI first: the app embeds app/dist.
   (cd app && pnpm build)
   cargo build --frozen --release -p lalia-app
@@ -79,6 +82,14 @@ check() {
     error "the packaged command line has the development bridge"
     return 1
   fi
+  # Without the system's SQLite the build would fall back to its own.
+  local f
+  for f in lalia-app lalia; do
+    if ! readelf -d target/release/$f | grep 'NEEDED.*libsqlite3\.so' >/dev/null; then
+      error "%s does not use the system's SQLite" "$f"
+      return 1
+    fi
+  done
 }
 
 package() {

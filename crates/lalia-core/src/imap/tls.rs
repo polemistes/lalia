@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Emil Berge
 
-//! TLS for IMAP and SMTP: rustls with ring, trust roots from the OS and the
-//! Mozilla list, and an optional pinned certificate for self-signed
-//! servers.
+//! TLS for IMAP and SMTP: rustls with ring, the system's trust roots (and
+//! on other systems than Linux also a built-in copy of the Mozilla list),
+//! and an optional pinned certificate for self-signed servers.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -28,14 +28,19 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
+/// The certificate authorities to trust. On Linux only the system's list
+/// (the distribution's `ca-certificates` and what the administrator added):
+/// an authority that is removed there must not stay trusted here. It is
+/// empty if the system has none.
 fn roots() -> Arc<RootCertStore> {
     static ROOTS: OnceLock<Arc<RootCertStore>> = OnceLock::new();
     ROOTS
         .get_or_init(|| {
             let mut store = RootCertStore::empty();
+            #[cfg(not(target_os = "linux"))]
             store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            // The OS store adds roots that organizations install. Errors
-            // reading it are not fatal: the Mozilla list is there.
+            // A certificate that cannot be read is left out; the others
+            // still count.
             let native = rustls_native_certs::load_native_certs();
             for cert in native.certs {
                 let _ = store.add(cert);
@@ -50,13 +55,20 @@ pub fn fingerprint(cert: &[u8]) -> String {
     hex::encode(Sha256::digest(cert))
 }
 
+/// What a server certificate is checked against.
+#[derive(Debug)]
+enum Trust {
+    /// The SHA-256 of the one certificate to accept, lower-case hex.
+    Pin(String),
+    Roots(Arc<WebPkiServerVerifier>),
+}
+
 /// Checks the server certificate: against the pin when one is set,
 /// otherwise against the trust roots. Remembers the fingerprint of the
 /// certificate it saw, so that an error can show it to the user.
 #[derive(Debug)]
 struct Verifier {
-    webpki: Arc<WebPkiServerVerifier>,
-    pin: Option<String>,
+    trust: Trust,
     provider: Arc<CryptoProvider>,
     seen: Arc<Mutex<Option<String>>>,
 }
@@ -72,14 +84,13 @@ impl ServerCertVerifier for Verifier {
     ) -> std::result::Result<ServerCertVerified, rustls::Error> {
         let fp = fingerprint(end_entity);
         *self.seen.lock().expect("lock") = Some(fp.clone());
-        match &self.pin {
-            Some(pin) if *pin == fp => Ok(ServerCertVerified::assertion()),
-            Some(_) => Err(rustls::Error::General(
+        match &self.trust {
+            Trust::Pin(pin) if *pin == fp => Ok(ServerCertVerified::assertion()),
+            Trust::Pin(_) => Err(rustls::Error::General(
                 "the certificate does not match the pinned fingerprint".into(),
             )),
-            None => {
-                self.webpki
-                    .verify_server_cert(end_entity, intermediates, server_name, ocsp, now)
+            Trust::Roots(webpki) => {
+                webpki.verify_server_cert(end_entity, intermediates, server_name, ocsp, now)
             }
         }
     }
@@ -127,13 +138,26 @@ pub async fn handshake(
 ) -> Result<TlsStream<TcpStream>> {
     let provider = provider();
     let tls_err = |e: &dyn std::fmt::Display| Error::new(ErrorKind::Tls, format!("TLS: {e}"));
-    let webpki = WebPkiServerVerifier::builder_with_provider(roots(), provider.clone())
-        .build()
-        .map_err(|e| tls_err(&e))?;
+    let trust = match pin {
+        Some(pin) => Trust::Pin(pin.to_owned()),
+        None => {
+            let roots = roots();
+            if roots.is_empty() {
+                return Err(tls_err(
+                    &"this system has no list of trusted certificate authorities; \
+                      install the package ca-certificates and start Lalia again",
+                ));
+            }
+            Trust::Roots(
+                WebPkiServerVerifier::builder_with_provider(roots, provider.clone())
+                    .build()
+                    .map_err(|e| tls_err(&e))?,
+            )
+        }
+    };
     let seen = Arc::new(Mutex::new(None));
     let verifier = Verifier {
-        webpki,
-        pin: pin.map(str::to_owned),
+        trust,
         provider: provider.clone(),
         seen: seen.clone(),
     };

@@ -22,6 +22,8 @@ anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# SQLite is built in. With LIBSQLITE3_SYS_USE_PKG_CONFIG=1 in the environment
+# the build links to the system's instead (packaging/arch/PKGBUILD).
 rusqlite = { version = "0.43", features = ["bundled", "functions", "hooks"] }
 sha2 = "0.11"
 hex = "0.4"

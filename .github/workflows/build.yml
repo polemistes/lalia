@@ -69,7 +69,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config file \
             libwebkit2gtk-4.1-dev librsvg2-dev libfuse2 xdg-utils \
-            webkit2gtk-driver xvfb
+            webkit2gtk-driver xvfb rpm cpio
 
       - uses: actions/checkout@v7
 
@@ -111,6 +111,9 @@ jobs:
 
       - name: Build deb, rpm and AppImage
         run: cd app && pnpm tauri build --bundles deb,rpm,appimage
+
+      - name: Take Tauri's GStreamer plugin out of the deb and rpm
+        run: packaging/linux/remove-gstreamer-plugin.sh target/release/bundle/deb/*.deb target/release/bundle/rpm/*.rpm
 
       - name: Collect the packages
         run: |
@@ -154,6 +157,8 @@ jobs:
           # WebKitWebDriver: the package was renamed in Ubuntu 26.04.
           sudo apt-get install -y webkitgtk-webdriver || sudo apt-get install -y webkit2gtk-driver
           dpkg -L lalia
+          dpkg --verify lalia
+          if dpkg -L lalia | grep -i gst; then exit 1; fi
           desktop-file-validate /usr/share/applications/Lalia.desktop || true
       - name: Smoke test
         run: xvfb-run -a node packaging/smoke/webdriver-smoke.mjs /usr/bin/lalia-app /usr/bin/lalia smoke.png
@@ -191,6 +196,8 @@ jobs:
         run: |
           dnf install -y ./packages/*.rpm
           rpm -ql lalia
+          rpm -V lalia
+          if rpm -ql lalia | grep -i gst; then exit 1; fi
       - name: Smoke test
         run: xvfb-run -a node packaging/smoke/webdriver-smoke.mjs /usr/bin/lalia-app /usr/bin/lalia smoke.png
       - name: Keep the screenshot

@@ -31,13 +31,14 @@ Both keep their data in the platform data directory, or in `$LALIA_DATA_DIR` if 
 
 Every package installs the desktop app as `lalia-app` and the command line as `lalia`. Linux, Windows and macOS packages are made for both x86_64 and 64-bit ARM.
 
-- **Arch Linux and Arch Linux ARM:** `cd packaging/arch && makepkg -si` builds and installs the commit that is checked out, for the machine it is built on.
+- **Arch Linux and Arch Linux ARM:** `cd packaging/arch && makepkg -si` builds and installs the commit that is checked out, for the machine it is built on. It uses the system's libraries, SQLite included.
 - **deb, rpm, AppImage:** built by the `build` workflow (Actions, "build", "Run workflow"), which keeps them as artifacts of the run, `linux-packages-x86_64` and `linux-packages-arm64`. To build them yourself on Debian or Ubuntu, for the machine you build on:
 
   ```sh
   (cd app && pnpm install)
   cargo build --release -p lalia-cli --no-default-features   # the packages carry the command line
   (cd app && pnpm tauri build --bundles deb,rpm,appimage)    # result in target/release/bundle/
+  packaging/linux/remove-gstreamer-plugin.sh target/release/bundle/{deb/*.deb,rpm/*.rpm}   # a plugin Tauri adds and Lalia does not use; needs rpmbuild and cpio
   ```
 
 Account passwords are kept in the desktop's keyring, so a Secret Service provider (GNOME Keyring, KWallet, KeePassXC) must be running.
