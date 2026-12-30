@@ -27,11 +27,12 @@ export interface Results<R> {
   loaded: () => R[];
 }
 
-/** The query text sent to the core: filter, then grouping and sort. */
+/** The query text sent to the core: grouping and sort, then the filter, where the user may have typed others: the last count. */
 export function fullQuery(filter: string, group: string | null, sort: string | null): string {
-  const parts = [filter.trim()];
+  const parts: string[] = [];
   if (group && group !== "none") parts.push(`group:${group}`);
   if (sort) parts.push(`sort:${sort}`);
+  parts.push(filter.trim());
   return parts.filter(Boolean).join(" ");
 }
 

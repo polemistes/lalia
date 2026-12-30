@@ -7,8 +7,9 @@ import { useEffect, useMemo, useRef } from "react";
 import type { MessageRow } from "../generated/MessageRow";
 import { useResults } from "../results";
 import { useStore } from "../store";
-import { COLUMN_LABEL, formatSize, plural, shortDate, type Column, type Layout } from "../util";
+import { COLUMN_LABEL, COLUMN_SORT, formatSize, plural, shortDate, SORT_LABEL, type Column, type Layout } from "../util";
 import { Icon, LocationBadge } from "./common";
+import { SortSelect, useSort } from "./Sort";
 import { menuAt } from "./Popup";
 import { TagMarks } from "./tags";
 
@@ -147,22 +148,39 @@ export function MessageList({ query, layout, grouping, handle }: { query: string
   });
 
   const cols = layout.columns;
+  const order = useSort("messages");
   const template = cols.map((c) => COL_WIDTH[c]).join(" ");
 
   return (
     <div className={`list list-${mode} density-${layout.density}`} data-testid="message-list">
+      <div className="list-top">
+        <div className="list-status" aria-live="polite">
+          {res.error ? <span className="error">{res.error}</span> : res.loading && res.total === 0 ? "Loading…" : plural(res.total, "message")}
+        </div>
+        {mode !== "conversation" && <SortSelect target="messages" grouped={!!grouping && grouping !== "none"} />}
+      </div>
       {mode === "table" && (
         <div className="table-head" style={{ gridTemplateColumns: template }} role="row">
-          {cols.map((c) => (
-            <span key={c} role="columnheader">
-              {c === "flags" ? "" : COLUMN_LABEL[c]}
-            </span>
-          ))}
+          {cols.map((c) => {
+            const by = COLUMN_SORT[c];
+            if (!by)
+              return (
+                <span key={c} role="columnheader">
+                  {c === "flags" ? "" : COLUMN_LABEL[c]}
+                </span>
+              );
+            const on = by.includes(order.sort);
+            const other = order.sort === by[0] ? by[1] : by[0];
+            return (
+              <span key={c} role="columnheader" aria-sort={!on ? "none" : order.sort.endsWith("-desc") ? "descending" : "ascending"}>
+                <button className={on ? "active" : ""} onClick={() => order.choose(other)} title={`Sort: ${SORT_LABEL[other]}`} aria-label={COLUMN_LABEL[c]}>
+                  <span className="cell">{c === "attachments" ? <Icon name="clip" size={12} /> : COLUMN_LABEL[c]}</span>
+                </button>
+              </span>
+            );
+          })}
         </div>
       )}
-      <div className="list-status" aria-live="polite">
-        {res.error ? <span className="error">{res.error}</span> : res.loading && res.total === 0 ? "Loading…" : plural(res.total, "message")}
-      </div>
       <div className="scroller" ref={scroller} role="listbox" aria-label="Messages" aria-multiselectable="true" tabIndex={0}>
         {res.total === 0 && !res.loading && !res.error && <div className="empty">No mail here.</div>}
         <div style={{ height: v.getTotalSize(), position: "relative" }}>

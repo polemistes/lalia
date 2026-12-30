@@ -9,6 +9,7 @@ import type { AttachmentRow } from "../generated/AttachmentRow";
 import { useResults } from "../results";
 import { useStore, type ViewerItem } from "../store";
 import { formatSize, plural, shortDate } from "../util";
+import { SortSelect } from "./Sort";
 
 const TILE_W = 168;
 const TILE_H = 204;
@@ -106,13 +107,16 @@ export function AttachmentGrid({ query, grouping, filterForMail }: { query: stri
 
   return (
     <div className="grid-wrap" data-testid="attachment-grid">
-      <div className="list-status">
-        {res.error ? <span className="error">{res.error}</span> : plural(res.total, "attachment")}
-        {res.total > 0 && (
-          <button className="link" onClick={() => open({ kind: "bulk", query: filterForMail, scope, label: "mail with these attachments" })}>
-            Act on the mail with these attachments…
-          </button>
-        )}
+      <div className="list-top">
+        <div className="list-status">
+          {res.error ? <span className="error">{res.error}</span> : plural(res.total, "attachment")}
+          {res.total > 0 && (
+            <button className="link" onClick={() => open({ kind: "bulk", query: filterForMail, scope, label: "mail with these attachments" })}>
+              Act on the mail with these attachments…
+            </button>
+          )}
+        </div>
+        <SortSelect target="attachments" grouped={!!grouping && grouping !== "none"} />
       </div>
       <div className="scroller" ref={scroller}>
         {res.total === 0 && !res.loading && <div className="empty">No attachments here.</div>}

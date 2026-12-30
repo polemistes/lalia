@@ -218,3 +218,78 @@ test("10. a late answer about the query takes no conditions away", async ({ page
   await expect(vb.getByLabel("Condition sense")).toHaveCount(2);
   await expect(vb.getByLabel("Query text")).toHaveValue("from:anna");
 });
+
+test("the order of mail: the menu over the list, the headings of the table, and what is typed", async ({ page, lalia }) => {
+  const list = page.getByTestId("message-list");
+  const by = list.getByLabel("Sort by");
+  const all = { location: "anywhere", accounts: [], people: [], tags: [] };
+  const order = async (query: string, target = "messages") => {
+    const r = await lalia.api({ cmd: "search", args: { query, target, limit: 6, scope: all } });
+    return (target === "messages" ? r.messages : r.attachments).map((m: { id: number }) => m.id);
+  };
+  const shown = async () => (await ids(page, "[data-testid=message-list] .msg", "data-id")).slice(0, 6);
+  const has = async (query: string) => {
+    const want = await order(query);
+    await expect.poll(shown).toEqual(want);
+  };
+  await openApp(page, lalia);
+  await page.locator(".sidebar [data-view=all]").click();
+  await expect(by).toHaveValue("date-desc");
+  await has("sort:date-desc");
+  await by.selectOption("Oldest first");
+  await has("sort:date");
+  await by.selectOption("Sender, A–Z");
+  await has("sort:from");
+  const names = (await rows(page).locator(".from").allTextContents()).slice(0, 8).map((n) => n.toLowerCase());
+  expect(names).toEqual([...names].sort());
+  await shot(page, "sort-list");
+
+  // Each view keeps its own, also after a new start.
+  await page.locator(".sidebar [data-view=inbox]").click();
+  await expect(by).toHaveValue("date-desc");
+  await page.reload();
+  await page.locator(".sidebar [data-view=all]").click();
+  await expect(by).toHaveValue("from");
+  await has("sort:from");
+
+  // The headings of the table: one way, the other way, another column.
+  await page.getByRole("radio", { name: "Table" }).click();
+  const head = (name: string) => list.getByRole("columnheader", { name });
+  await expect(head("From")).toHaveAttribute("aria-sort", "ascending");
+  await head("Size").getByRole("button").click();
+  await expect(head("Size")).toHaveAttribute("aria-sort", "descending");
+  await expect(head("From")).toHaveAttribute("aria-sort", "none");
+  await has("sort:size-desc");
+  await head("Size").getByRole("button").click();
+  await expect(head("Size")).toHaveAttribute("aria-sort", "ascending");
+  await has("sort:size");
+  await expect(by).toHaveValue("size");
+  await head("Subject").getByRole("button").click();
+  await has("sort:subject");
+  await shot(page, "sort-table");
+
+  // What is typed counts for more, until another is chosen.
+  await search(page, "has:attachment sort:date");
+  await expect(by).toHaveValue("date");
+  await has("has:attachment sort:date");
+  await by.selectOption("Largest attachment first");
+  await expect(page.locator("#search")).toHaveValue("has:attachment");
+  await has("has:attachment sort:attachment-size-desc");
+  await search(page, "");
+
+  // The grid has the orders of attachments; conversations have their own.
+  await page.getByRole("radio", { name: "Attachment grid" }).click();
+  const grid = page.getByTestId("attachment-grid");
+  await grid.getByLabel("Sort by").selectOption("File name, A–Z");
+  const files = await order("sort:name", "attachments");
+  await expect.poll(async () => (await ids(page, ".tile[data-attachment]", "data-attachment")).slice(0, 6)).toEqual(files);
+  await page.getByRole("radio", { name: "Conversations" }).click();
+  await expect(rows(page).first()).toBeVisible();
+  await expect(by).toHaveCount(0);
+  // The list and the grid each keep their own.
+  await page.getByRole("radio", { name: "List" }).click();
+  await expect(by).toHaveValue("attachment-size-desc");
+  await has("sort:attachment-size-desc");
+  await page.getByRole("radio", { name: "Attachment grid" }).click();
+  await expect(grid.getByLabel("Sort by")).toHaveValue("name");
+});

@@ -146,6 +146,8 @@ fn cases(core: &Arc<Core>) -> Result<Vec<(&'static str, Vec<Value>)>> {
             vec![search("group:year sort:attachment-size-desc")],
         ),
         ("by sender", vec![search("group:sender")]),
+        ("in the order of senders", vec![search("sort:from")]),
+        ("in the order of subjects", vec![search("sort:subject-desc")]),
         ("conversations", vec![search("group:thread sort:date")]),
         (
             "conversations, a later page (no counts)",

@@ -187,6 +187,24 @@ fn sort_expr(sort: &str, target: Target) -> Result<String> {
         Some(k) => (k, true),
         None => (sort.strip_suffix("-asc").unwrap_or(sort), false),
     };
+    let tie = match target {
+        Target::Messages => "m.id",
+        Target::Attachments => "a.id",
+    };
+    let dir = if desc { "DESC" } else { "ASC" };
+    // By words: as they are shown, without regard to case, and what has the
+    // same with the newest first, whichever way the words go.
+    let words = match key {
+        // The name, or the address of those who have none.
+        "from" | "sender" => Some(format!(
+            "ulower(CASE WHEN m.from_name = '' THEN m.from_addr ELSE m.from_name END) {dir}, m.from_addr {dir}"
+        )),
+        "subject" => Some(format!("ulower(m.base_subject) {dir}")),
+        _ => None,
+    };
+    if let Some(words) = words {
+        return Ok(format!("{words}, m.date DESC, {tie} DESC"));
+    }
     let col = match (key, target) {
         ("date", _) => "m.date".to_string(),
         ("size", Target::Messages) => "m.size".into(),
@@ -194,8 +212,6 @@ fn sort_expr(sort: &str, target: Target) -> Result<String> {
         ("attachment-size", Target::Messages) => {
             "(SELECT coalesce(max(x.size), 0) FROM attachments x WHERE x.message_id = m.id)".into()
         }
-        ("from", _) | ("sender", _) => "m.from_addr".into(),
-        ("subject", _) => "m.base_subject".into(),
         ("name", Target::Attachments) => "a.filename".into(),
         ("type", Target::Attachments) => "a.mime_type".into(),
         _ => {
@@ -209,11 +225,6 @@ fn sort_expr(sort: &str, target: Target) -> Result<String> {
             )));
         }
     };
-    let tie = match target {
-        Target::Messages => "m.id",
-        Target::Attachments => "a.id",
-    };
-    let dir = if desc { "DESC" } else { "ASC" };
     Ok(format!("{col} {dir}, {tie} {dir}"))
 }
 

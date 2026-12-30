@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Emil Berge
 
+import type { SearchTarget } from "./generated/SearchTarget";
 import type { View } from "./generated/View";
 
 /** Quote a value for the query language when it needs it. */
@@ -57,6 +58,12 @@ export interface Layout {
   header: HeaderField[];
   reader: ReaderPos;
   density: "compact" | "normal";
+  /**
+   * A view's own `sort` is for what it is a view of. This is the order of
+   * the other: attachments, when mail is shown in the grid, or messages,
+   * when a view of attachments is shown as a list.
+   */
+  other_sort?: string;
 }
 
 export const ALL_COLUMNS: Column[] = ["flags", "from", "subject", "date", "size", "location", "attachments", "list"];
@@ -104,13 +111,53 @@ export function layoutOf(view: View | undefined): Layout {
     header: l.header ?? ["from", "to", "cc", "date", "subject", "location", "box", "tags"],
     reader: l.reader ?? "right",
     density: l.density ?? "normal",
+    other_sort: l.other_sort,
   };
 }
 
 export const GROUPINGS = ["none", "year", "month", "day", "sender", "domain", "list", "thread", "box"];
 export const ATTACHMENT_GROUPINGS = [...GROUPINGS, "type"];
-export const SORTS = ["date-desc", "date", "size-desc", "size", "from", "subject", "attachment-size-desc", "attachment-size"];
-export const ATTACHMENT_SORTS = ["date-desc", "date", "size-desc", "size", "name", "type", "from"];
+export const SORTS = ["date-desc", "date", "from", "from-desc", "subject", "subject-desc", "size-desc", "size", "attachment-size-desc", "attachment-size"];
+export const ATTACHMENT_SORTS = ["date-desc", "date", "name", "name-desc", "type", "size-desc", "size", "from", "from-desc"];
+
+export const SORT_LABEL: Record<string, string> = {
+  "date-desc": "Newest first",
+  date: "Oldest first",
+  from: "Sender, A–Z",
+  "from-desc": "Sender, Z–A",
+  subject: "Subject, A–Z",
+  "subject-desc": "Subject, Z–A",
+  "size-desc": "Largest first",
+  size: "Smallest first",
+  "attachment-size-desc": "Largest attachment first",
+  "attachment-size": "Smallest attachment first",
+  name: "File name, A–Z",
+  "name-desc": "File name, Z–A",
+  type: "File type",
+};
+
+/** Clicking the heading of a column sorts by it: the first, and the other way at the next click. */
+export const COLUMN_SORT: Partial<Record<Column, [string, string]>> = {
+  from: ["from", "from-desc"],
+  subject: ["subject", "subject-desc"],
+  date: ["date-desc", "date"],
+  size: ["size-desc", "size"],
+  attachments: ["attachment-size-desc", "attachment-size"],
+};
+
+const TYPED_SORT = /(?:^|\s)sort:(\S+)/i;
+export const withoutSort = (search: string) => search.replace(TYPED_SORT, "").trim();
+
+/**
+ * The order a list has: the one typed in the search, else that of the view,
+ * else the newest first.
+ */
+export function sortOf(view: View | undefined, target: SearchTarget, search = ""): string {
+  const typed = TYPED_SORT.exec(search)?.[1].toLowerCase().replace(/-asc$/, "");
+  if (typed) return typed;
+  const own = view?.target === target ? view.sort : layoutOf(view).other_sort;
+  return own && (target === "attachments" ? ATTACHMENT_SORTS : SORTS).includes(own) ? own : "date-desc";
+}
 
 /** Colours offered for boxes and tags. */
 export const COLORS = ["#4f7cff", "#2e9e6a", "#d08a1f", "#c4453a", "#8e5bd6", "#2a9cb3", "#7a7f87"];

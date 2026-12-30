@@ -29,6 +29,14 @@ test("phone: list, drawer, reader and back", async ({ page, lalia }) => {
   await fitsWidth(page);
   await shot(page, "phone-list");
 
+  // The order of the mail can be chosen here too.
+  const first = await rows(page).first().getAttribute("data-id");
+  await page.getByLabel("Sort by").selectOption("Oldest first");
+  await expect(rows(page).first()).not.toHaveAttribute("data-id", first ?? "");
+  await fitsWidth(page);
+  await page.getByLabel("Sort by").selectOption("Newest first");
+  await expect(rows(page).first()).toHaveAttribute("data-id", first ?? "");
+
   // The drawer opens from the menu button and closes when a view is chosen.
   await page.getByRole("button", { name: "Boxes, views and address book" }).tap();
   await expect(sidebar.locator("[data-view=all]")).toBeInViewport({ ratio: 1 });

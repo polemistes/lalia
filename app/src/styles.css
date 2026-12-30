@@ -855,6 +855,52 @@ body.resizing iframe {
   gap: 12px;
   align-items: center;
 }
+/* How many there are, and their order. */
+.list-top {
+  display: flex;
+  align-items: center;
+}
+.list-top .list-status {
+  flex: 1;
+  min-width: 0;
+}
+.sort {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  padding: 0 12px 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.sort select {
+  padding: 1px max(4px, var(--menu-room)) 1px 4px;
+  font-size: 12px;
+  color: var(--text);
+}
+/* Headings that sort the table. */
+.table-head button {
+  display: flex;
+  gap: 3px;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  font-family: inherit;
+}
+.table-head [aria-sort="ascending"] button::after {
+  content: "↑";
+}
+.table-head [aria-sort="descending"] button::after {
+  content: "↓";
+}
+.table-head button:hover {
+  color: var(--text);
+}
+.table-head button.active {
+  color: var(--text);
+  font-weight: 600;
+}
 .scroller {
   flex: 1;
   overflow-y: auto;

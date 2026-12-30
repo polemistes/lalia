@@ -7,7 +7,7 @@ import { ask } from "../api";
 import type { QueryExpr } from "../generated/QueryExpr";
 import type { SearchTarget } from "../generated/SearchTarget";
 import { useStore } from "../store";
-import { ATTACHMENT_GROUPINGS, ATTACHMENT_SORTS, GROUPINGS, layoutOf, MODE_LABEL, plural, SORTS, type Mode } from "../util";
+import { ATTACHMENT_GROUPINGS, ATTACHMENT_SORTS, GROUPINGS, layoutOf, MODE_LABEL, plural, SORT_LABEL, SORTS, type Mode } from "../util";
 import { AsyncButton, Field, Modal } from "./common";
 
 const FIELDS: [string, string][] = [
@@ -260,7 +260,7 @@ export function ViewBuilder({ id, query }: { id?: string; query?: string }) {
           <select value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort">
             {sorts.map((g) => (
               <option key={g} value={g}>
-                {g}
+                {SORT_LABEL[g] ?? g}
               </option>
             ))}
           </select>

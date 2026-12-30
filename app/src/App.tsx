@@ -31,7 +31,7 @@ import type { ReplyKind } from "./generated/ReplyKind";
 import { clamp, DEFAULT_PANES, MAX_SIDEBAR, MIN_LIST, MIN_READER, MIN_SIDEBAR, usePanes } from "./panes";
 import { fullQuery } from "./results";
 import { useStore, type Dialog } from "./store";
-import { andQuery, idsQuery, layoutOf, plural } from "./util";
+import { andQuery, idsQuery, layoutOf, plural, sortOf } from "./util";
 import { onMailLinks, onSent, PHONE } from "./windows";
 
 function DialogHost({ d }: { d: Dialog }) {
@@ -185,8 +185,7 @@ export function App() {
   const conversation = layout.mode === "conversation";
   const grid = layout.mode === "grid";
   const grouping = conversation ? "thread" : (view?.grouping ?? null);
-  const sort = conversation ? "date" : (view?.sort ?? null);
-  // Attachment views sorted by message fields need a message sort key.
+  const sort = conversation ? "date" : sortOf(view, grid ? "attachments" : "messages");
   const query = view ? fullQuery(filter, grouping, sort) : null;
 
   // Keyboard shortcuts (see the help dialog).
@@ -359,7 +358,7 @@ export function App() {
             {grid ? (
               <AttachmentGrid query={view ? fullQuery(filter, grouping, sort) : null} grouping={grouping} filterForMail={filter} />
             ) : (
-              <MessageList query={view?.target === "attachments" ? fullQuery(filter, null, null) : query} layout={layout} grouping={view?.target === "attachments" ? null : grouping} handle={list} />
+              <MessageList query={view?.target === "attachments" ? fullQuery(filter, null, sort) : query} layout={layout} grouping={view?.target === "attachments" ? null : grouping} handle={list} />
             )}
           </div>
           {side && (

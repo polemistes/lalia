@@ -1711,3 +1711,46 @@ fn diacritics_and_case() {
     assert!(x > 0);
     assert_eq!(x, y);
 }
+
+/// By sender as the names are shown, and by subject without its "Re:", both
+/// without regard to case; what has the same, with the newest first.
+#[test]
+fn in_the_order_of_names_and_subjects() {
+    let dir = tempfile::tempdir().unwrap();
+    let mbox = dir.path().join("m.mbox");
+    let mails = [
+        ("Øystein <a@example.org>", "beta", 1),
+        ("anna <z@example.org>", "Re: Alpha", 2),
+        ("Bo <m@example.org>", "alpha", 3),
+        ("Anna <z@example.org>", "Gamma", 4),
+        ("carl@example.org", "ALPHA", 5),
+    ];
+    let text: String = mails
+        .iter()
+        .map(|(from, subject, day)| {
+            format!("From x Sat Dec  5 10:00:00 2026\nFrom: {from}\nSubject: {subject}\nMessage-ID: <{day}@x>\nDate: 0{day} Dec 2026 10:00:00 +0000\n\ntext\n\n")
+        })
+        .collect();
+    std::fs::write(&mbox, text).unwrap();
+    let core = Core::open(dir.path().join("data")).unwrap();
+    core.import(&mbox, &ImportOptions::default()).unwrap();
+    // Which day's mail comes where.
+    let order = |sort: &str| -> Vec<i64> {
+        let first = 1_796_119_200; // 1 December 2026, 10:00
+        core.search(&format!("sort:{sort}"), &SearchOptions::default())
+            .unwrap()
+            .messages
+            .iter()
+            .map(|m| (m.date - first) / 86_400 + 1)
+            .collect()
+    };
+    assert_eq!(order("from"), [4, 2, 3, 5, 1]);
+    assert_eq!(order("from-desc"), [1, 5, 3, 4, 2]);
+    assert_eq!(order("sender"), order("from"));
+    assert_eq!(order("subject"), [5, 3, 2, 1, 4]);
+    assert_eq!(order("subject-desc"), [4, 1, 5, 3, 2]);
+    assert_eq!(order("date"), [1, 2, 3, 4, 5]);
+    assert_eq!(order("date-desc"), [5, 4, 3, 2, 1]);
+    // The last of two counts.
+    assert_eq!(order("from sort:date"), order("date"));
+}

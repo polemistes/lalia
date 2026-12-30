@@ -150,7 +150,7 @@ test.describe("skins", () => {
     const look = page.getByRole("radiogroup", { name: "Show HTML" });
     const looks = async () => {
       const p = frame.getByText("Kjære medlem");
-      return p.evaluate((e) => [getComputedStyle(e).color, getComputedStyle(e).fontFamily.split(",")[0], getComputedStyle(e.ownerDocument.body).backgroundColor]);
+      return p.evaluate((e) => [getComputedStyle(e).color, getComputedStyle(e).fontFamily.split(",")[0], getComputedStyle(e.ownerDocument.body).backgroundColor]).catch(() => "the mail is loading again");
     };
     const skin = ["rgb(255, 179, 71)", '"Chakra Petch"', AMBER];
     const sent = ["rgb(68, 68, 68)", "Arial", "rgb(255, 255, 255)"];
