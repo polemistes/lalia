@@ -2,24 +2,30 @@
 // Copyright (C) 2026 Robert Emil Berge
 
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ask } from "../api";
 import { useRemembered } from "../fold";
 import type { AddressFilter } from "../generated/AddressFilter";
+import type { ContactGroup } from "../generated/ContactGroup";
+import type { PeopleRecipients } from "../generated/PeopleRecipients";
 import type { PeopleSort } from "../generated/PeopleSort";
-import { useStore, type Dialog, type Person } from "../store";
+import { copyText, dragPeople, recipientsOf } from "../people";
+import { useStore, type Dialog, type PeopleRequest, type Person } from "../store";
 import { plural, shortDate } from "../util";
 import { AsyncButton, Icon } from "./common";
+import { menuAt } from "./Popup";
 
 const PAGE = 100;
 /** The most people one Shift-click selects. */
 const MOST = 1000;
 
-/** A row of either book. */
-interface Row extends Person {
+/** A row of either book, or a group. */
+export interface Row extends Person {
   name: string;
   address: string;
+  /** A group: how many are in it. */
+  members?: number;
   /** In the collected book: when its newest mail is from, and how much there is. */
   info?: string;
   hidden: boolean;
@@ -28,9 +34,10 @@ interface Row extends Person {
 
 type Fetch = (offset: number) => Promise<{ total: number; rows: Row[] }>;
 
+type Attempt = <T>(p: () => Promise<T>) => Promise<T | undefined>;
+
 /** Rows loaded a page at a time, as they come into view. `key` names the list; another key starts afresh. */
-function usePages(key: string, version: number, fetch: Fetch) {
-  const { attempt } = useStore();
+function usePages(key: string, version: number, fetch: Fetch, attempt: Attempt) {
   const pages = useRef(new Map<number, Row[]>());
   const pending = useRef(new Map<number, Promise<void>>());
   const generation = useRef(0);
@@ -93,20 +100,54 @@ export function parseDay(text: string): number | undefined {
   return Number.isNaN(t) ? undefined : Math.floor(t / 1000);
 }
 
-/** The two address books: choose people to show only their mail, and look after the collected book. */
-export function PeoplePanel({ dialog }: { dialog: (d: Dialog) => void }) {
-  const s = useStore();
-  const { only, setOnly, attempt } = s;
+/** Who is selected, and what they give when it is ready. */
+export interface Choice {
+  people: Person[];
+  given: PeopleRecipients | null;
+}
+
+/**
+ * The two address books as a list to choose people from. A click selects;
+ * what is done with the selection is up to where the list is shown.
+ */
+export function PeopleBook({
+  attempt,
+  notify,
+  version,
+  onUse,
+  actions,
+  tools,
+  onMenu,
+  manage,
+}: {
+  attempt: Attempt;
+  notify: (text: string) => void;
+  /** Another number when the books may have changed. */
+  version: number;
+  /** Double click or Enter: write to them, or add them to the message. */
+  onUse: (r: PeopleRecipients) => void;
+  /** The buttons for the selection. */
+  actions: (c: Choice) => ReactNode;
+  /** The buttons of a row, shown on hover. */
+  tools?: (r: Row) => ReactNode;
+  onMenu?: (r: PeopleRequest) => void;
+  /** Where the books are looked after too: hiding, and new contacts. */
+  manage?: { newContact: () => void; changed: () => void };
+}) {
   const [book, setBook] = useRemembered<"personal" | "collected">("people.book", "personal");
   const [sort, setSort] = useRemembered<PeopleSort>("people.sort", "name");
   const [typed, setTyped] = useState("");
   const [text, setText] = useState("");
-  const [hidden, setHidden] = useState(false);
+  const [showHidden, setHidden] = useState(false);
   const [filtering, setFiltering] = useState(false);
   const [criteria, setCriteria] = useState<Criteria>(NO_CRITERIA);
-  // Goes up when a change made here must show.
-  const [changes, setChanges] = useState(0);
+  // Only the members of this group.
+  const [group, setGroup] = useState<{ id: string; name: string } | null>(null);
+  const [allGroups, setAllGroups] = useState<ContactGroup[]>([]);
+  const [picked, setPicked] = useState<Person[]>([]);
+  const [given, setGiven] = useState<PeopleRecipients | null>(null);
   const collected = book === "collected";
+  const hidden = !!manage && showHidden;
 
   useEffect(() => {
     const t = window.setTimeout(() => setText(typed), 200);
@@ -130,81 +171,180 @@ export function PeoplePanel({ dialog }: { dialog: (d: Dialog) => void }) {
   // nothing may be done to "all shown" while it stands there.
   const unclear = { fewer: c.fewer.trim() !== "" && !/^\d+$/.test(c.fewer.trim()), since: c.since.trim() !== "" && parseDay(c.since) === undefined };
 
-  const key = JSON.stringify(collected ? ["c", sort, filter] : ["p", sort, text]);
-  const list = usePages(key, s.version + changes, async (offset) => {
-    if (collected) {
-      const r = await ask({ cmd: "list_addresses", args: { filter, sort, offset, limit: PAGE } }, "addresses");
+  // The groups come first among the contacts.
+  useEffect(() => {
+    if (collected) return;
+    void attempt(async () => {
+      const all = await ask({ cmd: "list_contact_groups" }, "contact_groups");
+      setAllGroups(all);
+      // Renamed, or deleted while its members were shown.
+      setGroup((g) => g && (all.find((x) => x.id === g.id) ?? null));
+    });
+  }, [collected, version, attempt]);
+  const wanted = text.trim().toLowerCase();
+  const groups = collected || group ? [] : allGroups.filter((g) => g.name.toLowerCase().includes(wanted));
+
+  const key = JSON.stringify(collected ? ["c", sort, filter] : ["p", sort, text, group?.id]);
+  const list = usePages(
+    key,
+    version,
+    async (offset) => {
+      if (collected) {
+        const r = await ask({ cmd: "list_addresses", args: { filter, sort, offset, limit: PAGE } }, "addresses");
+        return {
+          total: r.total,
+          rows: r.addresses.map((a) => ({
+            key: a.address,
+            label: a.name || a.address,
+            name: a.name,
+            address: a.address,
+            info: `${plural(a.seen, "message")}${a.last_seen ? `, the last ${shortDate(a.last_seen)}` : ""}`,
+            hidden: a.hidden,
+            contactId: a.contact_id,
+          })),
+        };
+      }
+      const r = await ask({ cmd: "list_contacts", args: { text, sort, offset, limit: PAGE, group: group?.id } }, "contacts");
       return {
         total: r.total,
-        rows: r.addresses.map((a) => ({
-          key: a.address,
-          label: a.name || a.address,
-          name: a.name,
-          address: a.address,
-          info: `${plural(a.seen, "message")}${a.last_seen ? `, the last ${shortDate(a.last_seen)}` : ""}`,
-          hidden: a.hidden,
-          contactId: a.contact_id,
-        })),
+        rows: r.contacts.map((p) => {
+          const address = p.addresses.map((a) => a.address).join(", ");
+          return { key: p.id, label: p.display_name || address || "(no name)", name: p.display_name, address, hidden: false, contactId: p.id };
+        }),
       };
-    }
-    const r = await ask({ cmd: "list_contacts", args: { text, sort, offset, limit: PAGE } }, "contacts");
-    return {
-      total: r.total,
-      rows: r.contacts.map((p) => {
-        const address = p.addresses.map((a) => a.address).join(", ");
-        return { key: p.id, label: p.display_name || address || "(no name)", name: p.display_name, address, hidden: false, contactId: p.id };
-      }),
-    };
-  });
+    },
+    attempt,
+  );
+  const rowAt = (i: number): Row | undefined => {
+    const g = groups[i];
+    if (g) return { key: g.id, label: g.name, name: g.name, address: "", members: g.members, hidden: false, contactId: null };
+    return list.row(i - groups.length);
+  };
 
   const scroller = useRef<HTMLDivElement>(null);
-  const total = list.total ?? 0;
+  const total = (list.total ?? 0) + groups.length;
   const v = useVirtualizer({ count: total, getScrollElement: () => scroller.current, estimateSize: () => 40, overscan: 8 });
   const items = v.getVirtualItems();
   const first = items[0]?.index ?? 0;
   const last = items[items.length - 1]?.index ?? 0;
+  const load = (from: number, to: number) => list.want(Math.max(0, from - groups.length), Math.max(0, Math.min(to, total - 1) - groups.length));
   useEffect(() => {
-    if (total > 0) void list.want(first, Math.min(last, total - 1));
+    if (total > 0) void load(first, last);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [first, last, total, key, s.version, changes]);
+  }, [first, last, total, key, version]);
 
-  // Where a Shift-click starts from; another list has another order.
+  // Where a Shift-click starts from; another list has another order. The
+  // cursor is the row the keyboard is at.
   const anchor = useRef<number | null>(null);
+  const [cursor, setCursor] = useState<number | null>(null);
+  const focusAt = useRef<number | null>(null);
   useEffect(() => {
     anchor.current = null;
+    setCursor(null);
     scroller.current?.scrollTo({ top: 0 });
   }, [key]);
+  useEffect(() => {
+    // The row to go to is there only after the list has scrolled.
+    if (focusAt.current === null) return;
+    const el = scroller.current?.querySelector<HTMLElement>(`[data-index="${focusAt.current}"] .who`);
+    if (!el) return;
+    focusAt.current = null;
+    el.focus({ preventScroll: true });
+  });
+
+  // What the selection gives is asked for at once: a drag and a copy must
+  // have their text the moment they start.
+  const keys = picked.map((p) => p.key);
+  const chosen = JSON.stringify(keys);
+  useEffect(() => {
+    setGiven(null);
+    if (!keys.length) return;
+    let live = true;
+    recipientsOf(keys).then(
+      (r) => live && setGiven(r),
+      // Someone in it has been deleted.
+      () => live && setPicked([]),
+    );
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chosen, version]);
+  // The same for a row that is not selected, from when it is pressed.
+  const pressed = useRef<{ key: string; r: PeopleRecipients | null } | null>(null);
+  const press = (r: Row) => {
+    const p: { key: string; r: PeopleRecipients | null } = { key: r.key, r: null };
+    pressed.current = p;
+    recipientsOf([r.key]).then(
+      (x) => (p.r = x),
+      () => {},
+    );
+  };
 
   const person = (r: Row): Person => ({ key: r.key, label: r.label });
-  const isOn = (r: Row) => only.people.some((p) => p.key === r.key);
+  const isOn = (r: Row) => picked.some((p) => p.key === r.key);
   const toggle = (i: number, r: Row) => {
     anchor.current = i;
-    setOnly({ people: isOn(r) ? only.people.filter((p) => p.key !== r.key) : [...only.people, person(r)] });
+    setPicked(isOn(r) ? picked.filter((p) => p.key !== r.key) : [...picked, person(r)]);
   };
-  const choose = async (i: number, r: Row, e: React.MouseEvent) => {
+  const choose = async (i: number, r: Row, e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
+    setCursor(i);
     if (e.shiftKey && anchor.current !== null) {
       const a = Math.min(anchor.current, i);
       const b = Math.min(Math.max(anchor.current, i), a + MOST - 1);
-      await list.want(a, b);
+      await load(a, b);
       const people: Person[] = [];
       for (let k = a; k <= b; k++) {
-        const x = list.row(k);
+        const x = rowAt(k);
         if (x) people.push(person(x));
       }
-      setOnly({ people });
-      if (Math.max(anchor.current, i) > b) s.notify(`Only the first ${MOST.toLocaleString()} are selected`);
+      setPicked(people);
+      if (Math.max(anchor.current, i) > b) notify(`Only the first ${MOST.toLocaleString()} are selected`);
     } else if (e.ctrlKey || e.metaKey) toggle(i, r);
     else {
       anchor.current = i;
-      setOnly({ people: [person(r)] });
+      setPicked([person(r)]);
     }
   };
 
-  const changed = () => setChanges((n) => n + 1);
-  const hideOne = async (r: Row) => {
-    await attempt(() => ask({ cmd: r.hidden ? "unhide_address" : "hide_address", args: { address: r.address } }, "done"));
-    changed();
+  const use = (r: Row, whole: boolean) =>
+    void attempt(async () => {
+      const got = await recipientsOf(whole && isOn(r) ? keys : [r.key]);
+      if (got.recipients.length) onUse(got);
+      else notify(`${r.label} has no address`);
+    });
+  const copy = () => {
+    if (!given?.recipients.length) return;
+    void attempt(async () => {
+      await copyText(given.text);
+      notify(`Copied ${plural(given.recipients.length, "address", "addresses")}`);
+    });
   };
+  const go = async (i: number, shift: boolean) => {
+    const to = Math.max(0, Math.min(total - 1, i));
+    await load(to, to);
+    const r = rowAt(to);
+    if (!r) return;
+    v.scrollToIndex(to, { align: "auto" });
+    focusAt.current = to;
+    await choose(to, r, { shiftKey: shift, ctrlKey: false, metaKey: false });
+  };
+  const onKey = (i: number, r: Row, e: React.KeyboardEvent) => {
+    const cmd = e.ctrlKey || e.metaKey;
+    if (e.key === "ArrowDown") void go(i + 1, e.shiftKey);
+    else if (e.key === "ArrowUp") void go(i - 1, e.shiftKey);
+    else if (e.key === "Home") void go(0, e.shiftKey);
+    else if (e.key === "End") void go(total - 1, e.shiftKey);
+    else if (e.key === "Enter") use(r, true);
+    else if (e.key === " ") toggle(i, r);
+    else if (e.key === "Escape" && picked.length) setPicked([]);
+    else if (cmd && e.key.toLowerCase() === "c") copy();
+    else return;
+    // Not for the message list.
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
   // Everything the filter finds, not only what is in view; counted first.
   const hideAll = async () => {
     const cmd = hidden ? "unhide_addresses" : "hide_addresses";
@@ -213,22 +353,35 @@ export function PeoplePanel({ dialog }: { dialog: (d: Dialog) => void }) {
     const n = plural(dry.count, "address", "addresses");
     if (!window.confirm(hidden ? `Show ${n} in the collected address book again?` : `Hide ${n} from the collected address book?\n\nNo mail is changed, and "Show hidden" finds them again.`)) return;
     const r = await attempt(() => ask({ cmd, args: { filter, dry_run: false } }, "count"));
-    if (r) s.notify(`${hidden ? "Showing" : "Hid"} ${plural(r.count, "address", "addresses")}`);
-    changed();
+    if (r) notify(`${hidden ? "Showing" : "Hid"} ${plural(r.count, "address", "addresses")}`);
+    manage?.changed();
   };
   const set = (patch: Partial<Criteria>) => setCriteria((x) => ({ ...x, ...patch }));
+  const tabStop = cursor !== null && cursor >= first && cursor <= last ? cursor : first;
 
   return (
     <div className="people-panel" data-testid="people">
       <div className="tabs" role="tablist" aria-label="Address book">
         {(["personal", "collected"] as const).map((b) => (
-          <button key={b} role="tab" aria-selected={book === b} className={book === b ? "active" : ""} onClick={() => setBook(b)} title={b === "personal" ? "The contacts you have added" : "Everyone found in your mail"}>
+          <button key={b} role="tab" aria-selected={book === b} className={book === b ? "active" : ""} onClick={() => setBook(b)} title={b === "personal" ? "The contacts you have added, and your groups" : "Everyone found in your mail"}>
             {b === "personal" ? "Personal" : "Collected"}
           </button>
         ))}
       </div>
       <div className="people-tools">
-        <input type="search" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Find a person" aria-label="Find a person" spellCheck={false} />
+        <input
+          type="search"
+          value={typed}
+          onChange={(e) => setTyped(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key !== "ArrowDown" || !total) return;
+            e.preventDefault();
+            void go(0, false);
+          }}
+          placeholder="Find a person"
+          aria-label="Find a person"
+          spellCheck={false}
+        />
         {collected && (
           <button className={`icon-button ${filtering ? "active" : ""}`} aria-pressed={filtering} aria-label="Filter addresses" title="Filter addresses" onClick={() => setFiltering(!filtering)}>
             <Icon name="filter" size={14} />
@@ -263,62 +416,126 @@ export function PeoplePanel({ dialog }: { dialog: (d: Dialog) => void }) {
           <option value="name">By name</option>
           <option value="recent">Recent first</option>
         </select>
-        {collected ? (
-          <label className="check">
-            <input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} /> Show hidden
-          </label>
-        ) : (
-          <button className="link" onClick={() => dialog({ kind: "contacts", add: { name: "", address: "" } })}>
-            New contact
-          </button>
-        )}
+        {manage &&
+          (collected ? (
+            <label className="check">
+              <input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} /> Show hidden
+            </label>
+          ) : (
+            <button className="link" onClick={manage.newContact}>
+              New contact
+            </button>
+          ))}
+      </div>
+      {group && !collected && (
+        <div className="people-status">
+          <span className="chip" data-testid="members-of">
+            <span className="chip-text">Members of {group.name}</span>
+            <button aria-label="Show all contacts" onClick={() => setGroup(null)}>
+              ×
+            </button>
+          </span>
+        </div>
+      )}
+      {/* Always there: a list that moves would put a double click on another row. */}
+      <div className="people-actions" role="toolbar" aria-label="With the selected people">
+        {actions({ people: picked, given })}
       </div>
       <div className="people-status">
         <span className="count" data-testid="people-count">
-          {list.total === null ? "" : collected ? plural(total, "address", "addresses") : plural(total, "person", "people")}
+          {picked.length
+            ? `${picked.length.toLocaleString()} selected`
+            : list.total === null
+              ? ""
+              : collected
+                ? plural(total, "address", "addresses")
+                : [groups.length && plural(groups.length, "group"), plural(list.total, "person", "people")].filter(Boolean).join(", ")}
         </span>
-        {collected && narrowed && total > 0 && !unclear.fewer && !unclear.since && (
-          <AsyncButton className="link" onClick={hideAll}>
-            {hidden ? "Show all shown…" : "Hide all shown…"}
-          </AsyncButton>
+        {picked.length > 0 ? (
+          <span>
+            {onMenu && (
+              <button
+                className="link"
+                aria-haspopup="menu"
+                title="More that can be done with the selected people"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  onMenu({ at: { x: r.left, y: r.bottom + 2 }, people: keys, label: picked.length === 1 ? picked[0].label : `${picked.length} selected` });
+                }}
+              >
+                More…
+              </button>
+            )}
+            <button className="link" onClick={() => setPicked([])}>
+              Clear
+            </button>
+          </span>
+        ) : (
+          manage &&
+          collected &&
+          narrowed &&
+          total > 0 &&
+          !unclear.fewer &&
+          !unclear.since && (
+            <AsyncButton className="link" onClick={hideAll}>
+              {hidden ? "Show all shown…" : "Hide all shown…"}
+            </AsyncButton>
+          )
         )}
       </div>
       <div className="people-list" ref={scroller} role="list" aria-label={collected ? "Collected addresses" : "Personal contacts"} tabIndex={-1}>
-        {list.total === 0 && <p className="muted">{collected ? (hidden ? "No hidden addresses." : "Nobody found.") : text ? "Nobody found." : "Nobody here yet. Add people from Collected, or make a new contact."}</p>}
+        {list.total !== null && total === 0 && (
+          <p className="muted">{collected ? (hidden ? "No hidden addresses." : "Nobody found.") : text || group ? "Nobody found." : "Nobody here yet. Add people from Collected, or make a new contact."}</p>
+        )}
         <div style={{ height: v.getTotalSize(), position: "relative" }}>
           {items.map((it) => {
-            const r = list.row(it.index);
+            const r = rowAt(it.index);
             return (
-              <div key={it.key} className="vrow" style={{ transform: `translateY(${it.start}px)`, height: 40 }} role="listitem">
+              <div key={it.key} data-index={it.index} className="vrow" style={{ transform: `translateY(${it.start}px)`, height: 40 }} role="listitem">
                 {r && (
-                  <div className={`person ${isOn(r) ? "active" : ""}`} data-person={r.address} title={[r.name, r.address, r.info].filter(Boolean).join("\n")}>
-                    <input type="checkbox" checked={isOn(r)} onChange={() => toggle(it.index, r)} aria-label={`Show only mail with ${r.label}`} />
-                    <button className="who" aria-pressed={isOn(r)} onClick={(e) => void choose(it.index, r, e)}>
+                  <div
+                    className={`person ${isOn(r) ? "active" : ""}`}
+                    data-person={r.address || undefined}
+                    data-group={r.members === undefined ? undefined : r.name}
+                    title={[r.name, r.address, r.info].filter(Boolean).join("\n")}
+                    draggable
+                    onPointerDown={(e) => e.button === 0 && !isOn(r) && press(r)}
+                    onDragStart={(e) => {
+                      const got = isOn(r) ? given : pressed.current?.key === r.key ? pressed.current.r : null;
+                      if (got?.recipients.length) dragPeople(e, got);
+                      // Not known yet, or nobody with an address.
+                      else e.preventDefault();
+                    }}
+                    onDoubleClick={(e) => !(e.target as Element).closest("input, button") && use(r, false)}
+                    onContextMenu={(e) => {
+                      if (!onMenu) return;
+                      e.preventDefault();
+                      const on = isOn(r) && picked.length > 1;
+                      onMenu({
+                        at: menuAt(e),
+                        people: on ? keys : [r.key],
+                        label: on ? `${picked.length} selected` : r.label,
+                        collected: collected && !on ? { hidden: r.hidden } : undefined,
+                        showMembers: r.members !== undefined && !on ? () => setGroup({ id: r.key, name: r.name }) : undefined,
+                      });
+                    }}
+                  >
+                    <input type="checkbox" tabIndex={-1} checked={isOn(r)} onChange={() => toggle(it.index, r)} aria-label={`Select ${r.label}`} />
+                    <div className="who" role="button" tabIndex={it.index === tabStop ? 0 : -1} aria-pressed={isOn(r)} onClick={(e) => void choose(it.index, r, e)} onKeyDown={(e) => onKey(it.index, r, e)}>
                       <span className="name">{r.name || r.address}</span>
-                      {r.name && <small>{r.address}</small>}
-                    </button>
+                      {r.members !== undefined ? <small>{plural(r.members, "member")}</small> : r.name && <small>{r.address || "no address"}</small>}
+                    </div>
+                    {r.members !== undefined && (
+                      <span className="in-personal">
+                        <Icon name="group" size={14} title="Group" />
+                      </span>
+                    )}
                     {collected && r.contactId && (
                       <span className="in-personal">
                         <Icon name="person" size={13} title="In Personal" />
                       </span>
                     )}
-                    <span className="person-tools">
-                      {collected && !r.contactId && (
-                        <button aria-label={`Add ${r.label} to Personal`} title="Add to Personal" onClick={() => dialog({ kind: "contacts", add: { name: r.name, address: r.address } })}>
-                          <Icon name="person-add" size={14} />
-                        </button>
-                      )}
-                      {collected && (
-                        <AsyncButton label={`${r.hidden ? "Show" : "Hide"} ${r.label}`} title={r.hidden ? "Show" : "Hide"} onClick={() => hideOne(r)}>
-                          <Icon name={r.hidden ? "show" : "hide"} size={14} />
-                        </AsyncButton>
-                      )}
-                      {!collected && (
-                        <button aria-label={`Edit ${r.label}`} title="Edit" onClick={() => dialog({ kind: "contacts", id: r.key })}>
-                          <Icon name="edit" size={13} />
-                        </button>
-                      )}
-                    </span>
+                    {tools && <span className="person-tools">{tools(r)}</span>}
                   </div>
                 )}
               </div>
@@ -327,5 +544,67 @@ export function PeoplePanel({ dialog }: { dialog: (d: Dialog) => void }) {
         </div>
       </div>
     </div>
+  );
+}
+
+/** The address book in the left pane: write to people, copy and drag them, show their mail. */
+export function PeoplePanel({ dialog }: { dialog: (d: Dialog) => void }) {
+  const s = useStore();
+  return (
+    <PeopleBook
+      attempt={s.attempt}
+      notify={s.notify}
+      version={s.version + s.peopleVersion}
+      onUse={(r) => void s.writeTo(r)}
+      onMenu={s.setPeopleMenu}
+      manage={{ newContact: () => dialog({ kind: "contacts", add: { name: "", address: "" } }), changed: s.peopleChanged }}
+      actions={({ people, given }) => {
+        const none = !given?.recipients.length;
+        return (
+          <>
+            <button disabled={none} onClick={() => given && void s.writeTo(given)} title="Write to the selected people">
+              Write
+            </button>
+            <button disabled={none} onClick={() => given && void s.copyPeople(given)} title="Copy their names and addresses">
+              Copy
+            </button>
+            <button disabled={!people.length} onClick={() => s.setOnly({ people })} title="Show only messages from or to them">
+              Show messages
+            </button>
+          </>
+        );
+      }}
+      tools={(r) => (
+        <>
+          {r.members !== 0 && (
+            <AsyncButton label={`Write to ${r.label}`} title="Write" onClick={() => s.attempt(async () => s.writeTo(await recipientsOf([r.key])))}>
+              <Icon name="mail" size={14} />
+            </AsyncButton>
+          )}
+          {r.members === undefined && !r.contactId && (
+            <button aria-label={`Add ${r.label} to Personal`} title="Add to Personal" onClick={() => dialog({ kind: "contacts", add: { name: r.name, address: r.address } })}>
+              <Icon name="person-add" size={14} />
+            </button>
+          )}
+          {r.members === undefined && r.key.includes("@") && (
+            <AsyncButton
+              label={`${r.hidden ? "Show" : "Hide"} ${r.label}`}
+              title={r.hidden ? "Show" : "Hide"}
+              onClick={async () => {
+                await s.attempt(() => ask({ cmd: r.hidden ? "unhide_address" : "hide_address", args: { address: r.address } }, "done"));
+                s.peopleChanged();
+              }}
+            >
+              <Icon name={r.hidden ? "show" : "hide"} size={14} />
+            </AsyncButton>
+          )}
+          {!r.key.includes("@") && r.members === undefined && (
+            <button aria-label={`Edit ${r.label}`} title="Edit" onClick={() => dialog({ kind: "contacts", id: r.key })}>
+              <Icon name="edit" size={13} />
+            </button>
+          )}
+        </>
+      )}
+    />
   );
 }

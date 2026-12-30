@@ -131,7 +131,7 @@ test("several files are attached at once, dropped and pasted, removed, and sent"
   };
   const three = [file("Årsrapport 2026.pdf", 5000), file("bilde.jpg", 70_000), file("feil fil.txt", 10)];
   await openApp(page, lalia);
-  const c = await writing(page, () => page.getByRole("button", { name: "Write", exact: true }).click());
+  const c = await writing(page, () => page.locator(".toolbar").getByRole("button", { name: "Write", exact: true }).click());
   const listed = c.getByLabel("Attached files").locator(".name");
 
   // Three in one go.
@@ -162,7 +162,7 @@ test("several files are attached at once, dropped and pasted, removed, and sent"
   await give("paste", "image.png");
   await expect(listed).toHaveText(["Årsrapport 2026.pdf", "bilde.jpg", "sluppet.csv", "image.png"]);
 
-  await c.getByLabel("To").fill("bo@example.net");
+  await c.getByRole("combobox", { name: "To" }).fill("bo@example.net");
   await c.getByLabel("Subject").fill("Four files");
   await c.getByLabel("Message text").fill("Here they are.");
   await shot(c, "m10-compose");
@@ -192,13 +192,13 @@ test("a forwarded mail brings its files along, listed by name", async ({ page, l
 test("two messages are written at once, and none is lost without a question", async ({ page, lalia }) => {
   const sink = await sendingAccount(lalia);
   await openApp(page, lalia);
-  const write = () => page.getByRole("button", { name: "Write", exact: true }).click();
+  const write = () => page.locator(".toolbar").getByRole("button", { name: "Write", exact: true }).click();
   const first = await writing(page, write);
   const second = await writing(page, write);
   await expect(first).toHaveTitle("New message");
-  await first.getByLabel("To").fill("bo@example.net");
+  await first.getByRole("combobox", { name: "To" }).fill("bo@example.net");
   await first.getByLabel("Subject").fill("The first");
-  await second.getByLabel("To").fill("kari@example.net");
+  await second.getByRole("combobox", { name: "To" }).fill("kari@example.net");
   await second.getByLabel("Subject").fill("The second");
   await expect(first).toHaveTitle("The first");
   await expect(second).toHaveTitle("The second");
@@ -232,7 +232,7 @@ test("two messages are written at once, and none is lost without a question", as
 test("what cannot be sent is said in the window, and what was written stays", async ({ page, lalia }) => {
   await sendingAccount(lalia);
   await openApp(page, lalia);
-  const c = await writing(page, () => page.getByRole("button", { name: "Write", exact: true }).click());
+  const c = await writing(page, () => page.locator(".toolbar").getByRole("button", { name: "Write", exact: true }).click());
   await c.getByLabel("Message text").fill("To nobody");
   await c.getByRole("button", { name: "Send" }).click();
   await expect(c.getByRole("alert")).toContainText("no recipients");

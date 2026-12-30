@@ -13,12 +13,13 @@ import type { ReplyKind } from "../generated/ReplyKind";
 import { EVERYTHING, useStore, type BulkKind } from "../store";
 import { formatSize, idsQuery, longDate, plural, type Layout } from "../util";
 import { AsyncButton, Icon, LocationBadge, locationOf } from "./common";
+import { MailAddress } from "./PeopleMenu";
 import { TagMenu } from "./tags";
 
-function addrs(list: HeaderAddress[]) {
+function addrs(list: HeaderAddress[], message: number) {
   return list.map((a, i) => (
-    <span key={i} className="addr" title={a.address}>
-      {a.name ? `${a.name} <${a.address}>` : a.address}
+    <span key={i}>
+      <MailAddress person={a} messages={[message]} />
       {i < list.length - 1 ? ", " : ""}
     </span>
   ));
@@ -150,19 +151,26 @@ export function Reader({ layout }: { layout: Layout }) {
           {f.has("from") && msg.from.length > 0 && (
             <>
               <dt>From</dt>
-              <dd>{addrs(msg.from)}</dd>
+              <dd>{addrs(msg.from, msg.id)}</dd>
             </>
           )}
           {f.has("to") && msg.to.length > 0 && (
             <>
               <dt>To</dt>
-              <dd>{addrs(msg.to)}</dd>
+              <dd>{addrs(msg.to, msg.id)}</dd>
             </>
           )}
           {f.has("cc") && msg.cc.length > 0 && (
             <>
               <dt>Cc</dt>
-              <dd>{addrs(msg.cc)}</dd>
+              <dd>{addrs(msg.cc, msg.id)}</dd>
+            </>
+          )}
+          {/* In the user's own mail: who else got it. */}
+          {f.has("to") && msg.bcc.length > 0 && (
+            <>
+              <dt>Bcc</dt>
+              <dd>{addrs(msg.bcc, msg.id)}</dd>
             </>
           )}
           {f.has("date") && (

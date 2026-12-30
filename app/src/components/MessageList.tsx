@@ -9,6 +9,7 @@ import { useResults } from "../results";
 import { useStore } from "../store";
 import { COLUMN_LABEL, formatSize, plural, shortDate, type Column, type Layout } from "../util";
 import { Icon, LocationBadge } from "./common";
+import { menuAt } from "./Popup";
 import { TagMarks } from "./tags";
 
 export interface ListHandle {
@@ -68,7 +69,7 @@ const COL_WIDTH: Record<Column, string> = {
 };
 
 export function MessageList({ query, layout, grouping, handle }: { query: string | null; layout: Layout; grouping: string | null; handle: React.RefObject<ListHandle | null> }) {
-  const { scope, version, selection, setSelection, current, setCurrent, seen } = useStore();
+  const { scope, version, selection, setSelection, current, setCurrent, seen, setPeopleMenu } = useStore();
   const res = useResults<MessageRow>(query, scope, "messages", version);
   const scroller = useRef<HTMLDivElement>(null);
   const anchor = useRef<number | null>(null);
@@ -187,6 +188,13 @@ export function MessageList({ query, layout, grouping, handle }: { query: string
                     className={`msg ${m.is_read ? "read" : "unread"} ${selection.includes(m.id) ? "selected" : ""} ${current === m.id ? "current" : ""} ${mode === "conversation" ? "in-thread" : ""}`}
                     style={mode === "table" ? { gridTemplateColumns: template, height: rowH } : { height: rowH }}
                     onClick={(e) => select(it.index, e)}
+                    onContextMenu={(e) => {
+                      if (!m.from_addr) return;
+                      e.preventDefault();
+                      // For the sender; and for all the senders, on one of several selected.
+                      const several = selection.length > 1 && selection.includes(m.id);
+                      setPeopleMenu({ at: menuAt(e), people: [m.from_addr], recipient: { name: m.from_name, address: m.from_addr }, label: sender(m), messages: several ? selection : [m.id] });
+                    }}
                   >
                     {mode === "table" ? (
                       cols.map((c) => (

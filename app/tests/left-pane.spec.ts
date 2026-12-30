@@ -109,7 +109,7 @@ test("Show only: location and accounts narrow every view, with a chip each", asy
   await expect(listStatus(page)).toHaveText(messages(await count(lalia, "in:inbox")));
 });
 
-test("Show only: people from both address books, one, several, a range", async ({ page, lalia }) => {
+test("the address book: select one, several, a range, across both books, and show their messages", async ({ page, lalia }) => {
   // Three frequent people, one of them in the personal book with two addresses.
   const list = await lalia.api({ cmd: "list_addresses", args: { sort: "recent", limit: 200 } });
   const often = [...list.addresses].sort((a: { seen: number }, b: { seen: number }) => b.seen - a.seen).slice(0, 4) as { address: string; name: string }[];
@@ -117,9 +117,18 @@ test("Show only: people from both address books, one, several, a range", async (
   const contact = await lalia.api({ cmd: "save_contact", args: { display_name: "Two Addresses", notes: "", addresses: [{ address: a, label: "" }, { address: b, label: "" }], groups: [], extra: [] } });
   await openApp(page, lalia);
   await view(page, "all").click();
+  const everything = messages(await count(lalia, ""));
+  await expect(listStatus(page)).toHaveText(everything);
+  const showMessages = people(page).getByRole("button", { name: "Show messages" });
+  await expect(showMessages).toBeDisabled();
 
-  // A contact: mail from or to any of their addresses.
+  // A click selects, and the list of messages stays as it is.
   await page.getByRole("button", { name: /^Two Addresses/ }).click();
+  await expect(page.getByTestId("people-count")).toHaveText("1 selected");
+  await expect(chips(page)).toHaveCount(0);
+  await expect(listStatus(page)).toHaveText(everything);
+  // A contact: mail from or to any of their addresses.
+  await showMessages.click();
   const ofContact = await count(lalia, "", { people: [contact.id] });
   expect(ofContact).toBe(await count(lalia, `address:${a} OR address:${b}`));
   await expect(listStatus(page)).toHaveText(messages(ofContact));
@@ -129,21 +138,27 @@ test("Show only: people from both address books, one, several, a range", async (
   await people(page).getByRole("tab", { name: "Collected" }).click();
   await page.getByLabel("Find a person").fill(c);
   await person(page, c).getByRole("button").first().click({ modifiers: ["ControlOrMeta"] });
+  await expect(page.getByTestId("people-count")).toHaveText("2 selected");
+  await showMessages.click();
   await expect(chips(page)).toHaveCount(2);
   await expect(listStatus(page)).toHaveText(messages(await count(lalia, "", { people: [contact.id, c] })));
   // With its checkbox.
   await page.getByLabel("Find a person").fill(d);
   await person(page, d).getByRole("checkbox").check();
+  await showMessages.click();
   await expect(chips(page)).toHaveCount(3);
   await expect(listStatus(page)).toHaveText(messages(await count(lalia, "", { people: [contact.id, c, d] })));
   await shot(page, "left-pane-people");
   // A plain click selects only that one.
   await person(page, d).getByRole("button").first().click();
+  await showMessages.click();
   await expect(chips(page)).toHaveCount(1);
   await expect(listStatus(page)).toHaveText(messages(await count(lalia, "", { people: [d] })));
 
   // A range with Shift, further than one page reaches.
   await page.getByLabel("Find a person").fill("");
+  await people(page).getByRole("button", { name: "Clear" }).click();
+  await expect(showMessages).toBeDisabled();
   await expect(page.getByTestId("people-count")).toHaveText(/^\d{3} addresses$/);
   const names = page.locator(".people-list .person");
   await names.first().getByRole("button").first().click();
@@ -151,6 +166,8 @@ test("Show only: people from both address books, one, several, a range", async (
   const far = book.addresses[130].address;
   await page.locator(".people-list").evaluate((e) => (e.scrollTop = 128 * 40));
   await person(page, far).getByRole("button").first().click({ modifiers: ["Shift"] });
+  await expect(page.getByTestId("people-count")).toHaveText("131 selected");
+  await showMessages.click();
   await expect(chips(page).last()).toContainText("and 120 more people");
   const range = book.addresses.slice(0, 131).map((x: { address: string }) => x.address);
   await expect(listStatus(page)).toHaveText(messages(await count(lalia, "", { people: range })));

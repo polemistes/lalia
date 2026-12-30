@@ -25,9 +25,10 @@ test("compose: write with address completion, check, send to the test sink; repl
   await openApp(page, lalia);
   await page.locator(".scope-title h2").click();
   let c = await writing(page, () => page.keyboard.press("c"));
-  await c.getByLabel("To").fill("Bo B");
-  await expect(c.locator("datalist#ac-To option")).toHaveCount(1);
-  await c.getByLabel("To").fill("Bo Berg <bo@example.net>");
+  await c.getByRole("combobox", { name: "To" }).fill("Bo B");
+  await expect(c.locator(".suggestions [role=option]").first()).toHaveText(/Bo Berg\s*bo@example\.net/);
+  await c.getByRole("combobox", { name: "To" }).press("Enter");
+  await expect(c.locator("[data-field=to] [data-address]")).toHaveText(/Bo Berg/);
   await c.getByLabel("Subject").fill("Lunch");
   await c.getByLabel("Message text").fill("Lunch on Friday?");
   await c.getByRole("button", { name: "Check" }).click();
@@ -68,7 +69,7 @@ test("address book: suggestions from mail, edit, groups, and the mail of a conta
   await ed.getByRole("button", { name: "Save contact" }).click();
   await expect(ab.getByLabel("Group", { exact: true })).toContainText("Friends (1)");
   await shot(page, "m2-address-book");
-  await ed.getByRole("button", { name: "Show their mail" }).click();
+  await ed.getByRole("button", { name: "Show messages" }).click();
   const n = await count(lalia, `contact:${address}`);
   expect(n).toBeGreaterThan(0);
   await expect(listStatus(page)).toHaveText(`${n} message${n === 1 ? "" : "s"}`);
@@ -175,7 +176,7 @@ test("a narrow window (the smallest the app allows): every toolbar button is on 
   await page.setViewportSize({ width: 800, height: 500 });
   await openApp(page, lalia);
   for (const [name, el] of [
-    ["Write", page.getByRole("button", { name: "Write", exact: true })],
+    ["Write", page.locator(".toolbar").getByRole("button", { name: "Write", exact: true })],
     ["Check mail", page.getByRole("button", { name: "Check mail", exact: true })],
     ["More", page.getByRole("button", { name: "More", exact: true })],
   ] as const) {

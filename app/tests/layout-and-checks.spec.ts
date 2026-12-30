@@ -156,7 +156,7 @@ test("the list: senders are bold, unread mail has a grey background", async ({ p
 test("the toolbar: Write and the filter button look like the others; More opens under its button", async ({ page, lalia }) => {
   await openApp(page, lalia);
   const looks = (l: Locator) => l.evaluate((e) => [getComputedStyle(e).backgroundColor, getComputedStyle(e).color, getComputedStyle(e).borderColor].join(" "));
-  const write = page.getByRole("button", { name: "Write", exact: true });
+  const write = page.locator(".toolbar").getByRole("button", { name: "Write", exact: true });
   expect(await looks(write)).toBe(await looks(page.getByRole("button", { name: "Check mail", exact: true })));
   await rows(page).first().click();
   const actions = page.getByRole("toolbar", { name: "Message actions" });

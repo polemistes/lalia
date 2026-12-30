@@ -7,8 +7,9 @@ import { ask } from "../api";
 import type { Contact } from "../generated/Contact";
 import type { ContactGroup } from "../generated/ContactGroup";
 import type { ContactSuggestion } from "../generated/ContactSuggestion";
+import { recipientsOf } from "../people";
 import { useStore } from "../store";
-import { plural, q, shortDate } from "../util";
+import { plural, shortDate } from "../util";
 import { AsyncButton, Field, Modal, PathField } from "./common";
 
 interface Edit {
@@ -88,14 +89,19 @@ function ContactEditor({ edit, groups, onSaved, onDeleted }: { edit: Edit; group
           </AsyncButton>
         )}
         {e.id && e.addresses[0]?.address && (
+          <button className="link" onClick={() => void s.attempt(async () => s.writeTo(await recipientsOf([e.id!])))}>
+            Write
+          </button>
+        )}
+        {e.id && e.addresses[0]?.address && (
           <button
             className="link"
             onClick={() => {
               s.close();
-              s.setSearch(`contact:${q(e.addresses[0].address)}`);
+              s.setOnly({ people: [{ key: e.id!, label: e.display_name || e.addresses[0].address }] });
             }}
           >
-            Show their mail
+            Show messages
           </button>
         )}
         <span className="grow" />
@@ -217,11 +223,13 @@ export function AddressBook({ id, add }: { id?: string; add?: { name: string; ad
               onSaved={(c) => {
                 setEdit({ ...c });
                 void load();
+                s.peopleChanged();
                 s.refresh();
               }}
               onDeleted={() => {
                 setEdit(null);
                 void load();
+                s.peopleChanged();
                 s.refresh();
               }}
             />

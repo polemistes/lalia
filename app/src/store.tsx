@@ -9,6 +9,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { ask, CoreError } from "./api";
 import type { Account } from "./generated/Account";
 import type { MailBox } from "./generated/MailBox";
+import type { PeopleRecipients } from "./generated/PeopleRecipients";
+import type { Recipient } from "./generated/Recipient";
 import type { Rule } from "./generated/Rule";
 import type { Scope } from "./generated/Scope";
 import type { ScopeLocation } from "./generated/ScopeLocation";
@@ -17,8 +19,10 @@ import type { StatusInfo } from "./generated/StatusInfo";
 import type { Tag } from "./generated/Tag";
 import type { UnknownKeyword } from "./generated/UnknownKeyword";
 import type { View } from "./generated/View";
-import { q } from "./util";
-import { openComposeWindow, type ComposeRequest } from "./windows";
+import type { At } from "./components/Popup";
+import { copyText } from "./people";
+import { plural, q } from "./util";
+import { announcePeople, onPeople, openComposeWindow, type ComposeRequest } from "./windows";
 
 /** What the main area shows: a view, or a box (shown with the layout of the
  * view "All mail"). */
@@ -27,7 +31,7 @@ export interface Place {
   boxId?: string;
 }
 
-/** A person in "Show only": an address, or a contact (by id). */
+/** A person, selected or in "Show only": an address, or a contact or a group of contacts (by id). */
 export interface Person {
   key: string;
   label: string;
@@ -61,6 +65,22 @@ function storedList(key: string): string[] {
   } catch {
     return [];
   }
+}
+
+/** What the menu for people is about, wherever it is opened. */
+export interface PeopleRequest {
+  at: At;
+  /** Addresses, and ids of contacts and groups. */
+  people: string[];
+  /** One person as named in a mail, in the place of `people`. */
+  recipient?: Recipient;
+  label: string;
+  /** A row of the collected book. */
+  collected?: { hidden: boolean };
+  /** A group in the address book: show who is in it. */
+  showMembers?: () => void;
+  /** The mail it was opened from. */
+  messages?: number[];
 }
 
 export type BulkKind =
@@ -98,6 +118,8 @@ export type Dialog =
   | { kind: "accounts" }
   | { kind: "import" }
   | { kind: "contacts"; id?: string; add?: { name: string; address: string } }
+  | { kind: "add_to_group"; people: string[]; recipients?: Recipient[]; label: string }
+  | { kind: "rename_group"; id: string; name: string }
   | { kind: "compose"; request: ComposeRequest }
   | { kind: "bulk"; query: string; scope?: Scope; action?: BulkKind; label?: string }
   | { kind: "duplicates" }
@@ -167,6 +189,16 @@ interface Store {
   close: () => void;
   /** Write a message, in a window of its own where there are windows. */
   compose: (request: ComposeRequest) => Promise<void>;
+  /** Write a new message to these people. */
+  writeTo: (r: PeopleRecipients | Recipient[], field?: "to" | "cc" | "bcc") => Promise<void>;
+  /** Copy names and addresses, or the addresses alone. */
+  copyPeople: (r: PeopleRecipients, bare?: boolean) => Promise<void>;
+  /** The open menu for people. */
+  peopleMenu: PeopleRequest | null;
+  setPeopleMenu: (r: PeopleRequest | null) => void;
+  /** Goes up when the address books have changed, but no mail. */
+  peopleVersion: number;
+  peopleChanged: () => void;
   notices: Notice[];
   notify: (text: string, opts?: { error?: boolean; undo?: () => Promise<void> }) => void;
   dismiss: (id: number) => void;
@@ -236,6 +268,32 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
     [attempt],
   );
+
+  const writeTo = useCallback(
+    async (r: PeopleRecipients | Recipient[], field: "to" | "cc" | "bcc" = "to") => {
+      const [list, without] = Array.isArray(r) ? [r, 0] : [r.recipients, r.without_address];
+      if (without) notify(`${plural(without, "contact")} without an address`, { error: true });
+      if (list.length) await compose({ kind: "new", [field]: list });
+      else if (!without) notify("There is nobody to write to");
+    },
+    [compose, notify],
+  );
+  const copyPeople = useCallback(
+    async (r: PeopleRecipients, bare?: boolean) => {
+      await attempt(async () => {
+        await copyText(bare ? r.addresses : r.text);
+        notify(`Copied ${plural(r.recipients.length, "address", "addresses")}`);
+      });
+    },
+    [attempt, notify],
+  );
+  const [peopleMenu, setPeopleMenu] = useState<PeopleRequest | null>(null);
+  const [peopleVersion, setPeopleVersion] = useState(0);
+  const peopleChanged = useCallback(() => {
+    setPeopleVersion((v) => v + 1);
+    void announcePeople();
+  }, []);
+  useEffect(() => onPeople(() => setPeopleVersion((v) => v + 1)), []);
 
   const reloadMeta = useCallback(async () => {
     window.clearTimeout(later.current);
@@ -405,6 +463,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       openOver: (d) => setDialogs((all) => [...all, d]),
       close: () => setDialogs((all) => all.slice(0, -1)),
       compose,
+      writeTo,
+      copyPeople,
+      peopleMenu,
+      setPeopleMenu,
+      peopleVersion,
+      peopleChanged,
       notices,
       notify,
       dismiss,
@@ -412,7 +476,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       view,
       saveView,
     }),
-    [views, boxes, rules, tags, keywords, accounts, imported, counts, settings, status, pendingOps, place, goTo, title, placeQuery, only, setOnly, accountsOff, setAccountsOff, scope, showAll, search, setSearch, selection, current, version, refresh, seen, markSeen, reloadMeta, reloadSoon, dialogs, compose, notices, notify, dismiss, attempt, view, saveView],
+    [views, boxes, rules, tags, keywords, accounts, imported, counts, settings, status, pendingOps, place, goTo, title, placeQuery, only, setOnly, accountsOff, setAccountsOff, scope, showAll, search, setSearch, selection, current, version, refresh, seen, markSeen, reloadMeta, reloadSoon, dialogs, compose, writeTo, copyPeople, peopleMenu, peopleVersion, peopleChanged, notices, notify, dismiss, attempt, view, saveView],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

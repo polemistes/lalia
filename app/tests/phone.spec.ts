@@ -81,7 +81,7 @@ test("phone: dialogs fill the screen", async ({ page, lalia }) => {
   await shot(page, "phone-accounts");
   await dlg.getByRole("button", { name: "Close dialog" }).tap();
 
-  await page.getByRole("button", { name: "Write" }).tap();
+  await page.locator(".toolbar").getByRole("button", { name: "Write" }).tap();
   const compose = page.locator(".modal");
   await expect(compose).toBeVisible();
   expect((await compose.boundingBox())?.width).toBe(390);
@@ -132,6 +132,7 @@ test.describe("sorted mail on the narrowest phone", () => {
     await expect(person.getByRole("button", { name: /^Hide / })).toBeVisible();
     const address = (await person.getAttribute("data-person"))!;
     await person.getByRole("button").first().tap();
+    await page.getByTestId("people").getByRole("button", { name: "Show messages" }).tap();
     await close.tap();
     const mine = await count(lalia, "in:inbox", { people: [address] });
     await expect(listStatus(page)).toHaveText(`${mine} message${mine === 1 ? "" : "s"}`);
@@ -166,5 +167,36 @@ test.describe("sorted mail on the narrowest phone", () => {
     await expect(dlg.getByRole("button", { name: "Save filter" })).toBeInViewport();
     expect(await dlg.locator(".modal-body").evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
     await shot(page, "phone-filter");
+  });
+
+  test("phone: write to people from the address book, and the address book over the message", async ({ page, lalia }) => {
+    await lalia.api({ cmd: "save_contact", args: { display_name: "Kari Lang-Etternavnsen", notes: "", addresses: [{ address: "kari.lang-etternavnsen@post.example.org", label: "" }], groups: ["Turlag"], extra: [] } });
+    await openApp(page, lalia);
+    await page.getByRole("button", { name: "Boxes, views and address book" }).tap();
+    const people = page.getByTestId("people");
+    const kari = page.locator(".people-list .person", { hasText: "Kari Lang" });
+    await kari.locator(".who").tap();
+    await expect(page.getByTestId("people-count")).toHaveText("1 selected");
+    // Nothing sticks out of the drawer.
+    expect(await page.locator(".sidebar").evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+    await shot(page, "phone-people");
+    await people.getByRole("button", { name: "Write", exact: true }).tap();
+    const compose = page.getByTestId("compose");
+    await expect(compose.locator("[data-field=to] [data-address]")).toHaveCount(1);
+    expect((await compose.boundingBox())?.width).toBe(360);
+
+    // The same list over the message; a tap selects, a button adds.
+    await compose.getByRole("button", { name: "Address book" }).tap();
+    await page.getByRole("tab", { name: "Collected" }).last().tap();
+    const over = compose.getByRole("complementary", { name: "Address book" });
+    expect(await over.boundingBox()).toEqual(await compose.boundingBox());
+    await over.locator(".person .who").nth(1).tap();
+    await over.getByRole("button", { name: "Cc", exact: true }).tap();
+    await shot(page, "phone-people-over");
+    await over.getByRole("button", { name: "Done" }).tap();
+    await expect(compose.locator("[data-field=cc] [data-address]")).toHaveCount(1);
+    expect(await compose.locator(".modal-body").evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+    await fitsWidth(page);
+    await shot(page, "phone-write-to");
   });
 });

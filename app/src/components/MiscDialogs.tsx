@@ -301,6 +301,14 @@ export const SHORTCUTS: [string, string][] = [
   ["?", "This list"],
 ];
 
+/** In the address book, on a row. */
+const BOOK_KEYS: [string, string][] = [
+  ["↑ ↓", "Go to another person; with Shift, select several"],
+  ["Space", "Select one more, or let go of them"],
+  ["Enter", "Write to those selected"],
+  ["Ctrl+C", "Copy names and addresses"],
+];
+
 export function HelpDialog() {
   const s = useStore();
   return (
@@ -308,6 +316,19 @@ export function HelpDialog() {
       <table className="plain">
         <tbody>
           {SHORTCUTS.map(([k, v]) => (
+            <tr key={k}>
+              <th>
+                <kbd>{k}</kbd>
+              </th>
+              <td>{v}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <h3>In the address book</h3>
+      <table className="plain">
+        <tbody>
+          {BOOK_KEYS.map(([k, v]) => (
             <tr key={k}>
               <th>
                 <kbd>{k}</kbd>

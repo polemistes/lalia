@@ -9,9 +9,14 @@
 // bridge) through a BroadcastChannel.
 
 import { inTauri } from "./api";
+import type { Recipient } from "./generated/Recipient";
 import type { ReplyKind } from "./generated/ReplyKind";
 
-export type ComposeRequest = { kind: "new" } | { kind: ReplyKind; message: number };
+export type ComposeRequest =
+  | { kind: "new"; to?: Recipient[]; cc?: Recipient[]; bcc?: Recipient[] }
+  /** What a mail link (`mailto:`) asks for. */
+  | { kind: "mailto"; link: string }
+  | { kind: ReplyKind; message: number };
 
 /** Phone layout: one pane at a time, the sidebar as a drawer. */
 export const PHONE = "(max-width: 720px)";
@@ -20,6 +25,7 @@ export const isMobile = /Android|iPhone|iPad/.test(navigator.userAgent);
 
 const MARK = "#compose=";
 const SENT = "mail-sent";
+const PEOPLE = "people-changed";
 
 /** Open a window to write in. False when there are no windows to open. */
 export async function openComposeWindow(request: ComposeRequest): Promise<boolean> {
@@ -41,28 +47,37 @@ export function composeRequest(): ComposeRequest | null {
   return h.startsWith(MARK) ? (JSON.parse(decodeURIComponent(h.slice(MARK.length))) as ComposeRequest) : null;
 }
 
-/** Tell the main window that a message was sent. */
-export async function announceSent(recipients: number): Promise<void> {
+/** Tell every window of the app something. */
+async function announce(what: string, payload: unknown): Promise<void> {
   if (inTauri) {
     const { emit } = await import("@tauri-apps/api/event");
-    await emit(SENT, { recipients });
+    await emit(what, payload);
   } else {
-    const c = new BroadcastChannel(SENT);
-    c.postMessage({ recipients });
+    const c = new BroadcastChannel(what);
+    c.postMessage(payload);
     c.close();
   }
 }
 
-/** Be told when a message was sent from another window. Returns how to stop. */
-export function onSent(then: (recipients: number) => void): () => void {
+/** Be told what other windows announce. Returns how to stop. */
+function onAnnounced<T>(what: string, then: (payload: T) => void): () => void {
   if (inTauri) {
-    const off = import("@tauri-apps/api/event").then(({ listen }) => listen<{ recipients: number }>(SENT, (e) => then(e.payload.recipients)));
+    const off = import("@tauri-apps/api/event").then(({ listen }) => listen<T>(what, (e) => then(e.payload)));
     return () => void off.then((f) => f());
   }
-  const c = new BroadcastChannel(SENT);
-  c.onmessage = (e: MessageEvent<{ recipients: number }>) => then(e.data.recipients);
+  const c = new BroadcastChannel(what);
+  c.onmessage = (e: MessageEvent<T>) => then(e.data);
   return () => c.close();
 }
+
+/** Tell the main window that a message was sent. */
+export const announceSent = (recipients: number) => announce(SENT, { recipients });
+/** Be told when a message was sent from another window. */
+export const onSent = (then: (recipients: number) => void) => onAnnounced<{ recipients: number }>(SENT, (p) => then(p.recipients));
+
+/** The address books were changed in this window: the others show them again. */
+export const announcePeople = () => announce(PEOPLE, {});
+export const onPeople = (then: () => void) => onAnnounced(PEOPLE, then);
 
 export async function closeThisWindow(): Promise<void> {
   if (inTauri) {

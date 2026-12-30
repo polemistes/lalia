@@ -1,81 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Emil Berge
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ask, CoreError } from "../api";
 import { hasFileDialog, pick } from "../files";
 import type { Account } from "../generated/Account";
 import type { Draft } from "../generated/Draft";
 import type { DraftAttachment } from "../generated/DraftAttachment";
+import type { PeopleRecipients } from "../generated/PeopleRecipients";
 import type { Recipient } from "../generated/Recipient";
+import { copyText, recipientsOf } from "../people";
 import { useStore } from "../store";
 import { formatSize, plural } from "../util";
-import { announceSent, closeThisWindow, onCloseAsked, onFilesDragged, type ComposeRequest } from "../windows";
+import { announcePeople, announceSent, closeThisWindow, onCloseAsked, onFilesDragged, onPeople, type ComposeRequest } from "../windows";
 import { AsyncButton, Field, Icon, Modal } from "./common";
+import { GroupDialog } from "./PeopleMenu";
+import { PeopleBook } from "./PeoplePanel";
+import { RecipientFields, useRecipients, type FieldName } from "./Recipients";
 
-export function formatRecipients(list: Recipient[]): string {
-  return list.map((r) => (r.name ? `${r.name.includes(",") ? `"${r.name}"` : r.name} <${r.address}>` : r.address)).join(", ");
-}
-
-/** "Anna <a@x>, b@y" → recipients. Commas inside quotes are kept. */
-export function parseRecipients(text: string): Recipient[] {
-  const parts: string[] = [];
-  let cur = "";
-  let quoted = false;
-  for (const ch of text) {
-    if (ch === '"') quoted = !quoted;
-    if ((ch === "," || ch === ";") && !quoted) {
-      parts.push(cur);
-      cur = "";
-    } else cur += ch;
-  }
-  parts.push(cur);
-  return parts
-    .map((p) => p.trim())
-    .filter(Boolean)
-    .map((p) => {
-      const m = /^(.*?)\s*<([^>]+)>$/.exec(p);
-      return m ? { name: m[1].replace(/^"|"$/g, "").trim(), address: m[2].trim() } : { name: "", address: p };
-    });
-}
-
-function AddressInput({ label, value, onChange, autoFocus }: { label: string; value: string; onChange: (v: string) => void; autoFocus?: boolean }) {
-  const [options, setOptions] = useState<string[]>([]);
-  const id = `ac-${label}`;
-  useEffect(() => {
-    const last = value.split(",").pop()?.trim() ?? "";
-    if (last.length < 2) return setOptions([]);
-    const t = window.setTimeout(async () => {
-      try {
-        const r = await ask({ cmd: "list_contacts", args: { text: last, limit: 8 } }, "contacts");
-        const head = value.includes(",") ? `${value.slice(0, value.lastIndexOf(",") + 1)} ` : "";
-        setOptions(r.contacts.flatMap((c) => c.addresses.map((a) => `${head}${formatRecipients([{ name: c.display_name, address: a.address }])}`)));
-      } catch {
-        setOptions([]);
-      }
-    }, 150);
-    return () => window.clearTimeout(t);
-  }, [value]);
-  return (
-    <Field label={label}>
-      <input value={value} onChange={(e) => onChange(e.target.value)} list={id} aria-label={label} spellCheck={false} autoComplete="off" autoFocus={autoFocus} />
-      <datalist id={id}>
-        {options.map((o) => (
-          <option key={o} value={o} />
-        ))}
-      </datalist>
-    </Field>
-  );
-}
-
-const TITLE: Record<ComposeRequest["kind"], string> = { new: "New message", reply: "Reply", reply_all: "Reply to all", forward: "Forward" };
+const TITLE: Record<ComposeRequest["kind"], string> = { new: "New message", mailto: "New message", reply: "Reply", reply_all: "Reply to all", forward: "Forward" };
 
 interface Fields {
   account: string;
-  to: string;
-  cc: string;
-  bcc: string;
   subject: string;
   text: string;
 }
@@ -88,7 +35,7 @@ interface Attached {
   size: number;
 }
 
-const wrong = (e: unknown) => (e instanceof CoreError ? e.message : String(e));
+const wrong = (e: unknown) => (e instanceof CoreError || e instanceof Error ? e.message : String(e));
 
 /** The content of a file the page was given, for files without a path. */
 function base64(f: File): Promise<string> {
@@ -115,10 +62,29 @@ function ComposeForm({
   onClose: () => void;
   onSent: (recipients: number) => Promise<void> | void;
   inWindow?: boolean;
-  frame: (parts: { title: string; close: () => void; body: ReactNode; footer: ReactNode }) => ReactNode;
+  frame: (parts: { title: string; close: () => void; body: ReactNode; side: ReactNode; footer: ReactNode }) => ReactNode;
 }) {
   const [accounts, setAccounts] = useState<Account[] | null>(null);
-  const [f, setF] = useState<Fields>({ account: "", to: "", cc: "", bcc: "", subject: "", text: "" });
+  const [f, setF] = useState<Fields>({ account: "", subject: "", text: "" });
+  const fail = useCallback((e: unknown) => setError(wrong(e)), []);
+  const r = useRecipients(fail);
+  // Closing, or many who would see each other's addresses (their number).
+  const [many, setMany] = useState<number | null>(null);
+  // The address book beside the message.
+  const [book, setBook] = useState(false);
+  const [bookVersion, setBookVersion] = useState(0);
+  useEffect(() => onPeople(() => setBookVersion((v) => v + 1)), []);
+  const peopleChanged = useCallback(() => {
+    setBookVersion((v) => v + 1);
+    void announcePeople();
+  }, []);
+  // Everyone in the message, about to be put in a group.
+  const [grouping, setGrouping] = useState<Recipient[] | null>(null);
+  // The account was chosen here, for the people it is to.
+  const [accountNote, setAccountNote] = useState(false);
+  const ownChoice = useRef(false);
+  /** Where writing starts. */
+  const startAt = useRef<"to" | "subject" | "text">("to");
   const [files, setFiles] = useState<Attached[]>([]);
   const [inReplyTo, setInReplyTo] = useState<number | undefined>();
   const [check, setCheck] = useState<string | null>(null);
@@ -130,7 +96,8 @@ function ComposeForm({
   filesNow.current = files;
 
   // What was there from the start, to know whether anything has been written.
-  const written = JSON.stringify([f.to, f.cc, f.bcc, f.subject, f.text, files.map((a) => a.key)]);
+  const people = JSON.stringify((["to", "cc", "bcc"] as const).map((k) => r.blocks[k].map((b) => b.address)));
+  const written = JSON.stringify([people, Object.values(r.typed).join("").trim(), f.subject, f.text, files.map((a) => a.key)]);
   const start = useRef<string | null>(null);
   const changed = useRef(false);
   changed.current = start.current !== null && start.current !== written;
@@ -156,7 +123,7 @@ function ComposeForm({
       try {
         await add(await Promise.all(list.map(async (x) => ({ source: "data" as const, name: x.name || "pasted", data: await base64(x) }))));
       } catch (e) {
-        setError(wrong(e instanceof Error ? e.message : e));
+        setError(wrong(e));
       }
     },
     [add],
@@ -167,21 +134,34 @@ function ComposeForm({
     (async () => {
       const [all, draft] = await Promise.all([
         ask({ cmd: "list_accounts" }, "accounts"),
-        request.kind === "new" ? null : ask({ cmd: "reply_draft", args: { message: request.message, kind: request.kind } }, "draft"),
+        request.kind === "new"
+          ? null
+          : request.kind === "mailto"
+            ? ask({ cmd: "parse_mailto", args: { link: request.link } }, "draft")
+            : ask({ cmd: "reply_draft", args: { message: request.message, kind: request.kind } }, "draft"),
       ]);
       if (!live) return;
       const sendable = all.filter((a) => a.smtp);
       const fields = {
         account: (sendable.find((a) => a.id === draft?.account) ?? sendable[0])?.id ?? "",
-        to: formatRecipients(draft?.to ?? []),
-        cc: formatRecipients(draft?.cc ?? []),
-        bcc: formatRecipients(draft?.bcc ?? []),
         subject: draft?.subject ?? "",
         text: draft?.text ?? "",
       };
+      const who = request.kind === "new" ? request : draft;
+      for (const k of ["to", "cc", "bcc"] as const) {
+        const list = who?.[k] ?? [];
+        if (!list.length) continue;
+        // What a link has for an address may be none.
+        if (request.kind === "mailto") await r.read(k, (await recipientsOf([], list)).text);
+        else r.add(k, list);
+      }
       const had = draft?.attachments.length ? await add(draft.attachments) : [];
       if (!live) return;
-      start.current = JSON.stringify([fields.to, fields.cc, fields.bcc, fields.subject, fields.text, had.map((a) => a.key)]);
+      const there = r.now.current.blocks;
+      const start_people = JSON.stringify((["to", "cc", "bcc"] as const).map((k) => there[k].map((b) => b.address)));
+      start.current = JSON.stringify([start_people, "", fields.subject, fields.text, had.map((a) => a.key)]);
+      startAt.current = !there.to.length && !there.cc.length && !there.bcc.length ? "to" : fields.subject ? "text" : "subject";
+      ownChoice.current = request.kind !== "new" && request.kind !== "mailto";
       setInReplyTo(draft?.in_reply_to);
       setF(fields);
       setAccounts(sendable);
@@ -205,6 +185,29 @@ function ComposeForm({
     [inWindow],
   );
   useEffect(() => (inWindow ? onFilesDragged(setDragged, addPaths) : undefined), [inWindow, addPaths]);
+  // A new message is sent from the account last used with those it is to.
+  useEffect(() => {
+    if (!accounts || ownChoice.current) return;
+    const addresses = (["to", "cc", "bcc"] as const).flatMap((k) => r.blocks[k].filter((b) => !b.problem).map((b) => b.address));
+    let live = true;
+    void (async () => {
+      const id = addresses.length ? (await ask({ cmd: "account_for", args: { addresses } }, "account_id")).id : null;
+      if (!live || ownChoice.current) return;
+      const known = accounts.some((a) => a.id === id);
+      const account = known ? id! : (accounts[0]?.id ?? "");
+      setF((old) => (old.account === account ? old : { ...old, account }));
+      setAccountNote(known && account !== accounts[0]?.id);
+    })().catch(fail);
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [people, accounts]);
+  // The question about Bcc, and what was checked, are about who was there then.
+  useEffect(() => {
+    setMany(null);
+    setCheck(null);
+  }, [people]);
   useEffect(() => {
     if (inWindow) document.title = f.subject.trim() || TITLE[request.kind];
   }, [inWindow, f.subject, request.kind]);
@@ -213,29 +216,41 @@ function ComposeForm({
     setF((old) => ({ ...old, ...patch }));
     setCheck(null);
   };
-  const build = (): Draft => ({
-    account: f.account,
-    to: parseRecipients(f.to),
-    cc: parseRecipients(f.cc),
-    bcc: parseRecipients(f.bcc),
-    subject: f.subject,
-    text: f.text,
-    in_reply_to: inReplyTo,
-    attachments: files.map((a) => a.what),
-  });
-  const deliver = async (dry_run: boolean) => {
+  const deliver = async (dry_run: boolean, asked = false) => {
     setError(null);
+    setMany(null);
     try {
-      const r = await ask({ cmd: "send", args: { draft: build(), dry_run } }, "sent");
-      if (dry_run) return setCheck(`Ready: ${plural(r.recipients, "recipient")}, ${formatSize(r.bytes)}${r.sent_folder ? `; a copy goes to ${r.sent_folder}` : ""}.`);
+      // What is still being typed counts too.
+      const to = await r.settle();
+      const draft: Draft = { account: f.account, ...to, subject: f.subject, text: f.text, in_reply_to: inReplyTo, attachments: files.map((a) => a.what) };
+      const sent = await ask({ cmd: "send", args: { draft, dry_run, careful: !asked } }, "sent");
+      if (dry_run) return setCheck(`Ready: ${plural(sent.recipients, "recipient")}, ${formatSize(sent.bytes)}${sent.sent_folder ? `; a copy goes to ${sent.sent_folder}` : ""}.`);
+      if (sent.dry_run) return setMany(sent.visible);
       changed.current = false;
       start.current = null;
-      await onSent(r.recipients);
+      await onSent(sent.recipients);
       onClose();
     } catch (e) {
       setError(wrong(e));
     }
   };
+  /** Something that was done; it stands where the check of the message does. */
+  const note = useCallback((text: string) => {
+    setError(null);
+    setCheck(text);
+  }, []);
+  const attempt = useCallback(
+    async <T,>(p: () => Promise<T>): Promise<T | undefined> => {
+      try {
+        return await p();
+      } catch (e) {
+        fail(e);
+        return undefined;
+      }
+    },
+    [fail],
+  );
+  const everyone = (): Recipient[] => (["to", "cc", "bcc"] as const).flatMap((k) => r.blocks[k].filter((b) => !b.problem).map(({ name, address }) => ({ name, address })));
 
   const chooser = useRef<HTMLInputElement>(null);
   const choose = async () => {
@@ -250,16 +265,14 @@ function ComposeForm({
     }
   };
 
-  // For a reply, start writing above the quoted text.
-  const textEl = useMemo(
-    () => (el: HTMLTextAreaElement | null) => {
-      if (!el || (request.kind !== "reply" && request.kind !== "reply_all")) return;
-      el.focus();
-      el.setSelectionRange(0, 0);
-      el.scrollTop = 0;
-    },
-    [request.kind],
-  );
+  // Writing starts at the first field that is empty; in a reply, above the
+  // quoted text.
+  const textEl = useCallback((el: HTMLTextAreaElement | null) => {
+    if (!el || startAt.current !== "text") return;
+    el.focus();
+    el.setSelectionRange(0, 0);
+    el.scrollTop = 0;
+  }, []);
 
   const holdsFiles = (d: DataTransfer) => d.types.includes("Files");
   const total = files.reduce((n, a) => n + a.size, 0);
@@ -290,8 +303,16 @@ function ComposeForm({
         }}
       >
         {accounts.length === 0 && <p className="error">Add an account with an outgoing (SMTP) server to send mail.</p>}
-        <Field label="From">
-          <select value={f.account} onChange={(e) => set({ account: e.target.value })} aria-label="From">
+        <Field label="From" hint={accountNote ? "The account you last wrote to them from" : undefined}>
+          <select
+            value={f.account}
+            onChange={(e) => {
+              ownChoice.current = true;
+              setAccountNote(false);
+              set({ account: e.target.value });
+            }}
+            aria-label="From"
+          >
             {accounts.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name} &lt;{a.email}&gt;
@@ -299,13 +320,27 @@ function ComposeForm({
             ))}
           </select>
         </Field>
-        <AddressInput label="To" value={f.to} onChange={(to) => set({ to })} autoFocus={!inReplyTo} />
-        <div className="cols">
-          <AddressInput label="Cc" value={f.cc} onChange={(cc) => set({ cc })} />
-          <AddressInput label="Bcc" value={f.bcc} onChange={(bcc) => set({ bcc })} />
+        <RecipientFields
+          r={r}
+          onError={fail}
+          onAdded={(text) => {
+            note(text);
+            peopleChanged();
+          }}
+          autoFocus={startAt.current === "to"}
+        />
+        <div className="row recipients-tools">
+          <button type="button" className="link" aria-pressed={book} onClick={() => setBook(!book)}>
+            <Icon name="person" size={14} /> Address book
+          </button>
+          {everyone().length > 1 && (
+            <button type="button" className="link" onClick={() => setGrouping(everyone())}>
+              Save as a group…
+            </button>
+          )}
         </div>
         <Field label="Subject">
-          <input value={f.subject} onChange={(e) => set({ subject: e.target.value })} aria-label="Subject" />
+          <input value={f.subject} onChange={(e) => set({ subject: e.target.value })} aria-label="Subject" autoFocus={startAt.current === "subject"} />
         </Field>
         <textarea className="compose-text" value={f.text} onChange={(e) => set({ text: e.target.value })} aria-label="Message text" rows={10} ref={textEl} />
         {files.length > 0 && (
@@ -339,10 +374,66 @@ function ComposeForm({
           }}
         />
         {dragged && <div className="drop-here">Drop the files here to attach them</div>}
+        {grouping && (
+          <GroupDialog
+            label={plural(grouping.length, "recipient")}
+            people={[]}
+            recipients={grouping}
+            attempt={attempt}
+            onClose={() => setGrouping(null)}
+            onDone={(text) => {
+              note(text);
+              peopleChanged();
+            }}
+          />
+        )}
       </div>
     );
+  const put = (field: FieldName, given: PeopleRecipients | null) => given && r.add(field, given.recipients);
+  const side = book && accounts !== null && (
+    <aside className="compose-people" aria-label="Address book">
+      <PeopleBook
+        attempt={attempt}
+        notify={note}
+        version={bookVersion}
+        onUse={(given) => put("to", given)}
+        actions={({ given }) => {
+          const none = !given?.recipients.length;
+          return (
+            <>
+              {(["to", "cc", "bcc"] as const).map((k) => (
+                <button key={k} disabled={none} onClick={() => put(k, given)} title={`Add the selected people to ${{ to: "To", cc: "Cc", bcc: "Bcc" }[k]}`}>
+                  {{ to: "To", cc: "Cc", bcc: "Bcc" }[k]}
+                </button>
+              ))}
+              <button disabled={none} onClick={() => given && void attempt(() => copyText(given.text))}>
+                Copy
+              </button>
+            </>
+          );
+        }}
+      />
+      <p className="muted" aria-live="polite">
+        {everyone().length ? `${plural(everyone().length, "recipient")} in the message` : "Nobody in the message yet"}
+      </p>
+      <button className="compose-people-done" onClick={() => setBook(false)}>
+        Done
+      </button>
+    </aside>
+  );
 
-  const footer = asking ? (
+  const footer = many !== null ? (
+    <div className="ask-close" role="alertdialog" aria-label="Many see each other">
+      <span className="grow">
+        <strong>{many} people will see each other's addresses.</strong> In Bcc nobody sees who else got the message.
+      </span>
+      <button onClick={() => setMany(null)}>Keep writing</button>
+      <AsyncButton onClick={() => deliver(false, true)}>Send as it is</AsyncButton>
+      <button autoFocus className="primary" onClick={() => r.move([...r.blocks.to, ...r.blocks.cc].map((b) => b.id), "bcc")}>
+        Move all to Bcc
+      </button>
+    </div>
+  ) : asking ? (
     <div className="ask-close" role="alertdialog" aria-label="Close without sending?">
       <span className="grow">
         <strong>Close without sending?</strong> What you have written is not kept.
@@ -385,7 +476,7 @@ function ComposeForm({
     </>
   );
 
-  return frame({ title: TITLE[request.kind], close, body, footer });
+  return frame({ title: TITLE[request.kind], close, body, side, footer });
 }
 
 /** Writing in a window of its own: all there is in that window. */
@@ -396,9 +487,12 @@ export function ComposeWindow({ request }: { request: ComposeRequest }) {
       inWindow
       onClose={() => void closeThisWindow()}
       onSent={announceSent}
-      frame={({ title, body, footer }) => (
+      frame={({ title, body, side, footer }) => (
         <main className="compose-window" data-testid="compose" aria-label={title}>
-          <div className="compose-main">{body}</div>
+          <div className="compose-both">
+            <div className="compose-main">{body}</div>
+            {side}
+          </div>
           <footer className="modal-foot">{footer}</footer>
         </main>
       )}
@@ -417,9 +511,10 @@ export function ComposeDialog({ request }: { request: ComposeRequest }) {
         s.notify(`Sent to ${plural(n, "recipient")}`);
         s.refresh();
       }}
-      frame={({ title, close, body, footer }) => (
+      frame={({ title, close, body, side, footer }) => (
         <Modal title={title} onClose={close} wide testId="compose" footer={footer}>
           {body}
+          {side}
         </Modal>
       )}
     />

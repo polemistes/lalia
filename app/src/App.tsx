@@ -20,6 +20,7 @@ import { ImportWizard } from "./components/ImportWizard";
 import { LayoutEditor } from "./components/LayoutEditor";
 import { MessageList, type ListHandle } from "./components/MessageList";
 import { DuplicatesDialog, HelpDialog, OpsDialog, SettingsDialog } from "./components/MiscDialogs";
+import { GroupDialog, PeopleMenu, RenameGroupDialog } from "./components/PeopleMenu";
 import { Reader } from "./components/Reader";
 import { ShowOnly } from "./components/ShowOnly";
 import { Sidebar } from "./components/Sidebar";
@@ -34,6 +35,7 @@ import { andQuery, idsQuery, layoutOf, plural } from "./util";
 import { onSent, PHONE } from "./windows";
 
 function DialogHost({ d }: { d: Dialog }) {
+  const s = useStore();
   switch (d.kind) {
     case "filter":
       return <FilterDialog messageId={d.messageId} ruleId={d.ruleId} boxId={d.boxId} query={d.query} />;
@@ -53,6 +55,24 @@ function DialogHost({ d }: { d: Dialog }) {
       return <ImportWizard />;
     case "contacts":
       return <AddressBook id={d.id} add={d.add} />;
+    case "add_to_group":
+      return (
+        <GroupDialog
+          label={d.label}
+          people={d.people}
+          recipients={d.recipients}
+          attempt={s.attempt}
+          onClose={s.close}
+          onDone={(text) => {
+            s.notify(text);
+            s.peopleChanged();
+            // The members of a group may be what the list is narrowed to.
+            if (s.only.people.length) s.refresh();
+          }}
+        />
+      );
+    case "rename_group":
+      return <RenameGroupDialog id={d.id} name={d.name} />;
     case "compose":
       return <ComposeDialog request={d.request} />;
     case "bulk":
@@ -385,6 +405,7 @@ export function App() {
           </div>
         ))}
       </div>
+      {s.peopleMenu && <PeopleMenu request={s.peopleMenu} />}
       {/* All are kept, so that one opened over another brings it back as it was. */}
       {dialogs.map((d, i) => (
         <div key={i} className="dialog-layer" inert={i < dialogs.length - 1}>
