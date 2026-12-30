@@ -273,7 +273,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const writeTo = useCallback(
     async (r: PeopleRecipients | Recipient[], field: "to" | "cc" | "bcc" = "to") => {
       const [list, without] = Array.isArray(r) ? [r, 0] : [r.recipients, r.without_address];
-      if (without) notify(`${plural(without, "contact")} without an address`, { error: true });
+      if (without) notify(`${plural(without, "person", "people")} without a usable address`, { error: true });
       if (list.length) await compose({ kind: "new", [field]: list });
       else if (!without) notify("There is nobody to write to");
     },

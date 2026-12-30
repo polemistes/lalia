@@ -61,7 +61,8 @@ pub struct PeopleRecipients {
     pub text: String,
     /// The addresses alone, as text.
     pub addresses: String,
-    /// Contacts in the selection that have no address.
+    /// People in the selection nothing can be sent to: contacts without an
+    /// address, and what was collected from broken mail.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub without_address: u64,
 }
@@ -687,12 +688,16 @@ impl Core {
         let mut seen = HashSet::new();
         for p in people {
             if p.contains('@') {
-                let address = check_address(p)?;
-                if seen.insert(address.to_lowercase()) {
-                    out.recipients.push(Recipient {
-                        name: name_of_address(&conn, &address)?,
-                        address,
-                    });
+                match check_address(p) {
+                    Ok(address) => {
+                        if seen.insert(address.to_lowercase()) {
+                            out.recipients.push(Recipient {
+                                name: name_of_address(&conn, &address)?,
+                                address,
+                            });
+                        }
+                    }
+                    Err(_) => out.without_address += 1,
                 }
                 continue;
             }

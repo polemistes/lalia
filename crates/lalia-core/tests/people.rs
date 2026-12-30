@@ -331,7 +331,11 @@ fn a_selection_becomes_recipients() {
     );
     assert_eq!(core.recipients_of(&[], &[]).unwrap(), Default::default());
     assert!(core.recipients_of(&["nobody".into()], &[]).is_err());
-    assert!(core.recipients_of(&["a@".into()], &[]).is_err());
+    // Collected from broken mail: it can be selected, but not written to.
+    let broken = core
+        .recipients_of(&["a@".into(), "bo@example.net".into()], &[])
+        .unwrap();
+    assert_eq!((broken.recipients.len(), broken.without_address), (1, 1));
 
     // A filter from them: a contact by all addresses, a group by name.
     assert_eq!(
