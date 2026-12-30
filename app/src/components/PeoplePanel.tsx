@@ -10,7 +10,7 @@ import type { AddressFilter } from "../generated/AddressFilter";
 import type { ContactGroup } from "../generated/ContactGroup";
 import type { PeopleRecipients } from "../generated/PeopleRecipients";
 import type { PeopleSort } from "../generated/PeopleSort";
-import { copyText, dragPeople, recipientsOf } from "../people";
+import { copyText, dragPeople, plainly, recipientsOf } from "../people";
 import { useStore, type Dialog, type PeopleRequest, type Person } from "../store";
 import { plural, shortDate } from "../util";
 import { AsyncButton, Icon } from "./common";
@@ -24,6 +24,8 @@ const MOST = 1000;
 export interface Row extends Person {
   name: string;
   address: string;
+  /** The preferred address, if there is one. */
+  first?: string;
   /** A group: how many are in it. */
   members?: number;
   /** In the collected book: when its newest mail is from, and how much there is. */
@@ -198,6 +200,7 @@ export function PeopleBook({
             label: a.name || a.address,
             name: a.name,
             address: a.address,
+            first: a.address,
             info: `${plural(a.seen, "message")}${a.last_seen ? `, the last ${shortDate(a.last_seen)}` : ""}`,
             hidden: a.hidden,
             contactId: a.contact_id,
@@ -209,7 +212,7 @@ export function PeopleBook({
         total: r.total,
         rows: r.contacts.map((p) => {
           const address = p.addresses.map((a) => a.address).join(", ");
-          return { key: p.id, label: p.display_name || address || "(no name)", name: p.display_name, address, hidden: false, contactId: p.id };
+          return { key: p.id, label: p.display_name || address || "(no name)", name: p.display_name, address, first: p.addresses[0]?.address, hidden: false, contactId: p.id };
         }),
       };
     },
@@ -270,9 +273,10 @@ export function PeopleBook({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chosen, version]);
-  // The same for a row that is not selected, from when it is pressed.
+  // The same for a row that is not selected, from when the pointer comes to it.
   const pressed = useRef<{ key: string; r: PeopleRecipients | null } | null>(null);
-  const press = (r: Row) => {
+  const prepare = (r: Row) => {
+    if (isOn(r) || pressed.current?.key === r.key) return;
     const p: { key: string; r: PeopleRecipients | null } = { key: r.key, r: null };
     pressed.current = p;
     recipientsOf([r.key]).then(
@@ -499,11 +503,13 @@ export function PeopleBook({
                     data-group={r.members === undefined ? undefined : r.name}
                     title={[r.name, r.address, r.info].filter(Boolean).join("\n")}
                     draggable
-                    onPointerDown={(e) => e.button === 0 && !isOn(r) && press(r)}
+                    onPointerEnter={() => prepare(r)}
+                    onPointerDown={() => prepare(r)}
                     onDragStart={(e) => {
                       const got = isOn(r) ? given : pressed.current?.key === r.key ? pressed.current.r : null;
                       if (got?.recipients.length) dragPeople(e, got);
-                      // Not known yet, or nobody with an address.
+                      // Not known yet: one person can go without the core's word for it.
+                      else if (!got && r.first && (!isOn(r) || picked.length === 1)) dragPeople(e, plainly({ name: r.name, address: r.first }));
                       else e.preventDefault();
                     }}
                     onDoubleClick={(e) => !(e.target as Element).closest("input, button") && use(r, false)}

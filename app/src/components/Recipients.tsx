@@ -9,7 +9,7 @@ import type { FoundRecipient } from "../generated/FoundRecipient";
 import type { ParsedRecipient } from "../generated/ParsedRecipient";
 import type { PeopleRecipients } from "../generated/PeopleRecipients";
 import type { Recipient } from "../generated/Recipient";
-import { copyText, dragPeople, droppedPeople, mayHoldPeople, recipientsOf } from "../people";
+import { copyText, dragPeople, droppedPeople, mayHoldPeople, plainly, recipientsOf } from "../people";
 import { plural } from "../util";
 import { Icon } from "./common";
 import { Item, menuAt, Popup, type At } from "./Popup";
@@ -137,8 +137,13 @@ export function useRecipients(onError: (e: unknown) => void) {
 
 export type Recipients = ReturnType<typeof useRecipients>;
 
-/** Blocks being dragged within this window: dropped on another field they move. */
+/**
+ * Blocks being dragged within this window: dropped on another field they
+ * move. Forgotten at the drop, and not only at the end of the drag, which
+ * is not told of when the block it began on is gone.
+ */
 let dragging: number[] = [];
+window.addEventListener("pointerdown", () => (dragging = []), true);
 
 /** An address that looks complete is taken as it was typed. */
 const complete = (text: string) => /^[^\s@]+@[^\s@]+\.[^\s@.]{2,}$/.test(text.trim());
@@ -342,7 +347,9 @@ function RecipientField({
         setOver(false);
         if (!mayHoldPeople(e.dataTransfer)) return;
         e.preventDefault();
-        if (dragging.length) return r.move(dragging, field);
+        const moving = dragging;
+        dragging = [];
+        if (moving.length) return r.move(moving, field);
         const got = droppedPeople(e.dataTransfer);
         if (typeof got !== "string") r.add(field, got);
         else if (got.trim()) put(got);
@@ -392,7 +399,7 @@ function RecipientField({
               const ids = picked.has(b.id) ? [...picked] : [b.id];
               const ready = given && given.recipients.length === ids.length && picked.has(b.id);
               dragging = ids;
-              dragPeople(e, ready ? given : { recipients: [plain(b)], text: b.address, addresses: b.address, without_address: 0 });
+              dragPeople(e, ready ? given : plainly(plain(b)));
             }}
             onDragEnd={() => (dragging = [])}
           >

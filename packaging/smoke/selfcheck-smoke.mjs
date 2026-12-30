@@ -11,7 +11,9 @@
 // generated messages are imported into a temporary data directory, the app
 // is started with LALIA_SMOKE_REPORT set, and its report must say that the
 // window's page loaded, listed the imported messages, opened one, and that
-// the watch over the servers answered.
+// the watch over the servers answered. The app is started with a mail link,
+// and once more with another: the second start hands its link over and ends,
+// and each link opens a message to write.
 // Nothing outside a temporary directory is touched.
 
 import { spawn, spawnSync } from "node:child_process";
@@ -46,13 +48,13 @@ try {
   const expected = JSON.parse(run(["--data-dir", data, "import", join(dir, "m.mbox")])).imported;
   const want = `${expected} message${expected === 1 ? "" : "s"}`;
 
-  const env = { ...process.env, LALIA_DATA_DIR: data, LALIA_SMOKE_REPORT: reportFile, LALIA_SMOKE_EXPECT: want };
+  const env = { ...process.env, LALIA_DATA_DIR: data, LALIA_SMOKE_REPORT: reportFile, LALIA_SMOKE_EXPECT: want, LALIA_SMOKE_LINKS: "2" };
   if (process.platform === "linux") {
     env.GDK_BACKEND = "x11";
     delete env.WAYLAND_DISPLAY;
   }
-  child = spawn(resolve(app), [], { env, stdio: ["ignore", "inherit", "inherit"] });
-  const exit = await new Promise((res, rej) => {
+  child = spawn(resolve(app), ["mailto:anna@example.org?subject=First"], { env, stdio: ["ignore", "inherit", "inherit"] });
+  const finished = new Promise((res, rej) => {
     const timer = setTimeout(() => rej(new Error("the app did not finish its self-check within 120 s")), 120_000);
     child.on("error", (e) => {
       clearTimeout(timer);
@@ -63,6 +65,11 @@ try {
       res(code ?? signal);
     });
   });
+  // The first has the data directory from its very start.
+  await new Promise((r) => setTimeout(r, 4000));
+  const second = spawnSync(resolve(app), ["mailto:bo@example.net?subject=Second"], { env, encoding: "utf8", timeout: 30_000 });
+  if (second.status !== 0) throw new Error(`the second start did not hand its link over: ${second.status ?? second.error} ${second.stderr}`);
+  const exit = await finished;
   child = undefined;
   if (!existsSync(reportFile)) throw new Error(`the app exited (${exit}) without a report`);
   const report = JSON.parse(readFileSync(reportFile, "utf8"));
@@ -73,6 +80,7 @@ try {
   if (!report.inbox.includes("Inbox")) throw new Error("no Inbox in the sidebar");
   if (report.status !== want) throw new Error(`the list says "${report.status}", not "${want}"`);
   if (expected > 0 && !report.opened) throw new Error("no message was opened");
+  if (report.links !== 2) throw new Error(`${report.links} messages opened by mail links, not 2`);
   if (!report.watch) throw new Error("the watch over the servers did not answer");
   console.log(`smoke test passed: the app started, showed its window and ${want}`);
 } catch (e) {

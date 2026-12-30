@@ -106,18 +106,73 @@ export function onCloseAsked(mayClose: () => boolean): () => void {
   return () => window.removeEventListener("beforeunload", ask);
 }
 
-/** Files dragged from other programs over this window, in the app. Returns how to stop. */
-export function onFilesDragged(over: (yes: boolean) => void, dropped: (paths: string[]) => void): () => void {
-  if (!inTauri || isMobile) return () => {};
+/**
+ * The shell takes the files that are dropped and gives their paths: on
+ * Linux only. Elsewhere, and in a browser, the page gets them itself.
+ */
+export const shellTakesFiles = inTauri && !isMobile && navigator.userAgent.includes("Linux");
+
+/**
+ * Files dragged from other programs over this window, where the shell
+ * takes them. Links come the same way; the mail links among them go to
+ * `mailLink`. Returns how to stop.
+ */
+export function onFilesDragged(over: (yes: boolean) => void, dropped: (paths: string[]) => void, mailLink: (link: string) => void): () => void {
+  if (!shellTakesFiles) return () => {};
+  const isLink = (p: string) => /^[a-z][a-z0-9+.-]+:/i.test(p);
   const off = import("@tauri-apps/api/webview").then(({ getCurrentWebview }) =>
     getCurrentWebview().onDragDropEvent(({ payload }) => {
-      if (payload.type === "enter") over(payload.paths.length > 0);
+      if (payload.type === "enter") over(payload.paths.some((p) => !isLink(p)));
       else if (payload.type === "leave") over(false);
       else if (payload.type === "drop") {
         over(false);
-        if (payload.paths.length) dropped(payload.paths);
+        const files = payload.paths.filter((p) => !isLink(p));
+        if (files.length) dropped(files);
+        for (const p of payload.paths) if (/^mailto:/i.test(p)) mailLink(p);
       }
     }),
   );
   return () => void off.then((f) => f());
+}
+
+/** A file dropped where nothing takes it must not be opened in the place of the app. */
+export function refuseStrayFiles() {
+  for (const kind of ["dragover", "drop"] as const) {
+    window.addEventListener(kind, (e) => {
+      if (!e.dataTransfer?.types.includes("Files") || e.defaultPrevented) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "none";
+    });
+  }
+}
+
+/**
+ * Mail links the user has opened, in a message or in another program:
+ * those that waited for this page to load, and the ones that come. Returns
+ * how to stop.
+ */
+export function onMailLinks(then: (links: string[]) => void): () => void {
+  if (!inTauri) return () => {};
+  const take = async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const links = await invoke<string[]>("take_links");
+    if (links.length) then(links);
+  };
+  const off = import("@tauri-apps/api/event").then(async ({ listen }) => {
+    const stop = await listen("mail-links", () => void take());
+    // Those from before there was anyone to listen.
+    void take();
+    return stop;
+  });
+  return () => void off.then((f) => f());
+}
+
+/**
+ * Whether mail links in other programs open in Lalia, or make them do so.
+ * Null where the app cannot know: not on Linux, or not installed.
+ */
+export async function mailProgram(set = false): Promise<boolean | null> {
+  if (!inTauri) return null;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<boolean | null>("mail_program", { set });
 }

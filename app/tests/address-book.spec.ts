@@ -185,6 +185,11 @@ test.describe("from the address book", () => {
     await blocks(c, "to").first().dragTo(field(c, "cc"));
     await expect(blocks(c, "to")).toHaveCount(0);
     await expect.poll(() => addresses(c, "cc")).toEqual(["ola@example.org", "per@example.org", "kari@example.org"]);
+    // What comes from the other window next is added, not taken for the one that moved.
+    await blocks(c, "bcc").first().dragTo(field(c, "to"));
+    await dragAcross(row(page, "Kari"), field(c, "to"));
+    await drop(field(c, "to"), { "text/plain": "ny@example.org" });
+    await expect.poll(() => addresses(c, "to")).toEqual(["anna@example.org", "ny@example.org"]);
     // Files still go to the message.
     await c.locator(".compose").evaluate((el) => {
       const d = new DataTransfer();

@@ -264,7 +264,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const compose = useCallback(
     async (request: ComposeRequest) => {
       const opened = await attempt(() => openComposeWindow(request));
-      if (!opened) setDialogs([{ kind: "compose", request }]);
+      // Over a message that is being written already, which comes back.
+      if (!opened) setDialogs((all) => [...(all.some((d) => d.kind === "compose") ? all : []), { kind: "compose", request }]);
     },
     [attempt],
   );

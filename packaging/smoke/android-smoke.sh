@@ -13,8 +13,9 @@
 # 2. puts 50 generated messages, imported here with the command line, into
 #    the app's data directory, with a request for a self-check that also
 #    stores a password in the Android Keystore and removes it;
-# 3. starts the app again and waits for its report: the page loaded, listed
-#    the messages and opened one, and the keystore worked.
+# 3. opens a mail link, which starts the app again, and waits for its
+#    report: the page loaded, listed the messages and opened one, the
+#    keystore worked, and the link opened a message to write.
 # Only the emulator is touched.
 
 set -euo pipefail
@@ -88,7 +89,7 @@ stop_app
 # 2. The imported messages and the request for a self-check.
 in_app "rm -rf $dir/* && mkdir -p $dir"
 tar -C "$work/data" -cf - . | adb exec-in "run-as $pkg sh -c 'cd $dir && tar -xf -'"
-echo "{\"expect\": \"$want\", \"keyring\": true}" | adb exec-in "run-as $pkg sh -c 'cat > $dir/smoke-request.json'"
+echo "{\"expect\": \"$want\", \"keyring\": true, \"links\": 1}" | adb exec-in "run-as $pkg sh -c 'cat > $dir/smoke-request.json'"
 # adb can return before tar on the device has written everything: wait
 # until the database there is as big as here, and the request is there.
 size=$(wc -c < "$work/data/lalia.db" | tr -d ' ')
@@ -103,8 +104,12 @@ for _ in $(seq 30); do
 done
 [ -n "$arrived" ] || fail "the data did not arrive (database: $there of $size bytes)"
 
-# 3. The self-check.
-start_app
+# 3. The self-check. Only this app is asked to open the link, whatever other
+# mail programs the device has.
+adb shell am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE \
+  -d "'mailto:anna@example.org?subject=From%20a%20link'" -p "$pkg" > "$work/started" 2>&1 || true
+cat "$work/started"
+grep -q "Status: ok" "$work/started" || fail "the app does not open mail links"
 report=""
 for _ in $(seq 180); do
   report=$(in_app "cat $dir/smoke-report.json 2>/dev/null" | tr -d '\r' || true)
@@ -126,6 +131,8 @@ if r.get("opened") is not True:
     problems.append("no message opened")
 if r.get("watch") is not True:
     problems.append("the watch over the servers did not answer")
+if r.get("links") != 1:
+    problems.append("the mail link opened no message to write")
 if r.get("keyring") is not True:
     problems.append("the keystore did not keep the password")
 for p in problems:

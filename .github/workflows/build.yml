@@ -330,6 +330,17 @@ jobs:
           Get-ChildItem -Recurse $dir | Select-Object -ExpandProperty FullName
           node packaging/smoke/selfcheck-smoke.mjs (Join-Path $dir 'lalia-app.exe') (Join-Path $dir 'bin/lalia.exe')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Windows knows that Lalia can open mail links, and forgets it when
+          # Lalia is removed.
+          $list = 'HKCU:\Software\RegisteredApplications'
+          $where = (Get-ItemProperty $list).Lalia
+          $class = (Get-ItemProperty "HKCU:\$where\URLAssociations").mailto
+          $command = (Get-ItemProperty "HKCU:\Software\Classes\$class\shell\open\command").'(default)'
+          Write-Output "mail links: $command"
+          $want = '"{0}" "%1"' -f (Join-Path $dir 'lalia-app.exe')
+          if ($command -ne $want) { throw "mail links are not registered as $want" }
+          Start-Process -Wait -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S', "_?=$dir"
+          if ((Get-ItemProperty $list).Lalia -or (Test-Path "HKCU:\Software\Classes\$class")) { throw 'mail links are still registered' }
 
       - name: Install and smoke test (macOS)
         if: runner.os == 'macOS'
@@ -342,6 +353,7 @@ jobs:
           hdiutil detach "$RUNNER_TEMP/dmg"
           app="$RUNNER_TEMP/Applications/Lalia.app"
           codesign --verify --deep --verbose=2 "$app"
+          plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$app/Contents/Info.plist" | grep -x mailto
           node packaging/smoke/selfcheck-smoke.mjs "$app/Contents/MacOS/lalia-app" "$app/Contents/Resources/bin/lalia"
 
       - uses: actions/upload-artifact@v7
@@ -397,11 +409,9 @@ jobs:
 
       - name: Generate the Android project
         run: |
-          cd app && pnpm tauri android init --ci
-          # Our activity keeps the page clear of the system bars.
-          activity=src-tauri/gen/android/app/src/main/java/io/github/polemistes/lalia/MainActivity.kt
-          test -f "$activity"
-          cp ../packaging/android/MainActivity.kt "$activity"
+          (cd app && pnpm tauri android init --ci)
+          packaging/android/prepare.sh
+          cat app/src-tauri/gen/android/app/src/main/AndroidManifest.xml
 
       - name: Build the debug APK for the emulator
         run: cd app && pnpm tauri android build --ci --debug --apk --target x86_64

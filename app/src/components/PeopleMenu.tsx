@@ -8,7 +8,7 @@ import type { Contact } from "../generated/Contact";
 import type { ContactGroup } from "../generated/ContactGroup";
 import type { PeopleRecipients } from "../generated/PeopleRecipients";
 import type { Recipient } from "../generated/Recipient";
-import { dragPeople, recipientsOf } from "../people";
+import { dragPeople, plainly, recipientsOf } from "../people";
 import { useStore, type PeopleRequest } from "../store";
 import { plural } from "../util";
 import { AsyncButton, Field, Modal } from "./common";
@@ -148,8 +148,15 @@ export function PeopleMenu({ request }: { request: PeopleRequest }) {
 /** An address in a mail: its menu by click, and it can be dragged. */
 export function MailAddress({ person, messages }: { person: Recipient; messages: number[] }) {
   const s = useStore();
-  // Asked for when it is pressed, since a drag must have it at once.
+  // Asked for when the pointer comes to it, since a drag must have it at once.
   const ready = useRef<PeopleRecipients | null>(null);
+  const prepare = () => {
+    if (ready.current) return;
+    recipientsOf([], [person]).then(
+      (r) => (ready.current = r),
+      () => {},
+    );
+  };
   const open = (e: React.MouseEvent) => {
     e.preventDefault();
     s.setPeopleMenu({ at: menuAt(e), people: [person.address], recipient: person, label: person.name || person.address, messages });
@@ -162,14 +169,9 @@ export function MailAddress({ person, messages }: { person: Recipient; messages:
       aria-haspopup="menu"
       title={`${person.address}\nClick for what can be done with it`}
       draggable
-      onPointerDown={() => {
-        ready.current = null;
-        recipientsOf([], [person]).then(
-          (r) => (ready.current = r),
-          () => {},
-        );
-      }}
-      onDragStart={(e) => (ready.current ? dragPeople(e, ready.current) : e.preventDefault())}
+      onPointerEnter={prepare}
+      onPointerDown={prepare}
+      onDragStart={(e) => dragPeople(e, ready.current ?? plainly(person))}
       onClick={open}
       onContextMenu={open}
       onKeyDown={(e) => {

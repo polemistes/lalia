@@ -8,13 +8,14 @@
 //! a script that waits for the sidebar, opens "All mail", waits for the
 //! message count (`LALIA_SMOKE_EXPECT`, such as "49 messages", if given),
 //! opens the first message and asks the watch over the servers for its
-//! news, which starts it. What it saw is written to the file as JSON
+//! news, which starts it. With `LALIA_SMOKE_LINKS=<n>` it also waits for n
+//! messages to write, which the test asks for with mail links. What it saw is written to the file as JSON
 //! and the app exits. `packaging/smoke/selfcheck-smoke.mjs` runs this and
 //! judges the report. Without the variable none of this is active.
 //!
 //! On Android, where an app gets no environment, a file
-//! `smoke-request.json` in the data directory (`{"expect": "50 messages"}`)
-//! does the same; the report goes to `smoke-report.json` next to it. The
+//! `smoke-request.json` in the data directory (`{"expect": "50 messages",
+//! "links": 1}`) does the same; the report goes to `smoke-report.json` next to it. The
 //! request is removed when it is read, so it starts one self-check only.
 //! Only something that can write into the app's own storage can ask for
 //! it (`packaging/smoke/android-smoke.sh` does, through `adb run-as` on a
@@ -29,6 +30,8 @@ pub struct Smoke {
     /// Also store a made-up password in the system's keyring and remove it
     /// again (Android: `{"keyring": true}` in the request).
     keyring: bool,
+    /// How many messages mail links will open.
+    links: u64,
 }
 
 impl Smoke {
@@ -40,6 +43,10 @@ impl Smoke {
                 .ok()
                 .filter(|v| !v.is_empty()),
             keyring: false,
+            links: std::env::var("LALIA_SMOKE_LINKS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
         })
     }
 
@@ -57,6 +64,7 @@ impl Smoke {
                 .filter(|e| !e.is_empty())
                 .map(String::from),
             keyring: v.get("keyring").and_then(|k| k.as_bool()) == Some(true),
+            links: v.get("links").and_then(|n| n.as_u64()).unwrap_or(0),
         })
     }
 
@@ -65,6 +73,7 @@ impl Smoke {
         let expect = serde_json::to_string(&self.expect).expect("a string or null");
         SCRIPT
             .replace("__EXPECT__", &expect)
+            .replace("__LINKS__", &self.links.to_string())
             .replace("__KEYRING__", if self.keyring { "true" } else { "false" })
     }
 
@@ -83,6 +92,7 @@ const SCRIPT: &str = r#"
   if (window.top !== window) return;
   const expect = __EXPECT__;
   const keyring = __KEYRING__;
+  const links = __LINKS__;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const until = async (what, f) => {
     const end = Date.now() + 60000;
@@ -136,6 +146,19 @@ const SCRIPT: &str = r#"
       if (!gone.ok) throw new Error("keyring: " + JSON.stringify(gone.err));
       if (!report.keyring) throw new Error("keyring: the password was not stored");
       report.stage = "keyring";
+    }
+    if (links > 0) {
+      // Each in a window of its own, or over the list on a phone.
+      const end = Date.now() + 60000;
+      for (;;) {
+        const here = document.querySelectorAll("[data-testid=compose] [data-field=to] [data-address]").length;
+        const windows = here ? [] : (await window.__TAURI_INTERNALS__.invoke("plugin:window|get_all_windows")).filter((w) => String(w.label ?? w).startsWith("compose-"));
+        report.links = here + windows.length;
+        if (report.links >= links) break;
+        if (Date.now() > end) throw new Error("timed out waiting for the messages of mail links");
+        await sleep(100);
+      }
+      report.stage = "links";
     }
     report.ok = true;
   } catch (e) {

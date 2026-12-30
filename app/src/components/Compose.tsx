@@ -13,7 +13,7 @@ import type { Recipient } from "../generated/Recipient";
 import { copyText, recipientsOf } from "../people";
 import { useStore } from "../store";
 import { formatSize, plural } from "../util";
-import { announcePeople, announceSent, closeThisWindow, onCloseAsked, onFilesDragged, onPeople, type ComposeRequest } from "../windows";
+import { announcePeople, announceSent, closeThisWindow, onCloseAsked, onFilesDragged, onPeople, shellTakesFiles, type ComposeRequest } from "../windows";
 import { AsyncButton, Field, Icon, Modal } from "./common";
 import { GroupDialog } from "./PeopleMenu";
 import { PeopleBook } from "./PeoplePanel";
@@ -184,7 +184,8 @@ function ComposeForm({
         : undefined,
     [inWindow],
   );
-  useEffect(() => (inWindow ? onFilesDragged(setDragged, addPaths) : undefined), [inWindow, addPaths]);
+  const { read } = r;
+  useEffect(() => (inWindow ? onFilesDragged(setDragged, addPaths, (link) => void read("to", link)) : undefined), [inWindow, addPaths, read]);
   // A new message is sent from the account last used with those it is to.
   useEffect(() => {
     if (!accounts || ownChoice.current) return;
@@ -292,8 +293,8 @@ function ComposeForm({
           if (!holdsFiles(e.dataTransfer)) return;
           e.preventDefault();
           setDragged(false);
-          // In the app the paths come from the shell (onFilesDragged).
-          if (!hasFileDialog) void addContent([...e.dataTransfer.files]);
+          // On Linux the paths come from the shell (onFilesDragged).
+          if (!shellTakesFiles) void addContent([...e.dataTransfer.files]);
         }}
         onPaste={(e) => {
           const pasted = [...e.clipboardData.files];

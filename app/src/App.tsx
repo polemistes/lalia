@@ -32,7 +32,7 @@ import { clamp, DEFAULT_PANES, MAX_SIDEBAR, MIN_LIST, MIN_READER, MIN_SIDEBAR, u
 import { fullQuery } from "./results";
 import { useStore, type Dialog } from "./store";
 import { andQuery, idsQuery, layoutOf, plural } from "./util";
-import { onSent, PHONE } from "./windows";
+import { onMailLinks, onSent, PHONE } from "./windows";
 
 function DialogHost({ d }: { d: Dialog }) {
   const s = useStore();
@@ -148,6 +148,15 @@ export function App() {
     s.refresh();
   };
   useEffect(() => onSent((n) => sent.current(n)), []);
+  // A mail link opens a message to write, wherever it was clicked.
+  const { compose } = s;
+  useEffect(
+    () =>
+      onMailLinks((links) => {
+        for (const link of links) void compose({ kind: "mailto", link });
+      }),
+    [compose],
+  );
 
   // Pane sizes. While a line between panes is dragged, the size is set
   // on the frame directly, so the panes follow the pointer without the

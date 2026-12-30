@@ -6,9 +6,13 @@
 //! `lalia_api`, the same way as from the CLI. Attachment content and
 //! thumbnails are served over the `lalia:` protocol, and new mail is shown
 //! as a desktop notification. On the desktop, each message being written
-//! has a window of its own. No logic lives here.
+//! has a window of its own. Started again, it passes what it was started
+//! with to the one that runs. No logic lives here.
 
 mod files;
+#[cfg(desktop)]
+mod instance;
+mod links;
 mod smoke;
 
 use std::path::PathBuf;
@@ -86,18 +90,52 @@ fn app_window<'a, M: Manager<tauri::Wry>>(
     address: &str,
 ) -> WebviewWindowBuilder<'a, tauri::Wry, M> {
     let window = WebviewWindowBuilder::new(manager, label, WebviewUrl::App(address.into()));
+    // Tauri's handler for dropped files takes every drag on these systems,
+    // also those within the app (people dragged to a message). Without it
+    // the page gets them all, and reads dropped files itself.
+    #[cfg(any(windows, target_os = "macos"))]
+    let window = window.disable_drag_drop_handler();
+    let app = manager.app_handle().clone();
     #[cfg(desktop)]
-    let window = window.on_new_window(|url, _features| {
-        open_external(&url);
-        tauri::webview::NewWindowResponse::Deny
+    let window = window.on_new_window({
+        let app = app.clone();
+        move |url, _features| {
+            if url.scheme() == "mailto" {
+                links::opened(&app, vec![url.into()]);
+            } else {
+                open_external(&url);
+            }
+            tauri::webview::NewWindowResponse::Deny
+        }
     });
-    // Links in mail open in the system browser, never in the app.
-    window.on_navigation(|url| {
+    // Links in mail open in the system browser, never in the app; mail
+    // links in a message to write.
+    window.on_navigation(move |url| {
+        if url.scheme() == "mailto" {
+            links::opened(&app, vec![url.to_string()]);
+            return false;
+        }
         matches!(url.scheme(), "tauri" | "lalia" | "about" | "data")
             || url.host_str() == Some("tauri.localhost")
             || url.host_str() == Some("localhost")
             || url.host_str() == Some("127.0.0.1")
     })
+}
+
+/// The main window. The script is that of a self-check.
+fn main_window<M: Manager<tauri::Wry>>(manager: &M, script: Option<String>) -> tauri::Result<()> {
+    let mut window = app_window(manager, "main", "index.html");
+    if let Some(script) = script {
+        window = window.initialization_script(script);
+    }
+    #[cfg(desktop)]
+    {
+        window = window
+            .title("Lalia")
+            .inner_size(1400.0, 900.0)
+            .min_inner_size(800.0, 500.0);
+    }
+    window.build().map(|_| ())
 }
 
 /// Open a window for writing a message. `request` says what to write, in
@@ -178,12 +216,12 @@ fn notify_desktop(identifier: &str, title: &str, body: &str) -> bool {
     }
 }
 
-/// Open a web or mail link from a message in the system's handler. Only
-/// http, https and mailto links; the URL is passed as one argument, never
+/// Open a web link from a message in the system's browser. Only http and
+/// https links; the URL is passed as one argument, never
 /// through a shell.
 #[cfg(desktop)]
 fn open_external(url: &tauri::Url) {
-    if !matches!(url.scheme(), "http" | "https" | "mailto") {
+    if !matches!(url.scheme(), "http" | "https") {
         return;
     }
     let u = url.as_str();
@@ -205,29 +243,42 @@ fn open_external(url: &tauri::Url) {
 /// Where the data lives: `$LALIA_DATA_DIR`, the platform's data directory
 /// on the desktop (the same as for the command line), and the app's own
 /// storage on Android.
-fn data_dir(app: &tauri::App) -> anyhow::Result<PathBuf> {
-    if let Some(d) = std::env::var_os("LALIA_DATA_DIR").filter(|d| !d.is_empty()) {
-        return Ok(d.into());
+#[cfg(desktop)]
+fn data_dir() -> anyhow::Result<PathBuf> {
+    match std::env::var_os("LALIA_DATA_DIR").filter(|d| !d.is_empty()) {
+        Some(d) => Ok(d.into()),
+        None => lalia_core::paths::default_data_dir().context("no data directory"),
     }
-    #[cfg(mobile)]
-    return app
-        .path()
+}
+#[cfg(mobile)]
+fn data_dir(app: &tauri::App) -> anyhow::Result<PathBuf> {
+    app.path()
         .app_data_dir()
         .map(|d| d.join("lalia"))
-        .context("no data directory");
-    #[cfg(desktop)]
-    {
-        let _ = app;
-        lalia_core::paths::default_data_dir().context("no data directory")
-    }
+        .context("no data directory")
 }
 
 /// Start the app (the desktop's `main`).
 pub fn try_run() -> anyhow::Result<()> {
+    // Mail links come as arguments, from the desktop entry and from the
+    // registry on Windows. macOS and Android have their own way (below).
+    #[cfg(desktop)]
+    let (dir, given, instance) = {
+        let given: Vec<String> = std::env::args()
+            .skip(1)
+            .filter(|a| links::is_mail_link(a))
+            .collect();
+        let dir = data_dir()?;
+        match instance::start(&dir, &given) {
+            instance::Start::HandedOver => return Ok(()),
+            instance::Start::First(i) => (dir, given, i),
+        }
+    };
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(tauri_plugin_fs::init());
     builder
+        .manage(links::Waiting::default())
         .register_asynchronous_uri_scheme_protocol("lalia", move |ctx, request, responder| {
             let core = ctx
                 .app_handle()
@@ -259,10 +310,13 @@ pub fn try_run() -> anyhow::Result<()> {
             smoke_report,
             notify,
             open_compose,
+            links::take_links,
+            links::mail_program,
             files::pick,
             files::save_attachment_as
         ])
-        .setup(|app| {
+        .setup(move |app| {
+            #[cfg(mobile)]
             let dir = data_dir(app)?;
             let core = Arc::new(
                 Core::open(&dir).with_context(|| format!("cannot open {}", dir.display()))?,
@@ -270,22 +324,27 @@ pub fn try_run() -> anyhow::Result<()> {
             let smoke = smoke::Smoke::from_env().or_else(|| smoke::Smoke::from_request(&dir));
             let smoke_script = smoke.as_ref().map(smoke::Smoke::script);
             app.manage(AppState { core, smoke });
-            let mut window = app_window(app, "main", "index.html");
-            if let Some(script) = smoke_script {
-                window = window.initialization_script(script);
-            }
+            main_window(app, smoke_script)?;
             #[cfg(desktop)]
             {
-                window = window
-                    .title("Lalia")
-                    .inner_size(1400.0, 900.0)
-                    .min_inner_size(800.0, 500.0);
+                if !given.is_empty() {
+                    links::opened(app.handle(), given);
+                }
+                if let Some(i) = instance {
+                    let app = app.handle().clone();
+                    i.listen(move |given| links::opened(&app, given));
+                }
             }
-            window.build()?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .context("the app stopped with an error")?;
+        .build(tauri::generate_context!())
+        .context("cannot start the app")?
+        .run(|_app, _event| {
+            #[cfg(any(target_os = "macos", target_os = "android"))]
+            if let tauri::RunEvent::Opened { urls } = _event {
+                links::opened(_app, urls.into_iter().map(String::from).collect());
+            }
+        });
     Ok(())
 }
 

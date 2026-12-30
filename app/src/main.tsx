@@ -8,8 +8,9 @@ import { App } from "./App";
 import { ComposeWindow } from "./components/Compose";
 import { StoreProvider } from "./store";
 import "./styles.css";
-import { composeRequest } from "./windows";
+import { composeRequest, refuseStrayFiles } from "./windows";
 
+refuseStrayFiles();
 const writing = composeRequest();
 
 createRoot(document.getElementById("root")!).render(

@@ -1482,11 +1482,11 @@ table.plain td {
 .people-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 3px;
 }
 .people-actions button {
   font-size: 12px;
-  padding: 3px 7px;
+  padding: 3px 4px;
 }
 .people-actions button {
   flex: 1 1 auto;
@@ -1502,8 +1502,11 @@ table.plain td {
 .person .who > * {
   white-space: nowrap;
 }
+/* Not text to select: that would get in the way of dragging it. */
 .addr {
   cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
   border-radius: 3px;
 }
 .addr:hover {

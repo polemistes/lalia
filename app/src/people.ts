@@ -35,6 +35,11 @@ export function dragPeople(e: React.DragEvent, r: PeopleRecipients) {
   window.setTimeout(() => el.remove());
 }
 
+/** What a drag gives when the core has not answered yet: the address alone as text. */
+export function plainly(r: Recipient): PeopleRecipients {
+  return { recipients: [r], text: r.address, addresses: r.address, without_address: 0 };
+}
+
 /** Whether a drag may hold people: from Lalia, or text from anywhere. */
 export function mayHoldPeople(d: DataTransfer): boolean {
   return !d.types.includes("Files") && (d.types.includes(KIND) || d.types.includes("text/plain"));

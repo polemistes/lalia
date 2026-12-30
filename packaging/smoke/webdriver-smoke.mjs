@@ -6,7 +6,8 @@
 // directory filled from a generated mailbox. An address is hidden with the
 // pointer, which its list's scrollbar must not be in the way of, and the
 // watch over the servers answers when asked for its news. Two windows for
-// writing are opened, and closed again.
+// writing are opened, and closed again. A mail link in a message opens
+// another, and so does a second start of the app with a link, which ends.
 //
 //   node packaging/smoke/webdriver-smoke.mjs APP [LALIA_CLI] [SCREENSHOT.png]
 //
@@ -50,7 +51,12 @@ if (cli) {
     return r.stdout;
   };
   run(["dev", "gen-mbox", "--count", "50", "--seed", "3", "--large-every", "0", "--out", join(dir, "m.mbox")]);
-  expected = JSON.parse(run(["--data-dir", data, "import", join(dir, "m.mbox")])).imported;
+  // The newest message has a mail link, on its first line.
+  writeFileSync(
+    join(dir, "link.mbox"),
+    `From - Sat Dec  5 10:00:00 2026\nFrom: Anna <anna@example.org>\nTo: me@example.org\nSubject: With a link\nMessage-ID: <link@example.org>\nDate: ${new Date().toUTCString()}\nMIME-Version: 1.0\nContent-Type: text/html; charset=utf-8\n\n<p style="margin:0;font-size:30px"><a href="mailto:Bo%20%3Cbo@example.net%3E?subject=From%20a%20link">write to Bo about this</a></p>\n\n`,
+  );
+  for (const f of ["m.mbox", "link.mbox"]) expected += JSON.parse(run(["--data-dir", data, "import", join(dir, f)])).imported;
 }
 
 const port = await freePort();
@@ -183,6 +189,53 @@ try {
     }
     await go(main);
   }
+  // Mail links: one in a message, clicked with the pointer, and one that
+  // another start of the app brings.
+  if (expected > 0) {
+    const run = (script, ...args) => wd("POST", `/session/${session}/execute/sync`, { script, args });
+    const windows = () => wd("GET", `/session/${session}/window/handles`);
+    const go = (handle) => wd("POST", `/session/${session}/window`, { handle });
+    const [main] = await windows();
+    /** The one window for writing: who and what it is about; then it is closed. */
+    const written = async () => {
+      await until("a window to write in", async () => (await windows()).length === 2);
+      await go((await windows()).find((h) => h !== main));
+      await until("the recipient", () => find("[data-field=to] [data-address]"));
+      const got = await run("return [document.querySelector('[data-field=to] [data-address]').dataset.address, document.querySelector('[aria-label=Subject]').value]");
+      // Nothing was written in it, so it closes without a question.
+      await run("const b = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Discard'); setTimeout(() => b.click(), 50)");
+      await until("the window to close", async () => (await windows()).length === 1);
+      await go(main);
+      return got.join(" ");
+    };
+    await run("[...document.querySelectorAll('[data-testid=message-list] .msg')].find((m) => m.textContent.includes('With a link')).click()");
+    const at = await until("the message with a link", () =>
+      run(`
+        const h = document.querySelector("[data-testid=reader] h1");
+        const f = document.querySelector("[data-testid=reader] iframe");
+        if (!h || h.textContent !== "With a link" || !f) return null;
+        const r = f.getBoundingClientRect();
+        return { x: r.x + 60, y: r.y + 30 };`),
+    );
+    await sleep(500); // the frame draws its page
+    const move = { type: "pointerMove", duration: 50, x: Math.round(at.x), y: Math.round(at.y), origin: "viewport" };
+    await wd("POST", `/session/${session}/actions`, {
+      actions: [{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: [move, { type: "pause", duration: 200 }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }] }],
+    });
+    const clicked = await written();
+    if (clicked !== "bo@example.net From a link") throw new Error(`the link in a message gave "${clicked}"`);
+
+    for (const args of [["mailto:kari@example.org?subject=Started%20again"], []]) {
+      const again = spawn(resolve(app), args, { env, stdio: ["ignore", "inherit", "inherit"] });
+      const code = await Promise.race([new Promise((r) => again.on("exit", r)), sleep(60_000).then(() => "nothing")]);
+      again.kill();
+      if (code !== 0) throw new Error(`a second start of the app ended with ${code}`);
+      if (!args.length) continue;
+      const brought = await written();
+      if (brought !== "kari@example.org Started again") throw new Error(`the second start gave "${brought}"`);
+    }
+    if ((await windows()).length !== 1) throw new Error("starting again opened a window");
+  }
   // The watch over the servers is started in the app's own runtime by the
   // first who asks for its news, and says at once where the news begins.
   // There is no account, so no server is asked anything.
@@ -197,6 +250,12 @@ try {
 } catch (e) {
   failed = true;
   console.error(`smoke test failed: ${e.message}`);
+  // What it looked like, as far as the app can still say.
+  if (session) {
+    const state = "return [document.title, document.querySelector('[data-testid=people-count]')?.innerText, document.querySelector('[data-testid=message-list] .list-status')?.innerText, [...document.querySelectorAll('.notice')].map((n) => n.innerText)]";
+    console.error(JSON.stringify(await wd("POST", `/session/${session}/execute/sync`, { script: state, args: [] }).catch((e) => e.message)));
+    if (shot) await wd("GET", `/session/${session}/screenshot`).then((png) => writeFileSync(shot, Buffer.from(png, "base64")), () => {});
+  }
 } finally {
   if (session) await wd("DELETE", `/session/${session}`).catch(() => {});
   driver.kill();

@@ -1,5 +1,6 @@
 {
   "bundle": {
-    "resources": { "../../target/release/lalia.exe": "bin/lalia.exe" }
+    "resources": { "../../target/release/lalia.exe": "bin/lalia.exe" },
+    "windows": { "nsis": { "installerHooks": "../../packaging/windows/hooks.nsh" } }
   }
 }

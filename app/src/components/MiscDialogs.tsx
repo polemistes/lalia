@@ -9,6 +9,7 @@ import type { PendingOp } from "../generated/PendingOp";
 import type { Settings } from "../generated/Settings";
 import { useStore } from "../store";
 import { formatSize, plural, shortDate } from "../util";
+import { mailProgram } from "../windows";
 import { AsyncButton, Field, Modal } from "./common";
 
 /** Duplicates at three levels, and moving the extra copies to the trash (workflow 8). */
@@ -139,6 +140,10 @@ export function SettingsDialog() {
   const s = useStore();
   const [form, setForm] = useState<Settings | null>(s.settings);
   const [trash, setTrash] = useState<string | null>(null);
+  // Whether the system opens mail links in Lalia, where that is known.
+  const [links, setLinks] = useState<boolean | null>(null);
+  const { attempt } = s;
+  useEffect(() => void attempt(async () => setLinks(await mailProgram())), [attempt]);
   if (!form) return null;
   const lines = (v: string) =>
     v
@@ -200,6 +205,25 @@ export function SettingsDialog() {
       <Field label="Senders whose remote pictures load (one per line)">
         <textarea rows={3} value={form.remote_content_senders.join("\n")} onChange={(e) => setForm({ ...form, remote_content_senders: lines(e.target.value) })} aria-label="Remote content senders" />
       </Field>
+      {links !== null && (
+        <div className="row" data-testid="mail-links">
+          {links ? (
+            <span>Mail links in other programs open in Lalia.</span>
+          ) : (
+            <>
+              <span className="grow">Mail links in other programs open in another mail program.</span>
+              <AsyncButton
+                onClick={async () => {
+                  const now = await attempt(() => mailProgram(true));
+                  if (now !== undefined) setLinks(now);
+                }}
+              >
+                Open them in Lalia
+              </AsyncButton>
+            </>
+          )}
+        </div>
+      )}
     </Modal>
   );
 }
