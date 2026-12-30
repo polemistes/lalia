@@ -93,28 +93,37 @@ export function ViewBuilder({ id, query }: { id?: string; query?: string }) {
   // condition that has no value yet.
   const said = useRef("");
 
-  // Text → conditions.
+  // Text → conditions. An answer that comes when the text has changed is
+  // about what is no longer there.
   useEffect(() => {
+    let live = true;
     const t = window.setTimeout(async () => {
       try {
         const ast = await ask({ cmd: "parse_query", args: { text } }, "query");
+        if (!live) return;
         if (text !== said.current) setFlat(flatten(ast.filter));
         said.current = text;
         const r = await ask({ cmd: "search", args: { query: `${text} ${grouping !== "none" ? `group:${grouping}` : ""} sort:${sort}`, target, limit: 0 } }, "search");
-        setCount(`${plural(r.total, target === "attachments" ? "attachment" : "message")}${r.group_total ? ` in ${plural(r.group_total, "group")}` : ""}`);
+        if (live) setCount(`${plural(r.total, target === "attachments" ? "attachment" : "message")}${r.group_total ? ` in ${plural(r.group_total, "group")}` : ""}`);
       } catch (e) {
-        setCount(e instanceof Error ? e.message : String(e));
+        if (live) setCount(e instanceof Error ? e.message : String(e));
       }
     }, 200);
-    return () => window.clearTimeout(t);
+    return () => {
+      live = false;
+      window.clearTimeout(t);
+    };
   }, [text, grouping, sort, target]);
 
-  // Conditions → text.
+  // Conditions → text. The last change counts, in whatever order the
+  // answers come.
+  const changes = useRef(0);
   const setConds = async (conds: Cond[], any: boolean) => {
+    const change = ++changes.current;
     setFlat({ conds, any });
     const filter = build(conds, any);
     const r = await s.attempt(() => ask({ cmd: "print_query", args: { query: { filter, group: null, sort: null } } }, "query_text"));
-    if (r) {
+    if (r && change === changes.current) {
       said.current = r.text;
       setText(r.text);
     }

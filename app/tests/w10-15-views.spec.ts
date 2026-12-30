@@ -184,3 +184,37 @@ test("15. switching display modes with the toolbar and keys 1-4", async ({ page,
   await expect(list).toHaveClass(/list-list/);
   await expect(page.getByRole("radio", { name: "List" })).toHaveAttribute("aria-checked", "true");
 });
+
+test("10. a late answer about the query takes no conditions away", async ({ page, lalia }) => {
+  // The first question, about the empty query, is answered when two
+  // conditions are there.
+  let answer = () => {};
+  const held = new Promise<void>((r) => (answer = r));
+  let first = true;
+  await page.route("**/api", async (route) => {
+    if (first && route.request().postDataJSON()?.cmd === "parse_query") {
+      first = false;
+      const reply = await route.fetch();
+      await held;
+      await route.fulfill({ response: reply });
+    } else await route.continue();
+  });
+  await openApp(page, lalia);
+  await page.getByRole("button", { name: "New view" }).click();
+  const vb = page.getByTestId("view-builder");
+  await expect.poll(() => first).toBe(false);
+  await vb.getByRole("button", { name: "+ Add condition" }).click();
+  await vb.getByLabel("Value").fill("anna");
+  await vb.getByLabel("Value").blur();
+  await expect(vb.getByLabel("Query text")).toHaveValue("from:anna");
+  await vb.getByRole("button", { name: "+ Add condition" }).click();
+  await expect(vb.getByLabel("Condition sense")).toHaveCount(2);
+  const late = page.waitForResponse((r) => r.request().postDataJSON()?.args?.text === "");
+  answer();
+  await (await late).finished();
+  // The number shown is that of the query there is now.
+  const n = await count(lalia, "from:anna");
+  await expect(vb.getByTestId("view-count")).toHaveText(`${n} message${n === 1 ? "" : "s"}`);
+  await expect(vb.getByLabel("Condition sense")).toHaveCount(2);
+  await expect(vb.getByLabel("Query text")).toHaveValue("from:anna");
+});
