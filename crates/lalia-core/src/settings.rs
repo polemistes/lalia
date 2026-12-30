@@ -8,6 +8,50 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Core, Error, Result};
 
+/// How the app looks. What a skin is made of is in the UI
+/// (`app/src/skins.css`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum Skin {
+    /// Light or dark, as the system is.
+    #[default]
+    Standard,
+    /// Amber on black, like the computer screens of old films.
+    Amber,
+}
+
+impl Skin {
+    /// Whether HTML mail opens in the skin's style when nothing else is
+    /// chosen.
+    pub fn restyles(self) -> bool {
+        self != Skin::Standard
+    }
+
+    /// The colour a window has before the page is there; `None` leaves it
+    /// to the system. The same as `--bg` of the skin.
+    pub fn background(self) -> Option<(u8, u8, u8)> {
+        match self {
+            Skin::Standard => None,
+            Skin::Amber => Some((0x0a, 0x07, 0x05)),
+        }
+    }
+}
+
+/// How HTML mail opens. The reader can show each message the other way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum HtmlMail {
+    /// As the skin does it.
+    #[default]
+    Skin,
+    /// In the skin's style.
+    Restyled,
+    /// With the sender's own colours and fonts.
+    AsSent,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Settings {
@@ -21,6 +65,13 @@ pub struct Settings {
     /// Senders whose mail may load remote pictures.
     #[serde(default)]
     pub remote_content_senders: Vec<String>,
+    #[serde(default)]
+    pub skin: Skin,
+    #[serde(default)]
+    pub html_mail: HtmlMail,
+    /// Scanlines and glow, in the skins that have them.
+    #[serde(default)]
+    pub screen_effects: bool,
     /// Settings owned by the UI (pane sizes, the current view, ...).
     #[serde(default = "empty_object")]
     #[cfg_attr(feature = "ts", ts(type = "Record<string, unknown>"))]
@@ -37,7 +88,21 @@ impl Default for Settings {
             trash_retention_days: 30,
             own_addresses: Vec::new(),
             remote_content_senders: Vec::new(),
+            skin: Skin::default(),
+            html_mail: HtmlMail::default(),
+            screen_effects: false,
             ui: empty_object(),
+        }
+    }
+}
+
+impl Settings {
+    /// Whether HTML mail opens in the skin's style.
+    pub fn restyles(&self) -> bool {
+        match self.html_mail {
+            HtmlMail::Skin => self.skin.restyles(),
+            HtmlMail::Restyled => true,
+            HtmlMail::AsSent => false,
         }
     }
 }
@@ -111,6 +176,17 @@ impl Core {
         {
             s.remote_content_senders = v;
         }
+        // What this version does not know, such as the skin of a later one,
+        // is as if nothing were chosen.
+        if let Some(v) = get("skin")?.and_then(|v| serde_json::from_value(v).ok()) {
+            s.skin = v;
+        }
+        if let Some(v) = get("html_mail")?.and_then(|v| serde_json::from_value(v).ok()) {
+            s.html_mail = v;
+        }
+        if let Some(v) = get("screen_effects")?.and_then(|v| v.as_bool()) {
+            s.screen_effects = v;
+        }
         if let Some(v) = get("ui")?.filter(|v| v.is_object()) {
             s.ui = v;
         }
@@ -147,6 +223,15 @@ impl Core {
             "remote_content_senders",
             serde_json::to_string(&senders).expect("list encodes"),
         )?;
+        put(
+            "skin",
+            serde_json::to_string(&s.skin).expect("name encodes"),
+        )?;
+        put(
+            "html_mail",
+            serde_json::to_string(&s.html_mail).expect("name encodes"),
+        )?;
+        put("screen_effects", s.screen_effects.to_string())?;
         put("ui", s.ui.to_string())?;
         Ok(())
     }

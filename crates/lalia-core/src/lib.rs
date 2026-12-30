@@ -22,6 +22,7 @@ pub mod paths;
 pub mod people;
 pub mod query;
 pub mod reader;
+mod restyle;
 pub mod rules;
 pub mod scope;
 pub mod secrets;

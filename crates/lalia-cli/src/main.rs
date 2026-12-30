@@ -18,8 +18,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use lalia_api::{
-    BulkAction, BulkRequest, Command, ContactAddress, ContactInput, DuplicateOptions, ImportKind,
-    PeopleSort, Reply, Response, Scope, SearchTarget, ViewInput, dispatch, dispatch_json,
+    BulkAction, BulkRequest, Command, ContactAddress, ContactInput, DuplicateOptions, HtmlMail,
+    ImportKind, PeopleSort, Reply, Response, Scope, SearchTarget, Skin, ViewInput, dispatch,
+    dispatch_json,
 };
 use lalia_core::Core;
 
@@ -154,6 +155,13 @@ enum Cmd {
         /// Load remote pictures in the HTML (with --json).
         #[arg(long)]
         allow_remote: bool,
+        /// HTML in the skin's style (with --json). Left out, it is as the
+        /// settings say.
+        #[arg(long)]
+        restyled: bool,
+        /// HTML as it was sent (with --json).
+        #[arg(long, conflicts_with = "restyled")]
+        as_sent: bool,
         /// Print everything the reader gets, as JSON, with sanitized HTML.
         #[arg(long)]
         json: bool,
@@ -682,7 +690,30 @@ enum SettingsCmd {
     Set {
         #[arg(long)]
         trash_retention_days: Option<u32>,
+        /// How the app looks.
+        #[arg(long, value_enum)]
+        skin: Option<SkinArg>,
+        /// How HTML mail opens: as the skin does it, in the skin's style,
+        /// or as it was sent.
+        #[arg(long, value_enum)]
+        html_mail: Option<HtmlMailArg>,
+        /// Scanlines and glow, in the skins that have them.
+        #[arg(long)]
+        screen_effects: Option<bool>,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum SkinArg {
+    Standard,
+    Amber,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum HtmlMailArg {
+    Skin,
+    Restyled,
+    AsSent,
 }
 
 fn bulk_action(name: &str, target: Option<String>, tag: Option<String>) -> Result<BulkAction> {
@@ -1330,12 +1361,17 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Show {
             id,
             allow_remote,
+            restyled,
+            as_sent,
             json,
         } => {
             let core = open_core(cli.data_dir)?;
-            let Response::Message(m) =
-                dispatch(&core, Command::ReadMessage { id, allow_remote }).await?
-            else {
+            let read = Command::ReadMessage {
+                id,
+                allow_remote,
+                restyled: (restyled || as_sent).then_some(restyled),
+            };
+            let Response::Message(m) = dispatch(&core, read).await? else {
                 anyhow::bail!("unexpected reply");
             };
             if json {
@@ -1423,6 +1459,9 @@ async fn run(cli: Cli) -> Result<()> {
                 SettingsCmd::Show => dispatch_print(&core, Command::GetSettings).await?,
                 SettingsCmd::Set {
                     trash_retention_days,
+                    skin,
+                    html_mail,
+                    screen_effects,
                 } => {
                     let mut s = match dispatch(&core, Command::GetSettings).await? {
                         Response::Settings(s) => s,
@@ -1430,6 +1469,22 @@ async fn run(cli: Cli) -> Result<()> {
                     };
                     if let Some(d) = trash_retention_days {
                         s.trash_retention_days = d;
+                    }
+                    if let Some(k) = skin {
+                        s.skin = match k {
+                            SkinArg::Standard => Skin::Standard,
+                            SkinArg::Amber => Skin::Amber,
+                        };
+                    }
+                    if let Some(h) = html_mail {
+                        s.html_mail = match h {
+                            HtmlMailArg::Skin => HtmlMail::Skin,
+                            HtmlMailArg::Restyled => HtmlMail::Restyled,
+                            HtmlMailArg::AsSent => HtmlMail::AsSent,
+                        };
+                    }
+                    if let Some(e) = screen_effects {
+                        s.screen_effects = e;
                     }
                     dispatch(&core, Command::SaveSettings(s.clone())).await?;
                     print_json(&s)?;

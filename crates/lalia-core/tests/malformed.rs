@@ -44,6 +44,7 @@ fn use_everything(core: &Core) {
         for remote in [false, true] {
             // An error is fine (an unreadable part, say); a panic is not.
             let _ = core.read_message(id, remote);
+            let _ = core.read_message_as(id, remote, Some(true));
         }
     }
     let atts = core

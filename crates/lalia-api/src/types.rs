@@ -200,12 +200,16 @@ pub enum Command {
         name: Option<String>,
     },
     /// Everything the reader shows for one message. With `allow_remote`,
-    /// remote pictures are kept in the HTML.
+    /// remote pictures are kept in the HTML. `restyled`: HTML in the skin's
+    /// style, or as it was sent; left out, it is as the settings say.
     ReadMessage {
         #[ts(type = "number")]
         id: i64,
         #[serde(default)]
         allow_remote: bool,
+        #[serde(default)]
+        #[ts(optional)]
+        restyled: Option<bool>,
     },
     /// Mark messages read or flagged without an undo record (the reader).
     SetFlags(FlagChange),

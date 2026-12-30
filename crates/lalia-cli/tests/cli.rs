@@ -696,8 +696,69 @@ fn bulk_duplicates_trash_and_settings_from_cli() {
         "14",
     ])));
     assert_eq!(v["trash_retention_days"], 14);
+    assert_eq!(
+        (&v["skin"], &v["html_mail"]),
+        (&"standard".into(), &"skin".into())
+    );
+    let v = json(run_ok(base().args([
+        "settings",
+        "set",
+        "--skin",
+        "amber",
+        "--html-mail",
+        "as-sent",
+        "--screen-effects",
+        "true",
+    ])));
+    assert_eq!(
+        (&v["skin"], &v["html_mail"]),
+        (&"amber".into(), &"as_sent".into())
+    );
+    assert_eq!(v["screen_effects"], true);
     let v = json(run_ok(base().args(["settings", "show"])));
     assert_eq!(v["trash_retention_days"], 14);
+    assert_eq!(v["skin"], "amber");
+    let wrong = base()
+        .args(["settings", "set", "--skin", "velvet"])
+        .output()
+        .unwrap();
+    assert!(!wrong.status.success());
+}
+
+/// M12: `show --json` gives HTML as the settings say, or as asked for.
+#[test]
+fn restyled_html_from_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = || {
+        let mut c = lalia();
+        c.arg("--data-dir").arg(dir.path().join("data"));
+        c
+    };
+    let mbox = dir.path().join("a.mbox");
+    std::fs::write(
+        &mbox,
+        "From - Sat Dec  5 10:40:38 2026\nFrom: a@example.org\nSubject: s\nMIME-Version: 1.0\nContent-Type: text/html\n\n<p style=\"color:red\">Hi<i style=\"font-size:0\">HIDDEN</i></p>\n",
+    )
+    .unwrap();
+    run_ok(base().arg("import").arg(&mbox));
+    let html = |args: &[&str]| -> (bool, String) {
+        let out = run_ok(base().args(["show", "1", "--json"]).args(args));
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        (
+            v["restyled"].as_bool().unwrap(),
+            v["html"].as_str().unwrap().trim().to_string(),
+        )
+    };
+    let sent = (
+        false,
+        "<p style=\"color:red\">Hi<i style=\"font-size:0\">HIDDEN</i></p>".to_string(),
+    );
+    let restyled = (true, "<p>Hi<i></i></p>".to_string());
+    assert_eq!(html(&[]), sent);
+    assert_eq!(html(&["--restyled"]), restyled);
+    run_ok(base().args(["settings", "set", "--skin", "amber"]));
+    assert_eq!(html(&[]), restyled);
+    assert_eq!(html(&["--as-sent"]), sent);
 }
 
 #[test]

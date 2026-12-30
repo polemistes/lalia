@@ -213,3 +213,79 @@ Content-Type: multipart/mixed; boundary=\"m\"\n\n\
         ]
     );
 }
+
+/// M12: HTML in the skin's style, as the settings say or as asked for.
+#[test]
+fn html_opens_as_the_settings_say() {
+    use lalia_core::settings::{HtmlMail, Skin};
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path().join("data")).unwrap();
+    let mbox = dir.path().join("m.mbox");
+    std::fs::write(
+        &mbox,
+        "From x Sat Dec  5 10:00:00 2026\nFrom: a@example.org\nSubject: s\nMessage-ID: <h@x>\nMIME-Version: 1.0\nContent-Type: text/html\n\n<p style=\"color:red\">Hi<span style=\"display:none\">HIDDEN</span></p>\n\nFrom x Sat Dec  5 10:00:01 2026\nFrom: a@example.org\nSubject: t\nMessage-ID: <t@x>\n\nplain\n",
+    )
+    .unwrap();
+    core.import(&mbox, &ImportOptions::default()).unwrap();
+    let id = |subject: &str| -> i64 {
+        core.db()
+            .conn()
+            .query_row(
+                "SELECT id FROM messages WHERE subject = ?1",
+                [subject],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let (html, plain) = (id("s"), id("t"));
+    let read = |as_asked| core.read_message_as(html, false, as_asked).unwrap();
+    let is_restyled = |m: &lalia_core::reader::MessageDetail| {
+        let h = m.html.as_deref().unwrap();
+        assert_eq!(h.contains("red"), !m.restyled, "{h}");
+        assert_eq!(h.contains("HIDDEN"), !m.restyled, "{h}");
+        assert!(h.contains("Hi"));
+        m.restyled
+    };
+    for (skin, html_mail, restyled) in [
+        (Skin::Standard, HtmlMail::Skin, false),
+        (Skin::Standard, HtmlMail::Restyled, true),
+        (Skin::Amber, HtmlMail::Skin, true),
+        (Skin::Amber, HtmlMail::AsSent, false),
+    ] {
+        let mut s = core.settings().unwrap();
+        (s.skin, s.html_mail) = (skin, html_mail);
+        core.save_settings(&s).unwrap();
+        assert_eq!(core.settings().unwrap(), s);
+        assert_eq!(is_restyled(&read(None)), restyled, "{skin:?} {html_mail:?}");
+        assert!(is_restyled(&read(Some(true))));
+        assert!(!is_restyled(&read(Some(false))));
+        // Replies and forwards read it as it was sent.
+        assert!(!is_restyled(&core.read_message(html, false).unwrap()));
+        assert!(
+            !core
+                .read_message_as(plain, false, Some(true))
+                .unwrap()
+                .restyled
+        );
+    }
+}
+
+/// What this version does not know, such as the skin of a later one, is as
+/// if nothing were chosen.
+#[test]
+fn an_unknown_skin_is_the_standard_one() {
+    use lalia_core::settings::{HtmlMail, Skin};
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path()).unwrap();
+    core.db()
+        .conn()
+        .execute_batch(
+            "INSERT INTO settings (key, value) VALUES ('skin', '\"velvet\"'), ('html_mail', '7'),
+             ('screen_effects', '\"yes\"'), ('trash_retention_days', '12')",
+        )
+        .unwrap();
+    let s = core.settings().unwrap();
+    assert_eq!((s.skin, s.html_mail), (Skin::Standard, HtmlMail::Skin));
+    assert!(!s.screen_effects && !s.restyles());
+    assert_eq!(s.trash_retention_days, 12);
+}

@@ -36,6 +36,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 mail-parser = "1"
 base64 = "0.23"
 ammonia = "4"
+# The versions ammonia uses (crates/lalia-core/src/restyle.rs).
+html5ever = "0.40"
+cssparser = { version = "0.38", default-features = false }
 tauri = { version = "2.13", features = [] }
 tauri-build = { version = "2.8", features = [] }
 # On Linux the desktop's own file dialog, through the XDG portal, instead of

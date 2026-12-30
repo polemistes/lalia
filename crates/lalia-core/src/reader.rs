@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::Core;
 use crate::boxes::Placement;
 use crate::error::{Error, Result};
+use crate::restyle::{LEFT_OUT, restyle};
 use crate::sync::queue_flags;
 use crate::tags::TagMark;
 
@@ -99,6 +100,9 @@ pub struct MessageDetail {
     /// Pictures in the message are `lalia-att:<attachment id>`; remote
     /// pictures are left out unless allowed.
     pub html: Option<String>,
+    /// `html` is in the skin's style: without the sender's colours, fonts
+    /// and backgrounds, and without the text the sender has hidden.
+    pub restyled: bool,
     /// Remote pictures and styles left out of `html`.
     pub remote_blocked: u32,
     /// Remote content was allowed for this message or its sender.
@@ -135,6 +139,17 @@ fn strip_angle(s: &str) -> &str {
 
 /// Sanitize HTML mail. `cids` maps Content-IDs to attachment ids.
 pub fn sanitize_html(html: &str, cids: &HashMap<String, i64>, allow_remote: bool) -> (String, u32) {
+    sanitize(html, cids, allow_remote, false)
+}
+
+/// See [`sanitize_html`]. With `mark`, a mark stands where a style was left
+/// out, for [`restyle`].
+pub(crate) fn sanitize(
+    html: &str,
+    cids: &HashMap<String, i64>,
+    allow_remote: bool,
+    mark: bool,
+) -> (String, u32) {
     let blocked = Arc::new(AtomicU32::new(0));
     let counter = blocked.clone();
     let cids = cids.clone();
@@ -173,7 +188,7 @@ pub fn sanitize_html(html: &str, cids: &HashMap<String, i64>, allow_remote: bool
                     let remote = lower.contains("url(") || lower.contains("@import");
                     if script || (remote && !allow_remote) {
                         counter.fetch_add(1, Ordering::Relaxed);
-                        return None;
+                        return mark.then_some(LEFT_OUT.into());
                     }
                     Some(value.into())
                 }
@@ -207,10 +222,21 @@ fn unfold_headers(raw: &[u8]) -> Vec<(String, String)> {
 }
 
 impl Core {
-    /// Everything needed to show one message. With `allow_remote`, remote
-    /// pictures stay in the HTML; they are also allowed for senders listed
-    /// in the settings.
+    /// Everything needed to show one message, with HTML as it was sent. With
+    /// `allow_remote`, remote pictures stay in the HTML; they are also
+    /// allowed for senders listed in the settings.
     pub fn read_message(&self, id: i64, allow_remote: bool) -> Result<MessageDetail> {
+        self.read_message_as(id, allow_remote, Some(false))
+    }
+
+    /// See [`read_message`](Core::read_message). `restyled`: HTML in the
+    /// skin's style or as it was sent; `None` is what the settings say.
+    pub fn read_message_as(
+        &self,
+        id: i64,
+        allow_remote: bool,
+        restyled: Option<bool>,
+    ) -> Result<MessageDetail> {
         let conn = self.db().conn();
         type Row = (
             i64,
@@ -334,9 +360,10 @@ impl Core {
             }
         }
         drop(conn);
+        let settings = self.settings()?;
+        let restyled = restyled.unwrap_or_else(|| settings.restyles());
         let remote_ok = allow_remote
-            || self
-                .settings()?
+            || settings
                 .remote_content_senders
                 .iter()
                 .any(|s| s.eq_ignore_ascii_case(&from_addr));
@@ -368,6 +395,7 @@ impl Core {
             headers: Vec::new(),
             text: String::new(),
             html: None,
+            restyled: false,
             remote_blocked: 0,
             remote_allowed: remote_ok,
             attachments: Vec::new(),
@@ -408,11 +436,17 @@ impl Core {
                             cids.insert(strip_angle(cid).to_ascii_lowercase(), a.id);
                         }
                     }
-                    let (clean, blocked) = sanitize_html(&html.join("\n<hr>\n"), &cids, remote_ok);
+                    let html = html.join("\n<hr>\n");
+                    let (clean, blocked) = sanitize(&html, &cids, remote_ok, restyled);
                     for (_, a) in &mut parts {
                         a.in_body = clean.contains(&format!("\"lalia-att:{}\"", a.id));
                     }
-                    detail.html = Some(clean);
+                    detail.html = Some(if restyled {
+                        restyle(&clean, &html)
+                    } else {
+                        clean
+                    });
+                    detail.restyled = restyled;
                     detail.remote_blocked = blocked;
                 }
             }

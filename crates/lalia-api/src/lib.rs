@@ -42,7 +42,7 @@ pub use lalia_core::scope::{Scope, ScopeLocation};
 pub use lalia_core::send::{
     Draft, DraftAttachment, DraftAttachmentInfo, Recipient, ReplyKind, SendReport,
 };
-pub use lalia_core::settings::Settings;
+pub use lalia_core::settings::{HtmlMail, Settings, Skin};
 pub use lalia_core::sync::{
     Folder, FolderError, MoveReport, NewMail, NewMailMessage, OpPayload, OpState, PendingOp,
     ServerCopy, SyncReport,
@@ -297,8 +297,12 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
         Command::AdoptKeyword { keyword, name } => Ok(Response::Tag(
             blocking(core, move |c| c.adopt_keyword(&keyword, name.as_deref())).await?,
         )),
-        Command::ReadMessage { id, allow_remote } => Ok(Response::Message(Box::new(
-            blocking(core, move |c| c.read_message(id, allow_remote)).await?,
+        Command::ReadMessage {
+            id,
+            allow_remote,
+            restyled,
+        } => Ok(Response::Message(Box::new(
+            blocking(core, move |c| c.read_message_as(id, allow_remote, restyled)).await?,
         ))),
         Command::SetFlags(change) => Ok(Response::Count {
             count: blocking(core, move |c| c.set_flags(&change)).await?,

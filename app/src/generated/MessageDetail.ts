@@ -37,6 +37,11 @@ text: string,
  */
 html: string | null, 
 /**
+ * `html` is in the skin's style: without the sender's colours, fonts
+ * and backgrounds, and without the text the sender has hidden.
+ */
+restyled: boolean, 
+/**
  * Remote pictures and styles left out of `html`.
  */
 remote_blocked: number, 
