@@ -163,7 +163,7 @@ async fn sends_to_the_sink_and_keeps_a_copy() {
         "vedlegg æøå\n".as_bytes()
     );
 
-    // The sent copy is the delivered message, kept and read.
+    // The sent copy is the delivered message, with the Bcc, kept and read.
     let id = report.message.unwrap();
     let (hash, kept, read): (String, bool, bool) = core
         .db()
@@ -174,7 +174,10 @@ async fn sends_to_the_sink_and_keeps_a_copy() {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
-    assert_eq!(hash, hash_bytes(&canonicalize(&d.data)));
+    let with_bcc = [&b"Bcc: <hidden@example.net>\r\n"[..], &d.data].concat();
+    assert_eq!(hash, hash_bytes(&canonicalize(&with_bcc)));
+    let copy = core.read_message(id, false).unwrap();
+    assert_eq!(copy.bcc[0].address, "hidden@example.net");
     assert!(kept && read);
     // No account Sent folder: nothing queued.
     assert!(report.sent_folder.is_none());

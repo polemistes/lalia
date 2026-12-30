@@ -11,8 +11,8 @@ export type Scope = { location: ScopeLocation,
  */
 accounts: Array<string>, 
 /**
- * Addresses and ids of contacts: mail from or to any of them. An entry
- * with an `@` is an address.
+ * Addresses and ids of contacts and of contact groups: mail from or to
+ * any of them. An entry with an `@` is an address.
  */
 people: Array<string>, 
 /**

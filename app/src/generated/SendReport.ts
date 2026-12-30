@@ -16,4 +16,13 @@ message_id: string, recipients: number, bytes: number,
 /**
  * The server folder the sent copy will be uploaded to.
  */
-sent_folder?: string, };
+sent_folder?: string, 
+/**
+ * How many recipients see each other's addresses (To and Cc).
+ */
+visible: number, 
+/**
+ * So many that the user should be asked about Bcc first. Never for a
+ * reply that goes only to those who were in the mail it answers.
+ */
+ask_bcc: boolean, };

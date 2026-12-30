@@ -23,6 +23,8 @@ const IMPORT_LIMIT: Duration = Duration::from_secs(240);
 const MEMORY_LIMIT_KB: u64 = 300 * 1024;
 const CASE_LIMIT_MS: f64 = 300.0;
 const DUPLICATES_LIMIT_MS: f64 = 3000.0;
+/// It follows the typing.
+const SUGGEST_LIMIT_MS: f64 = 50.0;
 
 fn lalia() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_lalia"));
@@ -158,6 +160,8 @@ fn two_hundred_thousand_messages() {
         let median = c["median_ms"].as_f64().unwrap();
         let limit = if name == "duplicates" {
             DUPLICATES_LIMIT_MS
+        } else if name.starts_with("a recipient") {
+            SUGGEST_LIMIT_MS
         } else {
             CASE_LIMIT_MS
         } * slack;

@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Robert Emil Berge
 
 //! The commands that organize mail: boxes, filters (`rule`), tags and the
-//! collected address book (`people`), and the "Show only" options of the
-//! view and search commands.
+//! people in the address books (`people`), and the "Show only" options of
+//! the view and search commands.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,10 +11,11 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use lalia_api::{
-    AddressFilter, Command, MailBoxInput, PeopleSort, Response, RuleInput, Scope, ScopeLocation,
-    TagInput, dispatch,
+    AddressFilter, Command, FoundKind, MailBoxInput, PeopleSort, Recipient, Response, RuleInput,
+    Scope, ScopeLocation, TagInput, dispatch,
 };
 use lalia_core::Core;
+use lalia_core::people::format_recipients;
 
 use crate::{clip, dispatch_print, short_date};
 
@@ -35,6 +36,10 @@ pub struct ScopeArgs {
     /// Only mail from or to this contact (its id). Repeat for more.
     #[arg(long = "contact", value_name = "ID")]
     contacts: Vec<String>,
+    /// Only mail from or to the members of this contact group. Repeat for
+    /// more.
+    #[arg(long = "group", value_name = "NAME")]
+    groups: Vec<String>,
     /// Only mail with this tag. Repeat for more.
     #[arg(long = "tag", value_name = "NAME")]
     tags: Vec<String>,
@@ -57,6 +62,7 @@ impl ScopeArgs {
             &self.accounts,
             &self.people,
             &self.contacts,
+            &self.groups,
             &self.tags,
         )?)
     }
@@ -251,6 +257,73 @@ pub enum PeopleCmd {
     Unhide(HideArgs),
     /// Add an address to the personal address book.
     Add { address: String },
+    /// Who may be meant by a piece of a name or an address: contacts,
+    /// collected addresses and groups, the likeliest first. This is what
+    /// the app offers while a recipient is typed.
+    Suggest {
+        text: String,
+        #[arg(long, default_value_t = 8)]
+        limit: u64,
+    },
+    /// Print people as a list of recipients, ready to paste in a message or
+    /// give to `lalia send --to`.
+    Recipients {
+        #[command(flatten)]
+        who: Selection,
+        /// Only the addresses, without names.
+        #[arg(long = "addresses")]
+        bare: bool,
+    },
+    /// Read a list of recipients as people write it ("-" for stdin), and
+    /// print it as JSON with what is wrong with each.
+    Parse { text: String },
+    /// Print who to write to about messages: their senders, or everyone in
+    /// them, without yourself.
+    InMail {
+        #[arg(required = true)]
+        ids: Vec<i64>,
+        #[arg(long)]
+        everyone: bool,
+    },
+    /// Print a query for the mail from people, to make a filter from.
+    Query {
+        #[command(flatten)]
+        who: Selection,
+    },
+    /// Put people in a contact group; a new name makes one. Addresses that
+    /// are not contacts become contacts.
+    Group {
+        name: String,
+        #[command(flatten)]
+        who: Selection,
+    },
+    /// The account you last wrote to these addresses from.
+    Account {
+        #[arg(required = true)]
+        addresses: Vec<String>,
+    },
+}
+
+/// Some people: addresses, contacts and groups.
+#[derive(Args)]
+pub struct Selection {
+    #[arg(required_unless_present_any = ["contacts", "groups"])]
+    addresses: Vec<String>,
+    /// A contact (its id). Repeat for more.
+    #[arg(long = "contact", value_name = "ID")]
+    contacts: Vec<String>,
+    /// The members of a contact group. Repeat for more.
+    #[arg(long = "group", value_name = "NAME")]
+    groups: Vec<String>,
+}
+
+impl Selection {
+    fn people(self) -> Result<Vec<String>> {
+        if let Some(a) = self.addresses.iter().find(|a| !a.contains('@')) {
+            bail!("not an address: '{a}'");
+        }
+        Ok([self.addresses, self.contacts, self.groups].concat())
+    }
 }
 
 /// Which addresses. All the options given must hold.
@@ -543,6 +616,86 @@ pub async fn people(core: &Arc<Core>, cmd: PeopleCmd) -> Result<()> {
             address: a.address.context("which address?")?,
         },
         PeopleCmd::Add { address } => Command::AcceptSuggestion { address },
+        PeopleCmd::Suggest { text, limit } => {
+            let cmd = Command::SuggestRecipients {
+                text,
+                exclude: Vec::new(),
+                limit,
+            };
+            let Response::FoundRecipients(list) = dispatch(core, cmd).await? else {
+                bail!("unexpected response");
+            };
+            for f in list {
+                let kind = match f.kind {
+                    FoundKind::Contact => "contact",
+                    FoundKind::Collected => "collected",
+                    FoundKind::Own => "yours",
+                    FoundKind::Group => "group",
+                };
+                let what = if f.kind == FoundKind::Group {
+                    format!("{} ({} members)", f.name, f.members)
+                } else {
+                    format_recipients(&[Recipient {
+                        name: f.name,
+                        address: f.address,
+                    }])
+                };
+                println!("{kind:9}  {what}");
+            }
+            return Ok(());
+        }
+        PeopleCmd::Recipients { who, bare } => {
+            let cmd = Command::RecipientsOf {
+                people: who.people()?,
+                recipients: Vec::new(),
+            };
+            let Response::PeopleRecipients(r) = dispatch(core, cmd).await? else {
+                bail!("unexpected response");
+            };
+            if r.without_address > 0 {
+                eprintln!("{} without an address", r.without_address);
+            }
+            println!("{}", if bare { r.addresses } else { r.text });
+            return Ok(());
+        }
+        PeopleCmd::Parse { text } => Command::ParseRecipients {
+            text: crate::read_arg(text)?,
+        },
+        PeopleCmd::InMail { ids, everyone } => {
+            let cmd = Command::PeopleInMail {
+                message_ids: ids,
+                everyone,
+            };
+            let Response::Recipients(list) = dispatch(core, cmd).await? else {
+                bail!("unexpected response");
+            };
+            println!("{}", format_recipients(&list));
+            return Ok(());
+        }
+        PeopleCmd::Query { who } => {
+            let cmd = Command::PeopleQuery {
+                people: who.people()?,
+            };
+            let Response::QueryText { text } = dispatch(core, cmd).await? else {
+                bail!("unexpected response");
+            };
+            println!("{text}");
+            return Ok(());
+        }
+        PeopleCmd::Group { name, who } => Command::AddToGroup {
+            group: name,
+            people: who.people()?,
+            recipients: Vec::new(),
+        },
+        PeopleCmd::Account { addresses } => {
+            let Response::AccountId { id } =
+                dispatch(core, Command::AccountFor { addresses }).await?
+            else {
+                bail!("unexpected response");
+            };
+            println!("{}", id.unwrap_or_default());
+            return Ok(());
+        }
     };
     dispatch_print(core, cmd).await
 }

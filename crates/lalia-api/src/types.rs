@@ -18,10 +18,13 @@ use lalia_core::contacts::{
 };
 use lalia_core::device_sync::{DeviceSyncReport, DeviceSyncStatus};
 use lalia_core::duplicates::{DuplicateOptions, DuplicateReport};
+use lalia_core::people::{FoundRecipient, GroupAddition, ParsedRecipient, PeopleRecipients};
 use lalia_core::reader::{FlagChange, MessageDetail};
 use lalia_core::rules::{Rule, RuleInput, RulePreview, RuleRun, RuleSuggestion};
 use lalia_core::scope::Scope;
-use lalia_core::send::{Draft, DraftAttachment, DraftAttachmentInfo, ReplyKind, SendReport};
+use lalia_core::send::{
+    Draft, DraftAttachment, DraftAttachmentInfo, Recipient, ReplyKind, SendReport,
+};
 use lalia_core::settings::Settings;
 use lalia_core::sync::{Folder, MoveReport, PendingOp, SyncReport};
 use lalia_core::tags::{Tag, TagDeletion, TagInput, UnknownKeyword};
@@ -307,6 +310,62 @@ pub enum Command {
     /// Sets of contacts that look like the same person.
     MergeCandidates,
     ListContactGroups,
+    /// Who may be meant by what is typed in a recipient field: contacts,
+    /// collected addresses, groups and the user's own, the likeliest first,
+    /// without the addresses in `exclude`.
+    SuggestRecipients {
+        text: String,
+        #[serde(default)]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        exclude: Vec<String>,
+        #[serde(default = "default_suggestions")]
+        #[ts(type = "number", optional)]
+        limit: u64,
+    },
+    /// People (addresses, ids of contacts and groups) as recipients, and as
+    /// text to copy or drag. `recipients` are added as they are.
+    RecipientsOf {
+        #[serde(default)]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        people: Vec<String>,
+        #[serde(default)]
+        #[ts(as = "Option<Vec<Recipient>>", optional)]
+        recipients: Vec<Recipient>,
+    },
+    /// Read a list of recipients that was typed or pasted.
+    ParseRecipients {
+        text: String,
+    },
+    /// Who to write to about messages: their senders, or everyone in From,
+    /// To and Cc. Never the user.
+    PeopleInMail {
+        message_ids: Vec<i64>,
+        #[serde(default)]
+        everyone: bool,
+    },
+    /// A query for the mail from people, to make a filter from.
+    PeopleQuery {
+        people: Vec<String>,
+    },
+    /// Put people, and recipients as written in a message, in a group (its
+    /// name or id; a new name makes one). Addresses become contacts.
+    AddToGroup {
+        group: String,
+        #[serde(default)]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        people: Vec<String>,
+        #[serde(default)]
+        #[ts(as = "Option<Vec<Recipient>>", optional)]
+        recipients: Vec<Recipient>,
+    },
+    /// The account the user last wrote to any of these addresses from.
+    AccountFor {
+        addresses: Vec<String>,
+    },
+    /// The message a mail link (`mailto:`) asks for.
+    ParseMailto {
+        link: String,
+    },
     /// Create a group (no id) or rename one.
     SaveContactGroup {
         #[serde(default)]
@@ -499,11 +558,16 @@ pub enum Command {
         #[serde(default)]
         dry_run: bool,
     },
-    /// Send a message. With `dry_run`, only build it and count.
+    /// Send a message. With `dry_run`, only build it and count. With
+    /// `careful`, send nothing when the user should be asked first: the
+    /// report is then that of a dry run, with `ask_bcc`.
     Send {
         draft: Draft,
         #[serde(default)]
         dry_run: bool,
+        #[serde(default)]
+        #[ts(as = "Option<bool>", optional)]
+        careful: bool,
     },
     /// Name, type and size of files to attach, and what is wrong with those
     /// that cannot be attached.
@@ -544,6 +608,11 @@ pub struct WatchNews {
 
 fn default_limit() -> u64 {
     200
+}
+
+/// As many as fit in the list under a recipient field.
+fn default_suggestions() -> u64 {
+    8
 }
 
 fn default_true() -> bool {
@@ -604,6 +673,14 @@ pub enum Response {
     },
     ContactGroups(Vec<ContactGroup>),
     ContactGroup(ContactGroup),
+    FoundRecipients(Vec<FoundRecipient>),
+    PeopleRecipients(PeopleRecipients),
+    ParsedRecipients(Vec<ParsedRecipient>),
+    Recipients(Vec<Recipient>),
+    GroupAddition(GroupAddition),
+    AccountId {
+        id: Option<String>,
+    },
     ContactSuggestions(Vec<ContactSuggestion>),
     Addresses(AddressList),
     Harvest(HarvestReport),

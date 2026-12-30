@@ -1534,9 +1534,10 @@ fn scope_narrows_every_view() {
                 .filter(|a| ["from", "to", "cc", "bcc"].contains(&a.0.as_str()))
                 .any(|a| {
                     s.people.contains(&a.2)
-                        || w.contacts
-                            .iter()
-                            .any(|c| s.people.contains(&c.0) && c.2.contains(&a.2))
+                        || w.contacts.iter().any(|c| {
+                            (s.people.contains(&c.0) || c.3.iter().any(|g| s.people.contains(g)))
+                                && c.2.contains(&a.2)
+                        })
                 });
         let tags = s.tags.is_empty() || m.tags.iter().any(|t| s.tags.contains(&t.0));
         place && account && people && tags
@@ -1566,7 +1567,9 @@ fn scope_narrows_every_view() {
         }
         if rng.chance(0.4) {
             for _ in 0..rng.range(1, 5) {
-                if rng.chance(0.5) {
+                if rng.chance(0.2) {
+                    s.people.push(format!("g-{}", rng.range(1, 3)));
+                } else if rng.chance(0.5) {
                     s.people.push(format!("p-{}", rng.below(30)));
                 } else {
                     let m = &w.msgs[rng.below(w.msgs.len() as u64) as usize];
@@ -1658,27 +1661,32 @@ fn rows_carry_tags_and_names_make_a_scope() {
             &list(&["hjemme", "job@EXAMPLE.org", "none"]),
             &list(&["Anna@Example.org"]),
             &list(&["p-3"]),
+            &list(&["VENNER"]),
             &list(&["østers"]),
         )
         .unwrap();
     assert_eq!(s.accounts, ["acc-1", "acc-2", "none"]);
-    assert_eq!(s.people, ["anna@example.org", "p-3"]);
+    assert_eq!(s.people, ["anna@example.org", "p-3", "g-2"]);
     assert_eq!(s.tags, ["t-ost"]);
     let any = ScopeLocation::Anywhere;
     assert!(
-        core.resolve_scope(any, &list(&["x"]), &[], &[], &[])
+        core.resolve_scope(any, &list(&["x"]), &[], &[], &[], &[])
             .is_err()
     );
     assert!(
-        core.resolve_scope(any, &[], &list(&["x"]), &[], &[])
+        core.resolve_scope(any, &[], &list(&["x"]), &[], &[], &[])
             .is_err()
     );
     assert!(
-        core.resolve_scope(any, &[], &[], &list(&["x"]), &[])
+        core.resolve_scope(any, &[], &[], &list(&["x"]), &[], &[])
             .is_err()
     );
     assert!(
-        core.resolve_scope(any, &[], &[], &[], &list(&["x"]))
+        core.resolve_scope(any, &[], &[], &[], &list(&["x"]), &[])
+            .is_err()
+    );
+    assert!(
+        core.resolve_scope(any, &[], &[], &[], &[], &list(&["x"]))
             .is_err()
     );
 }

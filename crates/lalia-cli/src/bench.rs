@@ -41,6 +41,10 @@ fn addresses(sort: &str) -> Value {
     json!({ "cmd": "list_addresses", "args": { "sort": sort, "limit": 200 } })
 }
 
+fn suggest(text: &str) -> Value {
+    json!({ "cmd": "suggest_recipients", "args": { "text": text } })
+}
+
 /// The cases, in the order the UI tends to need them.
 fn cases(core: &Arc<Core>) -> Result<Vec<(&'static str, Vec<Value>)>> {
     let all = core.search("", &Default::default())?;
@@ -116,6 +120,8 @@ fn cases(core: &Arc<Core>) -> Result<Vec<(&'static str, Vec<Value>)>> {
         ),
         ("collected addresses by name", vec![addresses("name")]),
         ("collected addresses, recent", vec![addresses("recent")]),
+        ("a recipient, one letter typed", vec![suggest("a")]),
+        ("a recipient, a name typed", vec![suggest("anna")]),
         (
             "open a message",
             vec![

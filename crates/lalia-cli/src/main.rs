@@ -134,6 +134,8 @@ enum Cmd {
     /// Send a message, from flags or from a draft in JSON. Use --dry-run to
     /// check it first.
     Send(SendArgs),
+    /// Print the draft (JSON) a mail link asks for. Sends nothing.
+    Mailto { link: String },
     /// Print a draft (JSON) that replies to or forwards a message; edit it
     /// and pass it to `send --draft`.
     Reply {
@@ -418,7 +420,8 @@ struct SendArgs {
     draft: Option<String>,
     #[arg(long)]
     account: Option<String>,
-    /// Recipient, as an address or "Name <address>". Repeat for more.
+    /// Recipient, as an address or "Name <address>". Repeat for more, or
+    /// give a list as `lalia people recipients` prints it.
     #[arg(long)]
     to: Vec<String>,
     #[arg(long)]
@@ -438,19 +441,21 @@ struct SendArgs {
     in_reply_to: Option<i64>,
     #[arg(long)]
     dry_run: bool,
+    /// Send nothing if the app would ask first: the report then has
+    /// `ask_bcc`, because many recipients would see each other's addresses.
+    #[arg(long)]
+    careful: bool,
 }
 
-fn recipient(s: &str) -> lalia_api::Recipient {
-    match s.rsplit_once('<') {
-        Some((name, addr)) => lalia_api::Recipient {
-            name: name.trim().trim_matches('"').to_string(),
-            address: addr.trim_end_matches('>').trim().to_string(),
-        },
-        None => lalia_api::Recipient {
-            name: String::new(),
-            address: s.trim().to_string(),
-        },
-    }
+/// What is given with --to, --cc or --bcc: each may hold several.
+fn recipients(list: &[String]) -> Vec<lalia_api::Recipient> {
+    list.iter()
+        .flat_map(|s| lalia_core::people::parse_recipients(s))
+        .map(|p| lalia_api::Recipient {
+            name: p.name,
+            address: p.address,
+        })
+        .collect()
 }
 
 fn draft_from(a: SendArgs) -> Result<lalia_api::Draft> {
@@ -464,9 +469,9 @@ fn draft_from(a: SendArgs) -> Result<lalia_api::Draft> {
     }
     Ok(lalia_api::Draft {
         account: a.account.context("--account is needed (or --draft)")?,
-        to: a.to.iter().map(|s| recipient(s)).collect(),
-        cc: a.cc.iter().map(|s| recipient(s)).collect(),
-        bcc: a.bcc.iter().map(|s| recipient(s)).collect(),
+        to: recipients(&a.to),
+        cc: recipients(&a.cc),
+        bcc: recipients(&a.bcc),
         subject: a.subject,
         text: read_arg(a.text)?,
         html: None,
@@ -1282,9 +1287,21 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Send(args) => {
             let core = open_core(cli.data_dir)?;
-            let dry_run = args.dry_run;
+            let (dry_run, careful) = (args.dry_run, args.careful);
             let draft = draft_from(args)?;
-            dispatch_print(&core, Command::Send { draft, dry_run }).await?;
+            dispatch_print(
+                &core,
+                Command::Send {
+                    draft,
+                    dry_run,
+                    careful,
+                },
+            )
+            .await?;
+        }
+        Cmd::Mailto { link } => {
+            let core = open_core(cli.data_dir)?;
+            dispatch_print(&core, Command::ParseMailto { link }).await?;
         }
         Cmd::Reply {
             message,

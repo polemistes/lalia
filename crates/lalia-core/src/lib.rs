@@ -19,6 +19,7 @@ pub mod import;
 pub mod mail;
 mod names;
 pub mod paths;
+pub mod people;
 pub mod query;
 pub mod reader;
 pub mod rules;

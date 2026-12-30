@@ -535,9 +535,75 @@ fn people_from_cli() {
     run(&["people", "add", &address]);
     assert!(run(&["people", "list", "--search", &address]).contains("* "));
     assert!(run(&["contacts", "list", "--sort", "recent"]).contains(&address));
+    // Writing to them. The contact is found by a piece of the address, and
+    // before the others that have it too.
+    let found = run(&["people", "suggest", address.split('@').next().unwrap()]);
+    assert!(found.starts_with("contact "), "{found}");
+    assert!(found.contains(&address));
+    assert!(
+        run(&["people", "suggest", "example", "--limit", "3"])
+            .lines()
+            .count()
+            == 3
+    );
+    let out = run(&["people", "group", "Turlag", &address, "ny@example.net"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (v["added"].as_u64(), v["contacts_made"].as_u64()),
+        (Some(2), Some(1))
+    );
+    assert!(run(&["people", "suggest", "turl"]).contains("group      Turlag (2 members)"));
+    let list = run(&[
+        "people",
+        "recipients",
+        "--group",
+        "turlag",
+        "Ola@example.org",
+    ]);
+    assert!(list.starts_with("Ola@example.org, "), "{list}");
+    assert!(list.contains(&address) && list.contains("ny@example.net"));
+    let bare = run(&[
+        "people",
+        "recipients",
+        "ny@example.net",
+        "x@y.z",
+        "--addresses",
+    ]);
+    assert_eq!(bare.trim(), "ny@example.net, x@y.z");
+    let v: serde_json::Value =
+        serde_json::from_str(&run(&["people", "parse", &format!("{list}; nobody")])).unwrap();
+    assert_eq!(v.as_array().unwrap().len(), 4);
+    assert!(v[0]["problem"].is_null() && v[3]["problem"].is_string());
+    let query = run(&["people", "query", "a@b.c", "--group", "Turlag"]);
+    assert_eq!(query.trim(), "from:a@b.c OR contact-group:Turlag");
+    // Mail with the members of the group, and who it is from.
+    let count = |args: &[&str]| -> u64 {
+        let out = run(args);
+        out.split_whitespace().next().unwrap().parse().unwrap()
+    };
+    let with_group = count(&["search", "", "--group", "Turlag"]);
+    assert!(with_group > 0);
+    assert_eq!(with_group, count(&["search", "contact-group:Turlag"]));
+    let found: serde_json::Value =
+        serde_json::from_str(&run(&["search", &format!("from:{address}"), "--json"])).unwrap();
+    if let Some(id) = found["messages"][0]["id"].as_i64() {
+        assert!(run(&["people", "in-mail", &id.to_string()]).contains('@'));
+        assert!(run(&["people", "in-mail", &id.to_string(), "--everyone"]).contains('@'));
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(&run(&["mailto", "mailto:a@b.c?subject=Hei%20du&attach=x"])).unwrap();
+    assert_eq!(
+        (&v["to"][0]["address"], &v["subject"]),
+        (&"a@b.c".into(), &"Hei du".into())
+    );
+    assert_eq!(v["attachments"], serde_json::json!([]));
     for bad in [
         &["people", "hide"][..],
         &["people", "hide", "x@y.z", "--where"],
+        &["people", "recipients"],
+        &["people", "recipients", "nobody"],
+        &["people", "recipients", "--group", "nobody"],
+        &["mailto", "https://example.org"],
     ] {
         let out = lalia()
             .arg("--data-dir")
@@ -1058,6 +1124,21 @@ fn send_and_reply_from_cli() {
     let got = rt.block_on(sink.wait_for(1, std::time::Duration::from_secs(5)));
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].rcpt_to, vec!["anna@example.org"]);
+
+    assert_eq!(
+        run_ok(cmd().args(["people", "account", "x@y.z", "Anna@example.org"])).trim(),
+        id
+    );
+    // Many who would see each other: with --careful nothing is sent. A list
+    // of recipients can be given at once.
+    let many: Vec<String> = (0..10)
+        .map(|i| format!("P {i} <p{i}@example.org>"))
+        .collect();
+    let out = send(&["--cc", &many.join(", "), "--careful"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((&v["visible"], &v["ask_bcc"]), (&11.into(), &true.into()));
+    assert_eq!(v["dry_run"], true);
+    assert_eq!(sink.deliveries().len(), 1);
 
     // A reply draft to one's own message goes to its recipients; edit and
     // send it as JSON.

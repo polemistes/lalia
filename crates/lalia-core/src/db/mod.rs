@@ -24,6 +24,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0007_check_and_notify.sql"),
     include_str!("migrations/0008_boxes_and_tags.sql"),
     include_str!("migrations/0009_inline_files.sql"),
+    include_str!("migrations/0010_written_to.sql"),
 ];
 
 /// The schema version a fresh database ends up at.
@@ -210,6 +211,46 @@ mod tests {
             .map(|r| r.unwrap())
             .collect();
         assert_eq!(got, [(true, false), (false, true)]);
+    }
+
+    /// Migration 10 finds when the user last wrote to an address, in mail
+    /// stored before it.
+    #[test]
+    fn when_people_were_last_written_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            register_functions(&conn).unwrap();
+            for sql in &MIGRATIONS[..9] {
+                let tx = conn.transaction().unwrap();
+                tx.execute_batch(sql).unwrap();
+                tx.commit().unwrap();
+            }
+            conn.pragma_update(None, "user_version", 9).unwrap();
+            conn.execute_batch(
+                "INSERT INTO settings (key, value) VALUES ('own_addresses', '[\"me@example.org\"]'), ('trash_retention_days', '30');
+                 INSERT INTO accounts (id, name, email, created_at, updated_at) VALUES ('a', 'Work', 'Me@Work.example.org', 0, 0);
+                 INSERT INTO messages (id, hash, added_at, date, from_addr, trashed_at) VALUES
+                   (1, '1', 0, 100, 'me@example.org', NULL), (2, '2', 0, 200, 'me@work.example.org', NULL),
+                   (3, '3', 0, 300, 'other@example.org', NULL), (4, '4', 0, 400, 'me@example.org', 1);
+                 INSERT INTO message_addresses (message_id, kind, position, address)
+                   SELECT id, 'to', 0, 'anna@example.org' FROM messages;
+                 INSERT INTO message_addresses (message_id, kind, position, address) VALUES (1, 'cc', 0, 'bo@example.org');
+                 INSERT INTO harvested_addresses (address, seen_to) VALUES ('anna@example.org', 2), ('bo@example.org', 1), ('kari@example.org', 0);",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let got: Vec<Option<i64>> = db
+            .conn()
+            .prepare("SELECT last_to FROM harvested_addresses ORDER BY address")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(got, [Some(200), Some(100), None]);
     }
 
     #[test]

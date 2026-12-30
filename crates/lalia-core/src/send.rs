@@ -7,6 +7,7 @@
 
 use base64::Engine as _;
 use mail_builder::MessageBuilder;
+use mail_builder::headers::Header;
 use mail_builder::headers::address::Address as MbAddress;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -110,17 +111,28 @@ pub struct SendReport {
     /// The server folder the sent copy will be uploaded to.
     #[cfg_attr(feature = "ts", ts(optional))]
     pub sent_folder: Option<String>,
+    /// How many recipients see each other's addresses (To and Cc).
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub visible: u64,
+    /// So many that the user should be asked about Bcc first. Never for a
+    /// reply that goes only to those who were in the mail it answers.
+    pub ask_bcc: bool,
 }
+
+/// From this many recipients who see each other, ask about Bcc.
+const MANY_VISIBLE: usize = 11;
 
 /// A built message, ready for SMTP.
 struct Built {
     raw: Vec<u8>,
+    /// The user's own copy, which also says who got it as Bcc.
+    copy: Vec<u8>,
     from: String,
     recipients: Vec<String>,
     message_id: String,
 }
 
-fn check_address(a: &str) -> Result<String> {
+pub(crate) fn check_address(a: &str) -> Result<String> {
     let a = a.trim();
     let ok = a.contains('@')
         && !a.starts_with('@')
@@ -297,8 +309,15 @@ impl Core {
         if !draft.cc.is_empty() {
             b = b.cc(mb_list(&draft.cc)?);
         }
-        // Bcc goes in the envelope only, never in the header.
-        mb_list(&draft.bcc)?;
+        if draft.to.is_empty() && draft.cc.is_empty() {
+            b = b.header(
+                "To",
+                mail_builder::headers::raw::Raw::new("undisclosed-recipients:;"),
+            );
+        }
+        // Bcc goes in the envelope and in the user's own copy, never in
+        // what is sent.
+        let bcc = mb_list(&draft.bcc)?;
         if let Some(parent) = draft.in_reply_to {
             let conn = self.db().conn();
             let mid: Option<String> = conn
@@ -332,6 +351,14 @@ impl Core {
             &b.write_to_vec()
                 .map_err(|e| Error::io("build the message", e))?,
         );
+        let copy = if draft.bcc.is_empty() {
+            raw.clone()
+        } else {
+            let mut copy = b"Bcc: ".to_vec();
+            bcc.write_header(&mut copy, 5);
+            copy.extend_from_slice(&raw);
+            canonicalize(&copy)
+        };
         let mut recipients: Vec<String> = draft
             .to
             .iter()
@@ -343,6 +370,7 @@ impl Core {
         recipients.retain(|r| seen.insert(r.to_lowercase()));
         Ok(Built {
             raw,
+            copy,
             from,
             recipients,
             message_id,
@@ -353,6 +381,42 @@ impl Core {
     /// tests).
     pub fn build_message(&self, draft: &Draft) -> Result<Vec<u8>> {
         Ok(self.build(draft)?.raw)
+    }
+
+    /// How many of a draft's recipients see each other, and whether to ask
+    /// the user about Bcc before it is sent.
+    fn visible_recipients(&self, draft: &Draft) -> Result<(u64, bool)> {
+        let visible: std::collections::HashSet<String> = draft
+            .to
+            .iter()
+            .chain(&draft.cc)
+            .map(|r| r.address.trim().to_lowercase())
+            .collect();
+        let n = visible.len();
+        if n < MANY_VISIBLE {
+            return Ok((n as u64, false));
+        }
+        let Some(parent) = draft.in_reply_to else {
+            return Ok((n as u64, true));
+        };
+        // Those in the mail that is answered have seen each other already.
+        let there: std::collections::HashSet<String> = self
+            .db()
+            .conn()
+            .prepare(
+                "SELECT address FROM message_addresses WHERE message_id = ?1 AND kind != 'bcc'",
+            )?
+            .query_map([parent], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok((n as u64, !visible.is_subset(&there)))
+    }
+
+    /// Send a draft, unless the user should be asked about it first: then
+    /// nothing is sent, and the report is that of a dry run and says what
+    /// to ask (`ask_bcc`).
+    pub async fn send_with_care(&self, draft: &Draft) -> Result<SendReport> {
+        let ask = self.visible_recipients(draft)?.1;
+        self.send(draft, ask).await
     }
 
     /// Send a draft. The sent copy is kept here and, if the account has a
@@ -372,6 +436,7 @@ impl Core {
                 |r| r.get(0),
             )
             .optional()?;
+        let (visible, ask_bcc) = self.visible_recipients(draft)?;
         let mut report = SendReport {
             dry_run,
             message: None,
@@ -379,6 +444,8 @@ impl Core {
             recipients: built.recipients.len() as u64,
             bytes: built.raw.len() as u64,
             sent_folder: sent_folder.clone(),
+            visible,
+            ask_bcc,
         };
         if dry_run {
             return Ok(report);
@@ -404,7 +471,7 @@ impl Core {
                 self.store(),
                 &mut pending,
                 NewMessage {
-                    raw: &built.raw,
+                    raw: &built.copy,
                     flags: Flags {
                         seen: true,
                         ..Default::default()
@@ -430,7 +497,7 @@ impl Core {
                         account.id,
                         serde_json::to_string(&OpPayload::Upload {
                             message: id,
-                            hash: hash_bytes(&built.raw),
+                            hash: hash_bytes(&built.copy),
                             folder: folder.clone(),
                             unkeep: true,
                             uid_next: None,

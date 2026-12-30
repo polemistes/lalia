@@ -29,6 +29,9 @@ pub use lalia_core::duplicates::{
     DuplicateGroup, DuplicateLevel, DuplicateMessage, DuplicateOptions, DuplicateOther,
     DuplicateReport, Place, PlaceKind,
 };
+pub use lalia_core::people::{
+    FoundKind, FoundRecipient, GroupAddition, ParsedRecipient, PeopleRecipients,
+};
 pub use lalia_core::reader::{
     FlagChange, HeaderAddress, MessageAttachment, MessageDetail, MessagePlace,
 };
@@ -379,6 +382,41 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
         Command::ListContactGroups => Ok(Response::ContactGroups(
             blocking(core, |c| c.list_contact_groups()).await?,
         )),
+        Command::SuggestRecipients {
+            text,
+            exclude,
+            limit,
+        } => Ok(Response::FoundRecipients(
+            blocking(core, move |c| c.suggest_recipients(&text, &exclude, limit)).await?,
+        )),
+        Command::RecipientsOf { people, recipients } => Ok(Response::PeopleRecipients(
+            blocking(core, move |c| c.recipients_of(&people, &recipients)).await?,
+        )),
+        Command::ParseRecipients { text } => Ok(Response::ParsedRecipients(
+            lalia_core::people::parse_recipients(&text),
+        )),
+        Command::PeopleInMail {
+            message_ids,
+            everyone,
+        } => Ok(Response::Recipients(
+            blocking(core, move |c| c.people_in_mail(&message_ids, everyone)).await?,
+        )),
+        Command::PeopleQuery { people } => Ok(Response::QueryText {
+            text: blocking(core, move |c| c.people_query(&people)).await?,
+        }),
+        Command::AddToGroup {
+            group,
+            people,
+            recipients,
+        } => Ok(Response::GroupAddition(
+            blocking(core, move |c| c.add_to_group(&group, &people, &recipients)).await?,
+        )),
+        Command::AccountFor { addresses } => Ok(Response::AccountId {
+            id: blocking(core, move |c| c.account_for(&addresses)).await?,
+        }),
+        Command::ParseMailto { link } => {
+            Ok(Response::Draft(lalia_core::people::parse_mailto(&link)?))
+        }
         Command::SaveContactGroup { id, name } => Ok(Response::ContactGroup(
             blocking(core, move |c| c.save_contact_group(id.as_deref(), &name)).await?,
         )),
@@ -591,7 +629,15 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) -> Result<Response, ApiErr
         } => Ok(Response::Move(
             blocking(core, move |c| c.delete_from_server(&query, &scope, dry_run)).await?,
         )),
-        Command::Send { draft, dry_run } => Ok(Response::Sent(core.send(&draft, dry_run).await?)),
+        Command::Send {
+            draft,
+            dry_run,
+            careful,
+        } => Ok(Response::Sent(if careful && !dry_run {
+            core.send_with_care(&draft).await?
+        } else {
+            core.send(&draft, dry_run).await?
+        })),
         Command::DraftAttachments { attachments } => Ok(Response::DraftAttachments(
             blocking(core, move |c| Ok(c.draft_attachments(&attachments))).await?,
         )),
@@ -1017,6 +1063,38 @@ mod tests {
         let id = v["ok"]["data"]["id"].as_str().unwrap().to_owned();
         let v = run(serde_json::json!({"cmd": "list_contact_groups"})).await;
         assert_eq!(v["ok"]["data"][0]["members"], 1);
+        let v =
+            run(serde_json::json!({"cmd": "suggest_recipients", "args": {"text": "KAR"}})).await;
+        assert_eq!(v["ok"]["data"][0]["kind"], "contact", "{v}");
+        let v = run(serde_json::json!({"cmd": "recipients_of", "args": {"people": [id], "recipients": [{"address": "x@y.z"}]}})).await;
+        assert_eq!(
+            v["ok"]["data"]["text"], "Kari <kari@example.org>, x@y.z",
+            "{v}"
+        );
+        let v = run(serde_json::json!({"cmd": "add_to_group", "args": {"group": "Kor", "recipients": [{"name": "Ola", "address": "ola@example.org"}]}})).await;
+        assert_eq!(v["ok"]["data"]["group"]["members"], 2, "{v}");
+        let v = run(serde_json::json!({"cmd": "contact_for_address", "args": {"address": "ola@example.org"}})).await;
+        let ola = v["ok"]["data"]["contact"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let v = run(serde_json::json!({"cmd": "delete_contact", "args": {"id": ola}})).await;
+        assert_eq!(v["ok"]["type"], "done");
+        let v =
+            run(serde_json::json!({"cmd": "parse_recipients", "args": {"text": "a@b.c, x"}})).await;
+        assert_eq!(v["ok"]["data"].as_array().unwrap().len(), 2);
+        let v =
+            run(serde_json::json!({"cmd": "people_in_mail", "args": {"message_ids": []}})).await;
+        assert_eq!(v["ok"]["type"], "recipients", "{v}");
+        let v =
+            run(serde_json::json!({"cmd": "people_query", "args": {"people": ["a@b.c"]}})).await;
+        assert_eq!(v["ok"]["data"]["text"], "from:a@b.c");
+        let v =
+            run(serde_json::json!({"cmd": "account_for", "args": {"addresses": ["a@b.c"]}})).await;
+        assert_eq!(v["ok"]["data"]["id"], serde_json::Value::Null);
+        let v =
+            run(serde_json::json!({"cmd": "parse_mailto", "args": {"link": "mailto:a@b.c"}})).await;
+        assert_eq!(v["ok"]["data"]["to"][0]["address"], "a@b.c", "{v}");
         let v = run(serde_json::json!({"cmd": "contact_for_address", "args": {"address": "kari@example.org"}})).await;
         assert_eq!(v["ok"]["data"]["contact"]["id"], id.as_str());
         let file = d.path().join("out.vcf");

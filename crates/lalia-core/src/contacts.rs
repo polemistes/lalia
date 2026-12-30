@@ -128,7 +128,7 @@ pub(crate) fn normalize_address(a: &str) -> Result<String> {
 }
 
 /// Group id for a name or id, creating the group if it is a new name.
-fn group_id(
+pub(crate) fn group_id(
     conn: &Connection,
     id_or_name: &str,
     create: bool,
@@ -199,7 +199,7 @@ fn load_contact(conn: &Connection, id: &str) -> Result<Contact> {
 }
 
 /// Write a contact (insert or replace its fields). Returns its id.
-fn store_contact(
+pub(crate) fn store_contact(
     conn: &Connection,
     id: Option<&str>,
     input: &ContactInput,
@@ -403,13 +403,13 @@ impl Core {
         let mut conn = self.db().conn();
         let tx = conn.transaction()?;
         tx.execute(
-            "CREATE TEMP TABLE IF NOT EXISTS harvest_counts (address TEXT PRIMARY KEY, name TEXT, seen INTEGER, seen_from INTEGER, seen_to INTEGER, last_seen INTEGER)",
+            "CREATE TEMP TABLE IF NOT EXISTS harvest_counts (address TEXT PRIMARY KEY, name TEXT, seen INTEGER, seen_from INTEGER, seen_to INTEGER, last_seen INTEGER, last_to INTEGER)",
             [],
         )?;
         tx.execute("DELETE FROM temp.harvest_counts", [])?;
         // Mail the user sent: from one of their addresses.
         tx.execute(
-            "INSERT INTO temp.harvest_counts (address, name, seen, seen_from, seen_to, last_seen)
+            "INSERT INTO temp.harvest_counts (address, name, seen, seen_from, seen_to, last_seen, last_to)
              SELECT a.address,
                     (SELECT a2.name FROM message_addresses a2 JOIN messages m2 ON m2.id = a2.message_id
                       WHERE a2.address = a.address AND a2.name != '' ORDER BY m2.date DESC LIMIT 1),
@@ -417,17 +417,18 @@ impl Core {
                     count(DISTINCT CASE WHEN a.kind = 'from' THEN a.message_id END),
                     count(DISTINCT CASE WHEN a.kind IN ('to', 'cc', 'bcc') AND m.from_addr IN (SELECT value FROM json_each(?1))
                                         THEN a.message_id END),
-                    max(m.date)
+                    max(m.date),
+                    max(CASE WHEN a.kind IN ('to', 'cc', 'bcc') AND m.from_addr IN (SELECT value FROM json_each(?1)) THEN m.date END)
              FROM message_addresses a JOIN messages m ON m.id = a.message_id
              WHERE m.trashed_at IS NULL AND a.kind IN ('from', 'to', 'cc', 'bcc')
              GROUP BY a.address",
             [&own_json],
         )?;
         tx.execute(
-            "INSERT INTO harvested_addresses (address, name, seen, seen_from, seen_to, last_seen)
-             SELECT address, coalesce(name, ''), seen, seen_from, seen_to, last_seen FROM temp.harvest_counts WHERE true
+            "INSERT INTO harvested_addresses (address, name, seen, seen_from, seen_to, last_seen, last_to)
+             SELECT address, coalesce(name, ''), seen, seen_from, seen_to, last_seen, last_to FROM temp.harvest_counts WHERE true
              ON CONFLICT (address) DO UPDATE SET name = excluded.name, seen = excluded.seen, seen_from = excluded.seen_from,
-               seen_to = excluded.seen_to, last_seen = excluded.last_seen",
+               seen_to = excluded.seen_to, last_seen = excluded.last_seen, last_to = excluded.last_to",
             [],
         )?;
         // Addresses no longer in any mail.
@@ -437,7 +438,7 @@ impl Core {
         )?;
         // Hidden ones are remembered, in case they are seen again.
         tx.execute(
-            "UPDATE harvested_addresses SET seen = 0, seen_from = 0, seen_to = 0, last_seen = NULL
+            "UPDATE harvested_addresses SET seen = 0, seen_from = 0, seen_to = 0, last_seen = NULL, last_to = NULL
              WHERE address NOT IN (SELECT address FROM temp.harvest_counts)",
             [],
         )?;

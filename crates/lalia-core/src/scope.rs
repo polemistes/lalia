@@ -35,8 +35,8 @@ pub struct Scope {
     pub location: ScopeLocation,
     /// Account ids, and `none` for mail that belongs to no account.
     pub accounts: Vec<String>,
-    /// Addresses and ids of contacts: mail from or to any of them. An entry
-    /// with an `@` is an address.
+    /// Addresses and ids of contacts and of contact groups: mail from or to
+    /// any of them. An entry with an `@` is an address.
     pub people: Vec<String>,
     /// Tag ids: mail with any of them.
     pub tags: Vec<String>,
@@ -89,11 +89,14 @@ impl Scope {
                 "m.id IN (SELECT sp.message_id FROM message_addresses sp
                           WHERE sp.address IN (SELECT value FROM json_each(?)
                                                UNION SELECT address FROM contact_addresses
-                                                     WHERE contact_id IN (SELECT value FROM json_each(?)))
+                                                     WHERE contact_id IN (SELECT value FROM json_each(?)
+                                                                          UNION SELECT contact_id FROM contact_group_members
+                                                                                WHERE group_id IN (SELECT value FROM json_each(?))))
                             AND sp.kind IN ('from', 'to', 'cc', 'bcc'))"
                     .into(),
             );
             params.push(list(&addresses));
+            params.push(list(&contacts));
             params.push(list(&contacts));
         }
         if !self.tags.is_empty() {
@@ -128,13 +131,15 @@ impl Scope {
 
 impl crate::Core {
     /// A scope from what a person types: accounts by name, address or id
-    /// (or `none`), contacts by id, and tags by name or id.
+    /// (or `none`), contacts by id, contact
+    /// groups and tags by name or id.
     pub fn resolve_scope(
         &self,
         location: ScopeLocation,
         accounts: &[String],
         addresses: &[String],
         contacts: &[String],
+        groups: &[String],
         tags: &[String],
     ) -> Result<Scope> {
         let mut scope = Scope {
@@ -165,6 +170,12 @@ impl crate::Core {
         }
         for c in contacts {
             scope.people.push(self.get_contact(c)?.id);
+        }
+        for g in groups {
+            let conn = self.db().conn();
+            scope
+                .people
+                .push(crate::contacts::group_id(&conn, g, false, &mut 0)?);
         }
         for t in tags {
             scope.tags.push(self.get_tag(t)?.id);

@@ -547,6 +547,25 @@ async fn two_devices_share_organizing_and_contacts() {
     assert_eq!(family[0].members, 2);
     assert!(a.core.get_contact(&bob.id).unwrap().groups.len() == 1);
 
+    // People put in a group from a message: the group and the contact made
+    // for the address are there on the other device.
+    tick().await;
+    let new = lalia_core::send::Recipient {
+        name: "Carol".into(),
+        address: "carol@example.net".into(),
+    };
+    a.core
+        .add_to_group("Choir", std::slice::from_ref(&bob.id), &[new])
+        .unwrap();
+    a.sync().await;
+    b.sync().await;
+    assert_eq!(b.state(), a.state());
+    let choir = b.core.recipients_of(&["choir".into()], &[]).unwrap();
+    assert_eq!(
+        choir.text,
+        "Bob Example <bob@example.net>, Carol <carol@example.net>"
+    );
+
     // Two devices wrote at once: the folder holds two messages for a part.
     // The next device to sync leaves one per part.
     let before = folder(&mut s).await;
