@@ -508,6 +508,6 @@ Checklist:
 - [x] After the owner's test of daily use: new mail at once through IMAP IDLE, and read marks, flags and tags sent to the server at once (the watcher)
 - [x] M10 Attachments and writing: many files at once, saving under their own names and all together, a window for each message being written, file dialogs that belong to their window
 - [x] Libraries from the system (the owner's wish): the Arch package uses the system's SQLite, Linux trusts only the system's certificate authorities, and Tauri's unused GStreamer plugin is out of the deb and rpm (M4)
-- [ ] M11 The address book and writing to people: write to, copy and drag one person, a selection or a group; recipient fields that search both books; the same menu on every address; mail links open in Lalia
+- [x] M11 The address book and writing to people: write to, copy and drag one person, a selection or a group; recipient fields that search both books; the same menu on every address; mail links open in Lalia
 - [ ] M12 Skins: today's look as "Standard", and "Amber", like the computer screens of films from the 1970s and 80s; HTML mail in the skin's style, with a switch to see it as sent
 - [ ] M9 Android: mail checked every 15 minutes in the background, with Android notifications. Postponed by the owner: do not start it until they ask (section 8 says what it needs first)
