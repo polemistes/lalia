@@ -66,6 +66,9 @@ jobs:
       - name: Build the UI (type check included; the app shell embeds it)
         run: runuser -u builder -- sh -c 'cd app && pnpm install --frozen-lockfile && pnpm build'
 
+      - name: Skins
+        run: node scripts/check-skins.mjs
+
       - name: Formatting
         run: runuser -u builder -- cargo fmt --all --check
 

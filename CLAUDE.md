@@ -49,6 +49,7 @@ All checks that CI runs, in order:
 
 ```sh
 scripts/check-headers.sh                              # licence header in every source file
+node scripts/check-skins.mjs                          # every skin complete, and its text readable
 cargo fmt --all --check
 cargo clippy --all-targets --release -- -D warnings
 cargo deny check                                      # dependency licences and advisories

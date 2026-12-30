@@ -7,6 +7,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { ComposeWindow } from "./components/Compose";
 import { StoreProvider } from "./store";
+import "./skins.css";
 import "./styles.css";
 import { composeRequest, refuseStrayFiles } from "./windows";
 

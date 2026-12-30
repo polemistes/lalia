@@ -1,0 +1,93 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 Robert Emil Berge */
+
+/* The skins. A skin is a set of values and nothing more: styles.css says
+   where they are used, and has no colours of its own. The set is chosen by
+   data-skin on the root element (skins.ts); without it, it is Standard.
+   scripts/check-skins.mjs checks that every skin has every value and that
+   its text can be read. */
+
+/* Standard: light or dark, as the system is. */
+:root {
+  color-scheme: light dark;
+
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --text: #1d2129;
+  --muted: #6b7280;
+  --line: #e3e6eb;
+  --accent: #3a63d8;
+  --on-accent: #ffffff;
+  --accent-soft: #e6ecfc;
+  --select: #dbe4fb;
+  --unread: #e7e9ee;
+  --dot: #d92d20;
+  --danger: #b4372d;
+  --on-danger: #ffffff;
+  --ok: #2e8a5a;
+  --server: #3a7bd5;
+  --device: #2e8a5a;
+  --flag: #d9822b;
+  --file: #b4372d;
+  --warn: #fff6db;
+  --on-warn: #6b5200;
+  --notice: #2b2f38;
+  --on-notice: #ffffff;
+  /* On a tag's own colour, which the user has chosen. */
+  --on-tag: #ffffff;
+  /* Behind PDF pages, and mail shown as it was sent. */
+  --paper: #ffffff;
+
+  /* Titles of lists and dialogs. */
+  --head-bg: transparent;
+  --head-text: var(--text);
+  --head-link: var(--accent);
+  --head-weight: bold;
+  --head-case: none;
+
+  /* Lines: between the parts of the window, around controls, between rows,
+     and around dialogs. */
+  --rule: 1px;
+  --rule-line: var(--line);
+  --edge: 1px;
+  --hair: 1px;
+  --dialog-edge: 0px;
+
+  /* Corners: that of controls, and 1 or 0 for all the others. */
+  --radius: 6px;
+  --round: 1;
+
+  --shade: rgb(0 0 0 / 0.35);
+  --shadow-menu: 0 6px 24px rgb(0 0 0 / 0.15);
+  --shadow-popup: 0 6px 24px rgb(0 0 0 / 0.2);
+  --shadow-dialog: 0 20px 60px rgb(0 0 0 / 0.3);
+  --shadow-page: 0 1px 6px rgb(0 0 0 / 0.2);
+  --shadow-notice: 0 4px 16px rgb(0 0 0 / 0.25);
+  --shadow-drawer: 0 0 24px rgb(0 0 0 / 0.25);
+
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+  --font-head: var(--font);
+  --font-button: var(--font);
+  /* Plain text mail, and the text being written. */
+  --font-mail: ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-mono: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171c;
+    --panel: #1d2027;
+    --text: #e6e8ec;
+    --muted: #9aa1ad;
+    --line: #2e323b;
+    --accent: #7c9cff;
+    --accent-soft: #263152;
+    --select: #2b3858;
+    --unread: #2c3039;
+    --dot: #ff5c50;
+    --danger: #f07167;
+    --ok: #5fc48f;
+    --server: #7aa9f0;
+    --device: #5fc48f;
+  }
+}
