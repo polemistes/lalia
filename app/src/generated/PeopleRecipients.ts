@@ -14,6 +14,7 @@ text: string,
  */
 addresses: string, 
 /**
- * Contacts in the selection that have no address.
+ * People in the selection nothing can be sent to: contacts without an
+ * address, and what was collected from broken mail.
  */
 without_address: number, };
