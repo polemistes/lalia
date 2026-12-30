@@ -6,8 +6,7 @@
 //   - styles.css has no colours of its own: they all come from the skin;
 //   - every value styles.css uses is in Standard, and every skin has them all;
 //   - text can be read on what is behind it, in every skin (contrast as in
-//     WCAG 2: 4.5 to 1 for text, 3 to 1 for signs), but for what is listed
-//     under KNOWN.
+//     WCAG 2: 4.5 to 1 for text, 3 to 1 for signs).
 //
 //   node scripts/check-skins.mjs [-v]
 
@@ -59,8 +58,8 @@ const contrast = (a, b) => {
 const PAIRS = [
   ["--text", ["--bg", "--panel", "--accent-soft", "--select", "--unread"], 4.5],
   ["--muted", ["--bg", "--panel", "--accent-soft", "--select", "--unread"], 4.5],
-  ["--accent", ["--bg", "--panel"], 4.5],
-  ["--danger", ["--bg", "--panel"], 4.5],
+  ["--accent", ["--bg", "--panel", "--accent-soft", "--select", "--unread"], 4.5],
+  ["--danger", ["--bg", "--panel", "--accent-soft", "--select"], 4.5],
   ["--file", ["--bg"], 4.5],
   ["--on-accent", ["--accent"], 4.5],
   ["--on-danger", ["--danger"], 4.5],
@@ -73,24 +72,8 @@ const PAIRS = [
   ["--server", ["--bg", "--panel"], 3],
   ["--device", ["--bg", "--panel"], 3],
 ];
-/**
- * Where Standard, which is older than this check, falls short: kept as it
- * is, but not to get worse. No other skin has exceptions.
- */
-const KNOWN = {
-  "standard: --muted on --accent-soft": 4.09,
-  "standard: --muted on --select": 3.8,
-  "standard: --muted on --unread": 3.98,
-  "standard: --flag on --panel": 2.93,
-  "standard: --flag on --unread": 2.41,
-  "standard: --flag on --select": 2.3,
-  "standard, dark: --muted on --select": 4.46,
-  "standard, dark: --file on --bg": 3.01,
-  "standard, dark: --on-accent on --accent": 2.61,
-  "standard, dark: --on-danger on --danger": 2.89,
-};
 for (const [name, set] of Object.entries(sets))
-  for (const [on, behind, usual] of PAIRS)
+  for (const [on, behind, least] of PAIRS)
     for (const under of behind) {
       // Titles without a colour behind them are on the window's.
       const b = colour(set, set[under] === "transparent" ? "--bg" : under);
@@ -100,7 +83,6 @@ for (const [name, set] of Object.entries(sets))
         continue;
       }
       const c = Number(contrast(a, b).toFixed(2));
-      const least = KNOWN[`${name}: ${on} on ${under}`] ?? usual;
       if (verbose) console.log(`${name}: ${on} on ${under}: ${c}`);
       if (c < least) problems.push(`${name}: ${on} on ${under} has a contrast of ${c}, less than ${least}`);
     }
