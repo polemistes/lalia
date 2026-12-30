@@ -427,6 +427,33 @@ Check: core and command-line tests for names, saving one and all, replacing, for
 
 Not part of this: drafts that are kept, address books on a server (CardDAV), pictures of people, and one mail to each of many people with their names filled in.
 
+**M12. Skins, and HTML mail in the skin's style.** The owner's wish: a choice of looks, and beside today's one like the computer screens of films from the 1970s and 80s. To be built after M11. More skins may follow, so a skin is a set of values, not a second stylesheet.
+
+1. *One stylesheet, many skins.* First without any change to be seen.
+   - Everything a skin decides becomes a variable in `styles.css`: the colours that are still written out (about 20), the thickness of lines, corners, shadows, and the fonts for text, headings and mail. `data-skin` on the root element chooses the set.
+   - "Standard" is today's look, and follows the system's light or dark mode as before. It stays the default.
+   - A check fails when a colour is written outside the sets of variables. The colours the user can give boxes and tags are not part of a skin and stay as they are.
+2. *Choosing.* Settings gets "Skin", which shows at once and is taken back by Cancel, and "HTML mail opens" (as the skin does it, in the skin's style, as sent). Both are kept in the settings under `ui`, as the pane sizes are, and can be set with `lalia settings set --skin NAME --html-mail skin|restyled|as-sent`. They count in every window, also those for writing that are open, and on the phone. The skin is known before the first paint, so that no white window flashes up.
+3. *The skin "Amber".*
+   - Black background, amber text, orange lines, red for what is unread or wrong. Thick lines between the parts of the window, square corners, no soft shadows, headings as filled orange bars.
+   - VT323 for headings and buttons, where the letters may be clunky; Chakra Petch for lists, fields and mail. Jura stands in for letters Chakra Petch does not have: Greek with the ancient accents, and Cyrillic. Fixed-width text is in Share Tech Mono.
+   - The fonts come with the program (`app/src/fonts/`), each with its licence beside it (SIL Open Font License 1.1, which allows this; `cargo deny` does not see fonts). Nothing is fetched from the network. The packages carry these licences too.
+   - Settings has "Scanlines and glow" for this skin, off at first.
+   - File dialogs and title bars are drawn by the system and stay as they are.
+4. *Plain text mail* uses the skin's mail font. Where that is not a fixed-width font, the reader has a "Fixed width" button, for tables and drawings made of spaces. In Standard, plain text stays in fixed width.
+5. *HTML mail in the skin's style.* The reader gets a switch, "Skin" or "As sent". It is for the message shown; the next one opens as Settings says. In Amber mail opens in the skin's style, in Standard as sent. The switch is there in Standard too: with the system in dark mode, HTML mail is no longer a white rectangle.
+   - The core makes the restyled HTML, from the mail as sanitized: `read_message` is asked for one or the other, and `lalia show ID --json --restyled` prints it. Colours, backgrounds, fonts, font sizes, borders and shadows are taken out of `style`, with `bgcolor` and what `<font>` says. Widths, alignment, spacing, bold, italic, lists, tables, links and pictures stay. The UI adds the skin's own style sheet to the frame, with the fonts as data, which the frame's content security policy already allows. No rule of the sanitizer or the policy is loosened.
+   - Text the sender has hidden must not come to light when its style goes: `display:none`, `visibility:hidden`, no height, no opacity, letters under 3 px, or the colour of the background behind it. It is left out. The sanitizer sees one attribute at a time, so this is a walk over the tree, with `html5ever`, which `ammonia` already brings.
+   - Pictures keep their colours. What is lost is known, and the reason for the switch: colours that mean something, buttons (they become links), and dark logos without a background of their own.
+   - Only what is shown changes. The stored mail, replies, forwards and saved files are the same with every skin.
+6. *Checks.*
+   - **Core and command line:** made-up mail with every kind of style named above, each way of hiding text, white text on a dark background (which must stay), nested tables, and `!important` in the sender's style. Nothing the sanitizer takes away comes back, and remote pictures stay blocked. The settings, with an unknown skin falling back to Standard.
+   - **Looks:** text against its background has a contrast of at least 4.5 to 1 in every skin, worked out from the variables. Playwright takes pictures of the main window, the window for writing, the address book, a dialog and the phone at 360 px in each skin; they are looked at in the session, and no text may be cut off in the rows, which have a fixed height.
+   - **Playwright:** choosing a skin, Cancel, the choice after a new start and in an open window for writing; the switch in the reader and what the next message does; "Fixed width"; letters with æøå, Greek and Cyrillic in the fonts meant for them. The present tests pass without change in Standard.
+   - **The app itself:** the smoke test starts with Amber chosen and finds the fonts loaded, since the Playwright tests run in Chromium and the app on Linux and macOS in WebKit. The Arch package is built and smoke-tested, and the **build** workflow run once at the end. README brought up to date.
+
+Not part of this: a square cursor (WebKitGTK 2.54 has no setting for one, and the owner let it go), skins made by users, and a tint laid over HTML mail (tried in a mock-up; restyling was better).
+
 **M9. Android: mail checked in the background.** Postponed by the owner: not to be started until they ask. It needs two things from them first (below).
 
 With Lalia closed on the phone, mail is checked about every 15 minutes, the shortest time Android allows for work that repeats, and new mail is announced with an Android notification. The owner chose this over a service that holds IDLE connections in the background, and over push through a server of our own, which would have to hold mail passwords. While the app is open on screen it gets new mail at once, as on the desktop (section 4, Watching the servers).
@@ -482,4 +509,5 @@ Checklist:
 - [x] M10 Attachments and writing: many files at once, saving under their own names and all together, a window for each message being written, file dialogs that belong to their window
 - [x] Libraries from the system (the owner's wish): the Arch package uses the system's SQLite, Linux trusts only the system's certificate authorities, and Tauri's unused GStreamer plugin is out of the deb and rpm (M4)
 - [ ] M11 The address book and writing to people: write to, copy and drag one person, a selection or a group; recipient fields that search both books; the same menu on every address; mail links open in Lalia
+- [ ] M12 Skins: today's look as "Standard", and "Amber", like the computer screens of films from the 1970s and 80s; HTML mail in the skin's style, with a switch to see it as sent
 - [ ] M9 Android: mail checked every 15 minutes in the background, with Android notifications. Postponed by the owner: do not start it until they ask (section 8 says what it needs first)
