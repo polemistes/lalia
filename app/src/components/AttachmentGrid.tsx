@@ -11,7 +11,7 @@ import { useStore, type ViewerItem } from "../store";
 import { formatSize, plural, shortDate } from "../util";
 
 const TILE_W = 168;
-const TILE_H = 196;
+const TILE_H = 204;
 
 function extension(name: string, mime: string): string {
   const m = /\.([a-z0-9]{1,5})$/i.exec(name);

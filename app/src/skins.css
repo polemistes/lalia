@@ -38,12 +38,27 @@
   /* Behind PDF pages, and mail shown as it was sent. */
   --paper: #ffffff;
 
+  /* The same for scrollbars and checkboxes; auto is the system's own. */
+  --scrollbar: auto;
+  --check: auto;
+
+  /* Drop-down menus: the system's, or with an arrow of the skin's. */
+  --menu: auto;
+  --menu-arrow: none;
+  --menu-room: 0px;
+
   /* Titles of lists and dialogs. */
   --head-bg: transparent;
   --head-text: var(--text);
   --head-link: var(--accent);
   --head-weight: bold;
   --head-case: none;
+  --head-below: 4px;
+  /* Of the sections in the sidebar. */
+  --fold-weight: 700;
+  --fold-size: 11px;
+  /* Whether a font without bold letters gets them made up. */
+  --synthesis: weight style;
 
   /* Lines: between the parts of the window, around controls, between rows,
      and around dialogs. */
@@ -56,6 +71,10 @@
   /* Corners: that of controls, and 1 or 0 for all the others. */
   --radius: 6px;
   --round: 1;
+
+  /* Over everything, and around letters, where the user wants effects. */
+  --scanlines: none;
+  --glow: none;
 
   --shade: rgb(0 0 0 / 0.35);
   --shadow-menu: 0 6px 24px rgb(0 0 0 / 0.15);
@@ -90,4 +109,125 @@
     --server: #7aa9f0;
     --device: #5fc48f;
   }
+}
+
+/* Amber: a computer screen of the 1970s and 80s, as films have them. Black,
+   with amber letters, thick orange lines, square corners, and red for what
+   is unread or wrong. */
+:root[data-skin="amber"] {
+  color-scheme: dark;
+
+  --bg: #0a0705;
+  --panel: #0a0705;
+  --text: #ffb347;
+  --muted: #c98a3c;
+  --line: #7d3c12;
+  --accent: #ff8a2a;
+  --on-accent: #0a0705;
+  --accent-soft: #2a1407;
+  --select: #4a210a;
+  --unread: #1d1007;
+  --dot: #ff4a2a;
+  --danger: #ff5f3f;
+  --on-danger: #0a0705;
+  --ok: #e3c22f;
+  --server: #ffd24a;
+  --device: #ff8a2a;
+  --flag: #ffe27a;
+  --file: #ff5f3f;
+  --warn: #4a210a;
+  --on-warn: #ffd08a;
+  --notice: #ffb347;
+  --on-notice: #0a0705;
+  --on-tag: #ffffff;
+  --paper: #ffffff;
+  --scrollbar: #b4551a #1d1007;
+  --check: #ff8a2a;
+  --menu: none;
+  --menu-arrow: conic-gradient(from 315deg at 50% 100%, #ff8a2a 90deg, transparent 90deg);
+  --menu-room: 24px;
+
+  --head-bg: #e8641b;
+  --head-text: #0a0705;
+  --head-link: #0a0705;
+  --head-weight: 400;
+  --head-case: uppercase;
+  --head-below: 6px;
+  --fold-weight: 400;
+  --fold-size: 13px;
+  --synthesis: none;
+
+  --rule: 3px;
+  --rule-line: #e8641b;
+  --edge: 2px;
+  --hair: 1px;
+  --dialog-edge: 3px;
+  --radius: 0px;
+  --round: 0;
+
+  --scanlines: repeating-linear-gradient(rgb(0 0 0 / 0) 0 2px, rgb(0 0 0 / 0.28) 2px 3px);
+  --glow: 0 0 5px rgb(255 140 40 / 0.55);
+
+  --shade: rgb(0 0 0 / 0.65);
+  --shadow-menu: none;
+  --shadow-popup: none;
+  --shadow-dialog: none;
+  --shadow-page: none;
+  --shadow-notice: 0 0 0 3px #0a0705;
+  --shadow-drawer: 3px 0 0 #e8641b;
+
+  --font: "Chakra Petch", "Jura", system-ui, sans-serif;
+  --font-head: "VT323", "Chakra Petch", "Jura", monospace;
+  --font-button: "VT323", "Chakra Petch", "Jura", monospace;
+  --font-mail: "Chakra Petch", "Jura", system-ui, sans-serif;
+  --font-mono: "Share Tech Mono", "Jura", ui-monospace, monospace;
+}
+
+/* The fonts of the skins, each with its licence beside it. They are loaded
+   when a skin uses them. */
+@font-face {
+  font-family: "Chakra Petch";
+  src: url("./fonts/chakra-petch/regular.woff2") format("woff2");
+  font-weight: 400;
+}
+@font-face {
+  font-family: "Chakra Petch";
+  src: url("./fonts/chakra-petch/italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+}
+@font-face {
+  font-family: "Chakra Petch";
+  src: url("./fonts/chakra-petch/semibold.woff2") format("woff2");
+  font-weight: 600 900;
+}
+@font-face {
+  font-family: "Chakra Petch";
+  src: url("./fonts/chakra-petch/semibold-italic.woff2") format("woff2");
+  font-weight: 600 900;
+  font-style: italic;
+}
+/* For Greek and Cyrillic, which the others do not have. It is a light font:
+   its weight 600 is like 400 of the others. */
+@font-face {
+  font-family: "Jura";
+  src: url("./fonts/jura/semibold.woff2") format("woff2");
+  font-weight: 400;
+  size-adjust: 108%;
+}
+@font-face {
+  font-family: "Jura";
+  src: url("./fonts/jura/bold.woff2") format("woff2");
+  font-weight: 600 900;
+  size-adjust: 108%;
+}
+@font-face {
+  font-family: "Share Tech Mono";
+  src: url("./fonts/share-tech-mono/regular.ttf") format("truetype");
+}
+/* Its letters are small for their size. */
+@font-face {
+  font-family: "VT323";
+  src: url("./fonts/vt323/regular.woff2") format("woff2");
+  size-adjust: 128%;
 }

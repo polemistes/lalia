@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Emil Berge
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ask } from "../api";
 import type { DuplicateReport } from "../generated/DuplicateReport";
 import type { PendingOp } from "../generated/PendingOp";
+import type { HtmlMail } from "../generated/HtmlMail";
 import type { Settings } from "../generated/Settings";
+import type { Skin } from "../generated/Skin";
+import { SKINS, wear } from "../skins";
 import { useStore } from "../store";
 import { formatSize, plural, shortDate } from "../util";
-import { mailProgram } from "../windows";
+import { announceSkin, mailProgram } from "../windows";
 import { AsyncButton, Field, Modal } from "./common";
 
 /** Duplicates at three levels, and moving the extra copies to the trash (workflow 8). */
@@ -135,7 +138,23 @@ export function DuplicatesDialog() {
   );
 }
 
-/** Settings: trash, own addresses, remote content. */
+/** The licences of the fonts that come with the skins, which must be there to read. */
+function FontLicences() {
+  const [texts, setTexts] = useState<[string, string][] | null>(null);
+  return (
+    <details className="licences" onToggle={(e) => e.currentTarget.open && !texts && void import("../licences").then((m) => setTexts(m.FONT_LICENCES))}>
+      <summary>Fonts of the skins, and their licences</summary>
+      {texts?.map(([name, text]) => (
+        <details key={name}>
+          <summary>{name}</summary>
+          <pre>{text}</pre>
+        </details>
+      ))}
+    </details>
+  );
+}
+
+/** Settings: the skin, trash, own addresses, remote content. */
 export function SettingsDialog() {
   const s = useStore();
   const [form, setForm] = useState<Settings | null>(s.settings);
@@ -144,6 +163,20 @@ export function SettingsDialog() {
   const [links, setLinks] = useState<boolean | null>(null);
   const { attempt } = s;
   useEffect(() => void attempt(async () => setLinks(await mailProgram())), [attempt]);
+  // A skin shows as it is chosen. When the dialog closes, the one that is
+  // saved comes back: the same one, if that was what "Save" did.
+  const saved = useRef(s.settings);
+  saved.current = s.settings;
+  const [skin, effects] = [form?.skin, form?.screen_effects];
+  useEffect(() => {
+    if (skin !== undefined && effects !== undefined) wear({ skin, screen_effects: effects });
+  }, [skin, effects]);
+  useEffect(
+    () => () => {
+      if (saved.current) wear(saved.current);
+    },
+    [],
+  );
   if (!form) return null;
   const lines = (v: string) =>
     v
@@ -164,6 +197,7 @@ export function SettingsDialog() {
             onClick={async () => {
               const ok = await s.attempt(() => ask({ cmd: "save_settings", args: form }, "done"));
               if (ok) {
+                void announceSkin();
                 await s.reloadMeta();
                 s.close();
               }
@@ -174,6 +208,31 @@ export function SettingsDialog() {
         </>
       }
     >
+      <div className="cols">
+        <Field label="Skin">
+          <select value={form.skin} onChange={(e) => setForm({ ...form, skin: e.target.value as Skin })} aria-label="Skin">
+            {Object.entries(SKINS).map(([id, k]) => (
+              <option key={id} value={id}>
+                {k.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="HTML mail opens">
+          <select value={form.html_mail} onChange={(e) => setForm({ ...form, html_mail: e.target.value as HtmlMail })} aria-label="HTML mail opens">
+            <option value="skin">As the skin does it</option>
+            <option value="restyled">In the skin's style</option>
+            <option value="as_sent">As it was sent</option>
+          </select>
+        </Field>
+      </div>
+      {SKINS[form.skin].effects && (
+        <label className="check">
+          <input type="checkbox" checked={form.screen_effects} onChange={(e) => setForm({ ...form, screen_effects: e.target.checked })} />
+          Scanlines and glow
+        </label>
+      )}
+      <FontLicences />
       <Field label="Days mail stays in the trash" hint="Emptying the trash removes only mail older than this.">
         <input type="number" min={0} max={3650} value={form.trash_retention_days} onChange={(e) => setForm({ ...form, trash_retention_days: Number(e.target.value) })} aria-label="Trash days" />
       </Field>

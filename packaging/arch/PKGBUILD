@@ -20,7 +20,7 @@ pkgrel=1
 pkgdesc="Mail client for organizing, sorting and filtering mail, with a good address book"
 arch=('x86_64' 'aarch64')
 url="https://github.com/polemistes/lalia"
-license=('GPL-3.0-or-later')
+license=('GPL-3.0-or-later' 'OFL-1.1') # OFL-1.1: the fonts of the skins
 depends=('webkit2gtk-4.1' 'gtk3' 'glib2' 'libsoup3' 'cairo' 'gdk-pixbuf2' 'dbus' 'gcc-libs' 'glibc'
          'wayland' 'sqlite>=3.45.3' 'ca-certificates' 'hicolor-icon-theme' 'xdg-utils' 'xdg-desktop-portal')
 makedepends=('cargo' 'git' 'nodejs' 'pnpm')
@@ -107,4 +107,8 @@ package() {
   install -Dm644 $icons/icon.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/lalia-app.svg"
 
   install -Dm644 README.md "$pkgdir/usr/share/doc/lalia/README.md"
+  local f
+  for f in app/src/fonts/*/OFL.txt; do
+    install -Dm644 "$f" "$pkgdir/usr/share/licenses/lalia/OFL-$(basename "$(dirname "$f")").txt"
+  done
 }

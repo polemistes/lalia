@@ -8,6 +8,7 @@ An email client built for organizing, sorting and filtering large amounts of mai
 - "Show only": narrow anything to a place, accounts, people or tags
 - Mail on the server and mail kept on your device, searchable together
 - New mail when it arrives, and what you read here marked as read on the server at once, so your phone does not announce it again
+- Two skins, one like the amber computer screens of old films, and HTML mail in the skin's style or as it was sent
 - An address book to write from: write to, copy or drag one person, several or a group, with everyone found in your mail at hand
 - Views that combine a search, grouping, sorting and layout
 - An attachment browser with thumbnails and a viewer

@@ -21,6 +21,7 @@ import type { UnknownKeyword } from "./generated/UnknownKeyword";
 import type { View } from "./generated/View";
 import type { At } from "./components/Popup";
 import { copyText } from "./people";
+import { wearSaved } from "./skins";
 import { plural, q } from "./util";
 import { announcePeople, onPeople, openComposeWindow, type ComposeRequest } from "./windows";
 
@@ -295,6 +296,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     void announcePeople();
   }, []);
   useEffect(() => onPeople(() => setPeopleVersion((v) => v + 1)), []);
+
+  // The skin, when the settings have loaded and when it is changed there.
+  const skin = settings?.skin;
+  const effects = settings?.screen_effects;
+  useEffect(() => {
+    if (skin !== undefined && effects !== undefined) wearSaved({ skin, screen_effects: effects });
+  }, [skin, effects]);
 
   const reloadMeta = useCallback(async () => {
     window.clearTimeout(later.current);

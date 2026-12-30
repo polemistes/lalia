@@ -26,6 +26,7 @@ export const isMobile = /Android|iPhone|iPad/.test(navigator.userAgent);
 const MARK = "#compose=";
 const SENT = "mail-sent";
 const PEOPLE = "people-changed";
+const SKIN = "skin-changed";
 
 /** Open a window to write in. False when there are no windows to open. */
 export async function openComposeWindow(request: ComposeRequest): Promise<boolean> {
@@ -78,6 +79,10 @@ export const onSent = (then: (recipients: number) => void) => onAnnounced<{ reci
 /** The address books were changed in this window: the others show them again. */
 export const announcePeople = () => announce(PEOPLE, {});
 export const onPeople = (then: () => void) => onAnnounced(PEOPLE, then);
+
+/** Another skin was chosen: the other windows put it on too. */
+export const announceSkin = () => announce(SKIN, {});
+export const onSkin = (then: () => void) => onAnnounced(SKIN, then);
 
 export async function closeThisWindow(): Promise<void> {
   if (inTauri) {

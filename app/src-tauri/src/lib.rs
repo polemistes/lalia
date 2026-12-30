@@ -90,6 +90,7 @@ fn app_window<'a, M: Manager<tauri::Wry>>(
     address: &str,
 ) -> WebviewWindowBuilder<'a, tauri::Wry, M> {
     let window = WebviewWindowBuilder::new(manager, label, WebviewUrl::App(address.into()));
+    let window = in_skin(window, manager);
     // Tauri's handler for dropped files takes every drag on these systems,
     // also those within the app (people dragged to a message). Without it
     // the page gets them all, and reads dropped files itself.
@@ -120,6 +121,36 @@ fn app_window<'a, M: Manager<tauri::Wry>>(
             || url.host_str() == Some("localhost")
             || url.host_str() == Some("127.0.0.1")
     })
+}
+
+/// The skin from the first moment: the colour of the window before the page
+/// is there, and for the page what it would remember from the last time
+/// (`app/public/skin.js`).
+fn in_skin<'a, M: Manager<tauri::Wry>>(
+    window: WebviewWindowBuilder<'a, tauri::Wry, M>,
+    manager: &M,
+) -> WebviewWindowBuilder<'a, tauri::Wry, M> {
+    let Some(settings) = manager
+        .try_state::<AppState>()
+        .and_then(|s| s.core.settings().ok())
+    else {
+        return window;
+    };
+    let window = window.initialization_script(remember_skin(&settings));
+    match settings.skin.background() {
+        Some((r, g, b)) => window.background_color(tauri::window::Color(r, g, b, 255)),
+        None => window,
+    }
+}
+
+fn remember_skin(settings: &lalia_core::settings::Settings) -> String {
+    let worn = serde_json::json!({
+        "skin": settings.skin,
+        "screen_effects": settings.screen_effects,
+    });
+    // The text of a JSON string is a JavaScript one too.
+    let worn = serde_json::Value::from(worn.to_string());
+    format!(r#"try {{ localStorage.setItem("skin", {worn}) }} catch {{}}"#)
 }
 
 /// The main window. The script is that of a self-check.
@@ -365,6 +396,26 @@ mod tests {
         assert_eq!(
             super::plain_markup("<b>Sale</b> & more"),
             "&lt;b&gt;Sale&lt;/b&gt; &amp; more"
+        );
+    }
+
+    /// The window has the colour of the skin before the page is there, and
+    /// the page is told the skin.
+    #[test]
+    fn windows_open_in_the_skin() {
+        use lalia_core::settings::{Settings, Skin};
+        let css = include_str!("../../src/skins.css");
+        let amber = css.split_once(r#"[data-skin="amber"]"#).expect("Amber").1;
+        let bg = amber.split_once("--bg: ").expect("its background").1;
+        let (r, g, b) = Skin::Amber.background().expect("a colour");
+        assert_eq!(&bg[..8], format!("#{r:02x}{g:02x}{b:02x};"));
+        let s = Settings {
+            skin: Skin::Amber,
+            ..Default::default()
+        };
+        assert_eq!(
+            super::remember_skin(&s),
+            r#"try { localStorage.setItem("skin", "{\"screen_effects\":false,\"skin\":\"amber\"}") } catch {}"#
         );
     }
 

@@ -62,6 +62,8 @@ in_app() {
 
 "$cli" dev gen-mbox --count 50 --seed 3 --large-every 0 --out "$work/m.mbox" > /dev/null
 imported=$("$cli" --data-dir "$work/data" import "$work/m.mbox" | python3 -c 'import json, sys; print(json.load(sys.stdin)["imported"])')
+# In the skin that brings its own fonts, which this web view must take.
+"$cli" --data-dir "$work/data" settings set --skin amber > /dev/null
 if [ "$imported" = 1 ]; then want="1 message"; else want="$imported messages"; fi
 
 adb install -r "$apk" > /dev/null
@@ -131,6 +133,10 @@ if r.get("opened") is not True:
     problems.append("no message opened")
 if r.get("watch") is not True:
     problems.append("the watch over the servers did not answer")
+if r.get("skin") != "amber":
+    problems.append(f"the skin is {r.get('skin')!r}")
+if not all(f in r.get("fonts", "") for f in ("Chakra Petch", "VT323")):
+    problems.append(f"fonts of the skin are missing, loaded: {r.get('fonts')!r}")
 if r.get("links") != 1:
     problems.append("the mail link opened no message to write")
 if r.get("keyring") is not True:

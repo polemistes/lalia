@@ -57,6 +57,8 @@ if (cli) {
     `From - Sat Dec  5 10:00:00 2026\nFrom: Anna <anna@example.org>\nTo: me@example.org\nSubject: With a link\nMessage-ID: <link@example.org>\nDate: ${new Date().toUTCString()}\nMIME-Version: 1.0\nContent-Type: text/html; charset=utf-8\n\n<p style="margin:0;font-size:30px"><a href="mailto:Bo%20%3Cbo@example.net%3E?subject=From%20a%20link">write to Bo about this</a></p>\n\n`,
   );
   for (const f of ["m.mbox", "link.mbox"]) expected += JSON.parse(run(["--data-dir", data, "import", join(dir, f)])).imported;
+  // In the skin that brings its own fonts, which this web view must take.
+  run(["--data-dir", data, "settings", "set", "--skin", "amber"]);
 }
 
 const port = await freePort();
@@ -130,6 +132,18 @@ try {
   });
   const shown = await wd("GET", `/session/${session}/element/${inbox}/displayed`);
   if (!shown || !label.includes("Inbox")) throw new Error("no Inbox in the sidebar");
+
+  if (cli) {
+    const worn = await until("the skin and its fonts", async () => {
+      const [skin, behind, fonts] = await wd("POST", `/session/${session}/execute/sync`, {
+        script: `return [document.documentElement.dataset.skin, getComputedStyle(document.documentElement).backgroundColor,
+          [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.replaceAll('"', ""))]`,
+        args: [],
+      });
+      return ["Chakra Petch", "VT323"].every((f) => fonts.includes(f)) && [skin, behind];
+    });
+    if (worn.join(" ") !== "amber rgb(10, 7, 5)") throw new Error(`the skin is ${worn}`);
+  }
 
   await wd("POST", `/session/${session}/element/${await find(".sidebar [data-view=all]")}/click`, {});
   const want = `${expected} message${expected === 1 ? "" : "s"}`;
@@ -209,6 +223,11 @@ try {
       return got.join(" ");
     };
     await run("[...document.querySelectorAll('[data-testid=message-list] .msg')].find((m) => m.textContent.includes('With a link')).click()");
+    // The mail is in the skin's style, with its font inside the frame.
+    await until("the mail in the skin's style", () =>
+      run(`const f = document.querySelector("[data-testid=reader] iframe.restyled");
+        return f !== null && /font-family:"Chakra Petch";src:url\\(data:[^)]{20000}/.test(f.srcdoc) && !f.srcdoc.includes("margin:0;font-size:30px")`),
+    );
     const at = await until("the message with a link", () =>
       run(`
         const h = document.querySelector("[data-testid=reader] h1");

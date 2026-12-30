@@ -14,6 +14,7 @@ import { EVERYTHING, useStore, type BulkKind } from "../store";
 import { formatSize, idsQuery, longDate, plural, type Layout } from "../util";
 import { AsyncButton, Icon, LocationBadge, locationOf } from "./common";
 import { MailAddress } from "./PeopleMenu";
+import { mailStyle, useSkin } from "../skins";
 import { TagMenu } from "./tags";
 
 function addrs(list: HeaderAddress[], message: number) {
@@ -25,13 +26,16 @@ function addrs(list: HeaderAddress[], message: number) {
   ));
 }
 
+/** What a mail looks like that says nothing about it itself. */
+const AS_SENT = "body{font:14px/1.5 system-ui,sans-serif;margin:12px;color:#222;background:#fff;overflow-wrap:anywhere}img{max-width:100%;height:auto}";
+
 /** The HTML for the sandboxed frame: the cleaned mail plus a strict policy. */
-export function frameDoc(html: string, remote: boolean): string {
+export function frameDoc(html: string, remote: boolean, style = AS_SENT): string {
   const assetOrigin = inTauri ? "lalia: http://lalia.localhost" : window.location.origin;
   const img = `img-src ${assetOrigin} data:${remote ? " https: http:" : ""}`;
   const csp = `default-src 'none'; ${img}; style-src 'unsafe-inline'${remote ? " https: http:" : ""}; font-src data:`;
   const body = html.replace(/lalia-att:(\d+)/g, (_, id: string) => attachmentUrl(Number(id)));
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>body{font:14px/1.5 system-ui,sans-serif;margin:12px;color:#222;background:#fff;overflow-wrap:anywhere}img{max-width:100%;height:auto}</style></head><body>${body}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>${style}</style></head><body>${body}</body></html>`;
 }
 
 const SOURCE_TITLE: Record<PlacementSource, string> = {
@@ -46,6 +50,11 @@ export function Reader({ layout }: { layout: Layout }) {
   const { current, open } = s;
   const [msg, setMsg] = useState<MessageDetail | null>(null);
   const [allowRemote, setAllowRemote] = useState(false);
+  // How this message is shown, where the user has chosen: HTML in the
+  // skin's style or as it was sent, and plain text in fixed width.
+  const [restyled, setRestyled] = useState<boolean | null>(null);
+  const [fixedWidth, setFixedWidth] = useState(false);
+  const skin = useSkin();
   const [error, setError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
 
@@ -53,7 +62,11 @@ export function Reader({ layout }: { layout: Layout }) {
   // again after a change does not, so that "Mark unread" holds.
   const opened = useRef<number | null>(null);
 
-  useEffect(() => setAllowRemote(false), [current]);
+  useEffect(() => {
+    setAllowRemote(false);
+    setRestyled(null);
+    setFixedWidth(false);
+  }, [current]);
   useEffect(() => {
     let live = true;
     if (current === null) {
@@ -61,7 +74,7 @@ export function Reader({ layout }: { layout: Layout }) {
       opened.current = null;
       return;
     }
-    ask({ cmd: "read_message", args: { id: current, allow_remote: allowRemote } }, "message")
+    ask({ cmd: "read_message", args: { id: current, allow_remote: allowRemote, restyled: restyled ?? undefined } }, "message")
       .then(async (m) => {
         if (!live) return;
         setMsg(m);
@@ -82,9 +95,26 @@ export function Reader({ layout }: { layout: Layout }) {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [current, allowRemote, reload, s.version]);
+  }, [current, allowRemote, restyled, reload, s.version, s.settings?.skin, s.settings?.html_mail]);
 
-  const doc = useMemo(() => (msg?.html ? frameDoc(msg.html, msg.remote_allowed || allowRemote) : null), [msg, allowRemote]);
+  // The style for mail in the skin's style. It has the skin's fonts in it,
+  // which are loaded the first time.
+  const [style, setStyle] = useState<string | null>(null);
+  const inSkin = msg?.restyled ? msg.html : null;
+  useEffect(() => {
+    if (!inSkin) return;
+    let live = true;
+    void mailStyle(inSkin).then((css) => live && setStyle(css));
+    return () => {
+      live = false;
+    };
+  }, [inSkin, skin.look]);
+  const doc = useMemo(() => {
+    if (!msg?.html) return null;
+    const remote = msg.remote_allowed || allowRemote;
+    if (!msg.restyled) return frameDoc(msg.html, remote);
+    return style === null ? "" : frameDoc(msg.html, remote, style);
+  }, [msg, allowRemote, style]);
 
   if (current === null) return <section className="reader empty-reader">Select a message to read it.</section>;
   if (error) return <section className="reader error">{error}</section>;
@@ -143,6 +173,23 @@ export function Reader({ layout }: { layout: Layout }) {
         <AsyncButton onClick={trash} title="Move to the trash (Delete)">
           {msg.trashed ? "Restore" : "Trash"}
         </AsyncButton>
+        {msg.html ? (
+          <div className="look" role="radiogroup" aria-label="Show HTML">
+            <button role="radio" aria-checked={msg.restyled} className={msg.restyled ? "active" : ""} onClick={() => setRestyled(true)} title="Without the sender's colours and fonts">
+              Skin
+            </button>
+            <button role="radio" aria-checked={!msg.restyled} className={msg.restyled ? "" : "active"} onClick={() => setRestyled(false)} title="With the sender's own colours and fonts">
+              As sent
+            </button>
+          </div>
+        ) : (
+          msg.available &&
+          !skin.info.fixedWidth && (
+            <button aria-pressed={fixedWidth} className={fixedWidth ? "active" : ""} onClick={() => setFixedWidth(!fixedWidth)} title="For tables and drawings made of spaces">
+              Fixed width
+            </button>
+          )
+        )}
       </div>
 
       <header className="reader-head">
@@ -326,10 +373,10 @@ export function Reader({ layout }: { layout: Layout }) {
       <div className="reader-body">
         {!msg.available ? (
           <p className="muted">The body of this message has not been downloaded yet. Check mail to get it.</p>
-        ) : doc ? (
-          <iframe title="Message body" className="mail-frame" sandbox="allow-popups allow-popups-to-escape-sandbox" srcDoc={doc} />
+        ) : doc !== null ? (
+          <iframe title="Message body" className={`mail-frame ${msg.restyled ? "restyled" : ""}`} sandbox="allow-popups allow-popups-to-escape-sandbox" srcDoc={doc} />
         ) : (
-          <pre className="mail-text">{msg.text}</pre>
+          <pre className={`mail-text ${fixedWidth ? "fixed" : ""}`}>{msg.text}</pre>
         )}
       </div>
 

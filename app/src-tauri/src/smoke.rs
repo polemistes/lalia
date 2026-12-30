@@ -128,6 +128,11 @@ const SCRIPT: &str = r#"
       });
       report.stage = "reader";
     }
+    // The skin, and the fonts it has loaded.
+    await document.fonts.ready;
+    report.skin = document.documentElement.dataset.skin;
+    report.fonts = [...new Set([...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family.replaceAll('"', "")))].sort().join(", ");
+    report.stage = "skin";
     // The watch over the servers is started by the first who asks for its
     // news, in the app's own runtime, and answers at once where the news
     // begins. No account, so no server is asked anything.

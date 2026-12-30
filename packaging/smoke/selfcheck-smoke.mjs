@@ -46,6 +46,8 @@ try {
   };
   run(["dev", "gen-mbox", "--count", "50", "--seed", "3", "--large-every", "0", "--out", join(dir, "m.mbox")]);
   const expected = JSON.parse(run(["--data-dir", data, "import", join(dir, "m.mbox")])).imported;
+  // In the skin that brings its own fonts, which this web view must take.
+  run(["--data-dir", data, "settings", "set", "--skin", "amber"]);
   const want = `${expected} message${expected === 1 ? "" : "s"}`;
 
   const env = { ...process.env, LALIA_DATA_DIR: data, LALIA_SMOKE_REPORT: reportFile, LALIA_SMOKE_EXPECT: want, LALIA_SMOKE_LINKS: "2" };
@@ -81,6 +83,8 @@ try {
   if (report.status !== want) throw new Error(`the list says "${report.status}", not "${want}"`);
   if (expected > 0 && !report.opened) throw new Error("no message was opened");
   if (report.links !== 2) throw new Error(`${report.links} messages opened by mail links, not 2`);
+  if (report.skin !== "amber") throw new Error(`the skin is ${report.skin}`);
+  for (const f of ["Chakra Petch", "VT323"]) if (!report.fonts.includes(f)) throw new Error(`the font ${f} was not loaded, only ${report.fonts}`);
   if (!report.watch) throw new Error("the watch over the servers did not answer");
   console.log(`smoke test passed: the app started, showed its window and ${want}`);
 } catch (e) {
